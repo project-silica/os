@@ -804,6 +804,9 @@ else
     held unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
     while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
     held no_python "${in[@]}" -- suite_no_python
+    if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
+      held docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
+    fi
   fi
   if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
     held kernel.build repo+:kernel "${LIB[@]}" -- suite_builds
@@ -832,7 +835,7 @@ else
   # The budgets measure the kernel and the images this run built: nothing to
   # measure when neither is in scope (--repo idl, --repo .github).
   if in_scope kernel || in_scope os || in_scope system; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/ARCHITECTURE.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ]; then
     # Fuzzing, a repository at a time: a target is fuzzed again when the
@@ -856,9 +859,14 @@ fi
 awk -F'\t' '
   { s = $2; seen[s] = 1; if (!(s in order)) { order[s] = ++n; name[n] = s }
     if ($1 == "pass") p[s]++; else if ($1 == "fail") f[s]++; else k[s]++ }
-  END { for (i = 1; i <= n; i++) { s = name[i]; printf "%s: pass=%d fail=%d skipped=%d\n", s, p[s], f[s], k[s] } }' "$RES" | sort | head -40
+  END { for (i = 1; i <= n; i++) { s = name[i]; printf "%s: pass=%d fail=%d skipped=%d\n", s, p[s], f[s], k[s] } }' "$RES" | sort
 awk -F'\t' '$1 == "fail" { r = $4; if (r == "") r = "failed"; printf "ERROR: %s::%s: %s\n", $2, $3, r }' "$RES"
 read -r P F K < <(awk -F'\t' '{ if ($1 == "pass") p++; else if ($1 == "fail") f++; else k++ } END { print p+0, f+0, k+0 }' "$RES")
 units_summary
+if [ "$F" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ]; then
+  # Reclaim large disk images and firmware copies from passing runs while
+  # keeping tiny metadata (units.tsv) used by CI and tests.
+  find "$RUN" -type f \( -name '*.img' -o -name '*.vars' -o -name '*.fd' -o -name '*.disk' -o -name '*.bin' \) -delete 2>/dev/null || true
+fi
 echo "RESULT: pass=$P fail=$F skipped=$K time=$(($(date +%s) - start))"
 [ "$F" = 0 ]

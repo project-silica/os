@@ -185,7 +185,7 @@ wanted() {
 # instruction counts (the kernel's source, emulated), the devices (the
 # system image, on the machines with and without an IOMMU), the kernel
 # paths (the benchmark image).
-group_of() { case "$1" in insns_*) echo counts ;; blk_*|net_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
+group_of() { case "$1" in insns_*) echo counts ;; blk_*|net_*|spawn|spawn_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
 accel=tcg; [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=kvm
 SMP=${SILICA_BENCH_SMP:-8} MEM=${SILICA_BENCH_MEM:-512}
 
@@ -358,7 +358,8 @@ boot() {
     quit 1
   fi
   tr -d '\r' <"$ser" | awk -v k="$keep" '$1 == "BENCH" && NF == 4 && $3 ~ /^[0-9]+([.][0-9]+)?$/ {
-      if (k != "all" && $2 !~ /^(blk|net)_/) next
+      if (k == "blk" && $2 !~ /^(blk_|net_|spawn($|_))/) next
+      if (k == "confined" && $2 !~ /^(blk_|net_)/) next
       print (k == "confined" ? $2 "_confined" : $2), $3, $4 }' >>"$RUN/$vals.values"
   [ "$keep" = all ] || return 0
   # Boot time, by the host's clock: from the firmware starting the boot
@@ -505,7 +506,7 @@ if [ -z "$compare$sweep" ]; then
   kept bench.io "${IN_IO[@]}" || do_io=$need_io; f_io=$EV_FILE k_io=$EV_KEY t_io=$EV_TEXT
   IN_SERVER=(repo+:system repo+:kernel crate:os:silica-image crate:os:silica-host fn:boot_server "${MACHINE[@]}" "runs:$runs")
   kept bench.server "${IN_SERVER[@]}" || do_server=$need_server; f_server=$EV_FILE k_server=$EV_KEY t_server=$EV_TEXT
-  kept bench.counts "${IN_COUNTS[@]}" tune: || do_counts=$need_counts; f_counts=$EV_FILE k_counts=$EV_KEY t_counts=$EV_TEXT
+  kept bench.counts "${IN_COUNTS[@]}" "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)" || do_counts=$need_counts; f_counts=$EV_FILE k_counts=$EV_KEY t_counts=$EV_TEXT
 
   silica="" silica_sys="" linux=""
   if [ $do_kernel = 1 ]; then
@@ -752,7 +753,23 @@ if [ -n "$compare$sweep" ]; then
     done
     [ $any = 1 ] && echo "$line"
   done <<<"$METRICS"
+  if [ -n "$out" ]; then
+    cmp_rows=()
+    while read -r name unit better _; do
+      wanted "$name" || continue
+      vals=()
+      for v in "${labels[@]}"; do
+        read -r m mad <<<"$(stat "$v" "$name")"
+        vals+=("$(jq -cn --arg v "$v" --arg m "${m:-}" --arg d "${mad:-}" '{key: $v, value: (if $m == "" then null else {median: ($m | tonumber), noise: ($d | tonumber)} end)}')")
+      done
+      cmp_rows+=("$(printf '%s\n' "${vals[@]}" | jq -s --arg n "$name" --arg u "$unit" --arg b "$better" '{key: $n, value: {unit: $u, better: $b, variants: from_entries}}')")
+    done <<<"$METRICS"
+    printf '%s\n' "${cmp_rows[@]+"${cmp_rows[@]}"}" | jq -s --argjson ms "$ms" --arg accel "$accel" --argjson runs "$runs" '{schema: 2, mode: "compare", milestone: $ms, accel: $accel, runs: $runs, metrics: from_entries}' >"$out" 2>/dev/null ||
+      echo "ERROR: bench: cannot write $out"
+    echo "bench: results in $out"
+  fi
   echo "RESULT: pass=1 fail=0 skipped=0 time=$((SECONDS - start))"
+  [ -z "${SILICA_KEEP_RUN:-}" ] && rm -rf "$RUN"
   exit 0
 fi
 
@@ -849,7 +866,7 @@ while read -r name unit better gate limit from repeat; do
   # instructions of interrupt timing, which is under 0.1 per operation over
   # 22,000 operations and about 1 over the page fault's 2,048: one kernel
   # read 2764, 2765 and 2766 there. So that count allows 2.)
-  vnoise=$(awk -v m="$omad" -v u="$unit" -v n="$name" 'BEGIN { print 3 * m + (u == "insns" ? 1 : 0) }')
+  vnoise=$(awk -v m="$omad" -v u="$unit" -v n="$name" 'BEGIN { print 3 * m + (u == "insns" ? (n == "insns_page_fault" ? 2 : 1) : 0) }')
   vworse=$([ "$better" = lower ] && echo higher || echo lower)
   worse_than() { awk -v n="$1" -v b="$2" -v e="$3" -v w="$4" 'BEGIN { exit !((w == "higher") ? (n > b + e) : (n < b - e)) }'; }
   better_than() { awk -v n="$1" -v b="$2" -v w="$3" 'BEGIN { exit !((w == "higher") ? (n < b) : (n > b)) }'; }
@@ -923,9 +940,13 @@ if [ $update = 1 ]; then
     fi
   else echo "bench: ratchet not updated (needs KVM and a host held still: host_tune)"; fi
 fi
-out=${out:-$LOGS/bench/results.json}
+if [ -z "$out" ]; then
+  if [ -n "$only" ]; then out=$LOGS/bench/results.${RUN##*.}.json
+  else out=$LOGS/bench/results.json; fi
+fi
 printf '%s\n' "${results[@]+"${results[@]}"}" | jq -s --argjson ms "$ms" --arg accel "$accel" --argjson runs "$runs" --arg pin "$pin" --arg tuned "$tuned" \
   --arg linux "$(linux_field version)" --arg held "${note# }" '{schema: 2, milestone: $ms, accel: $accel, runs: $runs, host_cpus: $pin, host_tuned: $tuned, linux: $linux, not_measured_again: $held, metrics: from_entries}' >"$out" 2>/dev/null ||
   echo "ERROR: bench: cannot write $out"
 echo "bench: results in $out"
+[ "$fail" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ] && rm -rf "$RUN"
 finish
