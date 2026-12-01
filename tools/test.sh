@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Host tests, target builds, QEMU guest tests and size checks.
-#   test.sh [--fast | --full | --deep] [--repo <repo>] [--fresh] [--plan]
+#   test.sh [--fast | --full | --deep] [--arch x86_64|all] [--repo <repo>] [--fresh] [--plan]
 #   test.sh --guest NAME [--guest NAME]...
 # A tier says what must hold; what runs is the part of it whose inputs
-# changed since it last passed (lib/evidence.sh, spec/TESTING.md section 2).
+# changed since it last passed (lib/evidence.sh, spec/VERIFICATION.md).
 # Each check names what it is a function of (the sources it builds, the
 # harness that runs it, the emulator), and one that passed on exactly these
 # inputs is read back instead of run: a second run of an unchanged tree
 # takes seconds whatever the tier, and a change to the shell does not run
 # the kernel's Miri again. What does run, runs at once where it can.
-#   --fast   lint, host tests, builds, a boot and the system's guest tests
-#   --full   every guest test on both architectures, the boot matrix, Miri,
-#            loom and the tools' own tests
-#   --deep   fuzzing, the benchmarks (tools/bench.sh) and the Kani proofs
+#   --fast   lint, host tests, all-arch builds, a boot and x86_64 system tests
+#   --full   every x86_64 guest test (or all arches with --arch all), the boot
+#            matrix, Miri, loom and the tools' own tests
+#   --deep   all architectures (--arch all), fuzzing, benchmarks and Kani proofs
+#   --arch   runtime guest architecture scope: x86_64 (default for --fast/--full)
+#            or all (default for --deep; adds aarch64/riscv64 QEMU TCG boots).
+#            Cross-arch kernel builds and size budgets always run on every tier.
 #   --repo   limits the scope to one repository
 #   --fresh  holds nothing: every check of the tier runs (a milestone's
 #            exit; a doubt about the store)
@@ -33,12 +36,16 @@
 . "$TOOLS/lib/evidence.sh"
 . "$TOOLS/lib/tests.sh"
 
-tier=fast repo="" guests=()
+tier=fast arch_scope="" repo="" guests=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
     --full) tier=full; shift ;;
     --deep) tier=deep; shift ;;
+    --arch)
+      [ $# -ge 2 ] || die "--arch needs x86_64 or all"
+      case "$2" in x86_64|all) arch_scope=$2 ;; *) die "unknown --arch $2 (expected x86_64 or all)" ;; esac
+      shift 2 ;;
     --repo) repo=$2; shift 2 ;;
     --fresh) FRESH=1; shift ;;
     --plan) PLAN=1; shift ;;
@@ -46,6 +53,9 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
   esac
 done
+if [ -z "$arch_scope" ]; then
+  [ "$tier" = deep ] && arch_scope=all || arch_scope=x86_64
+fi
 start=$(date +%s)
 new_run
 RES=$RUN/results.tsv; : >"$RES"
@@ -184,6 +194,40 @@ suite_no_python() {
   else record fail "$s" files "Python in the project (the tests' host programs are Rust, os/host-tools):$bad"; fi
 }
 
+# Architecture-independent code must not branch on target_arch: ISA-specific
+# logic belongs behind the kernel HAL (kernel/arch/*) or explicit userspace
+# arch/DMA seams. Prevents x86_64-primary iteration from leaking x86
+# assumptions into portable crates.
+suite_arch_boundary() {
+  local s=arch_boundary bad="" dir f
+  dir=$(checkout_of kernel)
+  if in_scope kernel && [ -d "$dir/kernel-core/src" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] && bad="$bad kernel/$f"
+    done < <(cd "$dir" && git ls-files --cached --others --exclude-standard \
+      kernel-core/src abi/src formats/src 2>/dev/null | grep -E '\.rs$' |
+      grep -vE '^formats/src/elf\.rs$' |
+      xargs -r grep -lE 'target_arch' -- 2>/dev/null)
+  fi
+  dir=$(checkout_of idl)
+  if in_scope idl && [ -d "$dir" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] && bad="$bad idl/$f"
+    done < <(cd "$dir" && own_files "$dir" | grep -E '\.rs$' |
+      xargs -r grep -lE 'target_arch' -- 2>/dev/null)
+  fi
+  dir=$(checkout_of system)
+  if in_scope system && [ -d "$dir" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] && bad="$bad system/$f"
+    done < <(cd "$dir" && own_files "$dir" | grep -E '\.rs$' |
+      grep -vE '(^|/)arch/|^drivers/framework/src/dma\.rs$|^drivers/virtio-rogue/src/main\.rs$' |
+      xargs -r grep -lE 'target_arch' -- 2>/dev/null)
+  fi
+  if [ -z "$bad" ]; then record pass "$s" boundary
+  else record fail "$s" boundary "target_arch outside HAL/arch allowlist:$bad"; fi
+}
+
 suite_host() { # every host test of the repo's default members
   local r=$1 s="$1.host" n d def log
   while IFS=$'\t' read -r n d def; do
@@ -310,7 +354,7 @@ suite_cpu_models() {
   local only=${1:-} base=EPYC,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 intel=Haswell-noTSX,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 label a model want
   while IFS='|' read -r label a model want; do
     [ -z "$only" ] || [ "$only" = "$label" ] || continue
-    [ "$a" = x86_64 ] || command -v qemu-system-aarch64 >/dev/null || continue
+    [ "$a" = x86_64 ] || { [ "$arch_scope" = all ] && command -v qemu-system-aarch64 >/dev/null; } || continue
     gin "$a"
     unit any "inos.$a/$label" "${GIN[@]}" -- run_cpu "$a" "inos.$a" "$label" "$model" "$want"
   done <<EOF
@@ -499,24 +543,75 @@ suite_miri() {
       env CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"} \
         "$runner" runner "$exe" --list 2>/dev/null | sed -n 's/: test$//p' | while read -r name; do printf '%s\t%s\t%s\n' "$kind" "$exe" "$name"; done
     done >"$dir/tests"
-    # One output file per test, numbered in the order listed. The tests are
-    # started longest first, by how long each took the last time (kept in
-    # the evidence store; a test never timed goes first): a run is as long
-    # as its longest test or its total over the processors, whichever is
-    # more, and a nine-minute test started fourth made it thirteen.
-    local times; times=$(ev_dir kernel.miri.times)/seconds; mkdir -p "$(dirname "$times")"; [ -f "$times" ] || : >"$times"
-    awk -F'\t' 'FILENAME == ARGV[1] { took[$1] = $2; next }
-        { printf "%d\t%s\t%s\t%s\t%d\n", (($3 in took) ? took[$3] : 1000000), $1, $2, $3, FNR }' "$times" "$dir/tests" | sort -t$'\t' -k1,1nr -k5,5n | cut -f2- | tr '\n' '\0' |
+    # Group each test binary's tests round-robin into at most $jobs batches
+    # (minimum 6 tests per batch so small binaries run in one Miri startup
+    # instead of paying ~18 s startup per test). Batches start longest-first by
+    # previous run time (kept in the evidence store), else by batch size.
+    local times; times=$(ev_dir kernel.miri.times)/batches; mkdir -p "$(dirname "$times")"; [ -f "$times" ] || : >"$times"
+    awk -F'\t' -v jobs="$jobs" -v map="$dir/map" '
+      FILENAME == ARGV[1] { took[$1] = $2; next }
+      {
+        k = $1 "\t" $2
+        if (!(k in seen_k)) { seen_k[k] = 1; keys[++nk] = k; kind_of[k] = $1; exe_of[k] = $2 }
+        cnt[k]++
+        test_of[k, cnt[k]] = $3
+      }
+      END {
+        bid = 0
+        for (ki = 1; ki <= nk; ki++) {
+          k = keys[ki]; n = cnt[k]
+          bsz = int((n + jobs - 1) / jobs)
+          if (bsz < 4) bsz = 4
+          nb = int((n + bsz - 1) / bsz)
+          for (b = 0; b < nb; b++) {
+            bid++
+            bkey = kind_of[k] "#" b "/" nb
+            names = ""; bc = 0
+            for (i = b + 1; i <= n; i += nb) {
+              t = test_of[k, i]
+              names = (names == "" ? t : names "\t" t)
+              bc++
+              printf "%s\t%s\t%s\t%d\n", kind_of[k], exe_of[k], t, bid >map
+            }
+            w = (bkey in took) ? took[bkey] : (10000 + bc)
+            printf "%d\t%d\t%s\t%s\t%s\t%s\n", w, bid, bkey, kind_of[k], exe_of[k], names
+          }
+        }
+        close(map)
+      }
+    ' "$times" "$dir/tests" | sort -t$'\t' -k1,1nr -k2,2n | cut -f2- | tr '\n' '\0' |
       xargs -0 -P "$jobs" -I{} env CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"} \
-        bash -c 'IFS=$(printf "\t") read -r kind exe name n <<<"$1"; "$2" runner "$exe" --exact "$name" >"$3/$n.out" 2>&1; printf "%s\t%s\n" "$name" "$SECONDS" >"$3/$n.time"' _ {} "$runner" "$dir"
-    cat "$dir"/*.time >"$times.new" 2>/dev/null && mv "$times.new" "$times"
+        bash -c '
+          IFS=$(printf "\t") read -r bid bkey kind exe rest <<<"$1"
+          IFS=$(printf "\t") read -r -a names <<<"$rest"
+          "$2" runner "$exe" --exact "${names[@]}" >"$3/b.$bid.out" 2>&1
+          printf "%s\t%s\n" "$bkey" "$SECONDS" >"$3/b.$bid.time"
+        ' _ {} "$runner" "$dir"
+    cat "$dir"/b.*.time >"$times.new" 2>/dev/null && mv "$times.new" "$times"
     # As cargo would have printed it, binary by binary.
-    awk -F'\t' -v d="$dir" '{ if ($1 != last) { printf "     Running %s (%s)\n", $1, $2; last = $1 }
-        f = d "/" NR ".out"; seen = 0
-        while ((getline l < f) > 0) { print l; if (index(l, "test " $3 " ... ") == 1 || index(l, "test " $3 " - should panic ... ") == 1) seen = 1 }
-        close(f)
+    awk -F'\t' -v d="$dir" '
+      {
+        if ($1 != last) { printf "     Running %s (%s)\n", $1, $2; last = $1 }
+        bid = $4
+        if (!(bid in loaded)) {
+          loaded[bid] = 1
+          f = d "/b." bid ".out"
+          while ((getline l < f) > 0) {
+            print l
+            if (index(l, "test ") == 1) {
+              t = substr(l, 6); p = index(t, " ... ")
+              if (p > 0) {
+                nm = substr(t, 1, p - 1); sub(/ - should panic$/, "", nm)
+                seen[bid SUBSEP nm] = 1
+              }
+            }
+          }
+          close(f)
+        }
         # A test Miri stopped (undefined behaviour) prints no result: a failure.
-        if (!seen) printf "test %s ... FAILED\n", $3 }' "$dir/tests" >"$log"
+        if (!((bid SUBSEP $3) in seen)) printf "test %s ... FAILED\n", $3
+      }
+    ' "$dir/map" >"$log"
     grep -q '^test .* \.\.\. FAILED' "$log" && rc=1
   fi
   got=$(parse_cargo_tests kernel-core "$log")
@@ -694,8 +789,8 @@ guests() {
       system_test http_restart
       unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64
       # The same system and the same tests on aarch64 (spec/MILESTONES.md M2:
-      # "aarch64 boots to the same test"), emulated, so not in the fast tier.
-      if [ -f "$(checkout_of kernel)/targets/aarch64-silica-user.json" ]; then
+      # "aarch64 boots to the same test"), emulated, so --arch all / --deep only.
+      if [ "$arch_scope" = all ] && [ -f "$(checkout_of kernel)/targets/aarch64-silica-user.json" ]; then
         gin aarch64 system
         unit any system.aarch64/system "${GIN[@]}" -- run_system aarch64 system.aarch64
         unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
@@ -704,9 +799,10 @@ guests() {
       fi
     fi
   fi
-  if [ "$tier" != fast ]; then
-    # aarch64's in-OS tests run whenever the kernel has the architecture,
-    # before the milestone that requires it, so what works stays working.
+  if [ "$tier" != fast ] && [ "$arch_scope" = all ]; then
+    # aarch64's in-OS tests run under --arch all / --deep whenever the kernel
+    # has the architecture, so what works stays working without slowing down
+    # x86_64-primary iteration.
     if { in_scope kernel || in_scope os; } && [ -n "$have_aarch64" ]; then
       gin aarch64
       unit any entry.aarch64/entry "${GIN[@]}" -- suite_arch_entry aarch64
@@ -807,6 +903,11 @@ else
     if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
       held docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
     fi
+  fi
+  if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
+    ab_in=()
+    for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
+    held arch_boundary "${ab_in[@]}" -- suite_arch_boundary
   fi
   if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
     held kernel.build repo+:kernel "${LIB[@]}" -- suite_builds
