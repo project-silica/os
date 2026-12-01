@@ -27,6 +27,10 @@ name = "silica-remote"
 path = "src/remote.rs"
 
 [[bin]]
+name = "silica"
+path = "src/cli.rs"
+
+[[bin]]
 name = "remoteprobe"
 path = "src/remoteprobe.rs"
 
@@ -51,6 +55,7 @@ silica-crypto = { path = "../../system/crypto" }
 silica-remote = { path = "../../system/remote/proto" }
 silica-protocols = { path = "../../system/protocols" }
 silica-idl-rt = { path = "../../idl/rt" }
+silica-idlc = { path = "../../idl/idlc" }
 
 [lints]
 workspace = true

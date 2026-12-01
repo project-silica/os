@@ -7,9 +7,11 @@ Integration repository: component pins (`manifest.toml`), disk image builder, ho
 | Crate | Role |
 | --- | --- |
 | `image-builder` | `silica-image` deterministic GPT + FAT32 ESP + Ramdisk v2 builder (see `image-builder/README.md`). |
-| `host-tools` | Rust host utilities (`silica-remote`, `gptdisk`, `httpload`, `sntpd`, `screen`, `remoteprobe`, `tcpinterop`, `tcpbench`, `nethostile`). |
+| `host-tools` | Rust host utilities (`silica` unified agentic CLI, `silica-remote`, `gptdisk`, `httpload`, `sntpd`, `screen`, `remoteprobe`, `tcpinterop`, `tcpbench`, `nethostile`). |
 
 ## Key Tools (`tools/`)
+
+- `silica` — unified agent-first CLI (`--format json|ndjson|table`, exit codes `0..5`, `schema`, `remote`, `dev`).
 
 - `init.sh`, `sync.sh`, `pin.sh`, `landed.sh`, `gc.sh` — environment, repo pinning, hygiene, and `target/` cleanup.
 - `boot.sh`, `qemu.sh`, `symbolize.sh` — build and boot `roottest` or `--system` images on `x86_64`/`aarch64` with crash/hang diagnostics.

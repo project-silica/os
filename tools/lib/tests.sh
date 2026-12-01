@@ -1185,13 +1185,13 @@ run_http_quit() {
 # reverts it to the boot archive's; a stranger's key and a wrong machine key
 # get nothing. Then it shuts the machine down. Each step's failure is said.
 run_remote() {
-  local arch=$1 suite=$2 log img serial rc port web qemu dir rmt owner machine stranger httpd out why="" i probe watcher scoped upd prober n0 free0 free1
+  local arch=$1 suite=$2 log img serial rc port web qemu dir rmt cli owner machine stranger httpd out why="" i probe watcher scoped upd bot gated prober n0 free0 free1 crc
   log=$(logfile "$suite" build.remote)
-  rmt=$(host_tool silica-remote "$log") && httpload=$(host_tool httpload "$log") && probe=$(host_tool remoteprobe "$log") || { record fail "$suite" remote "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  rmt=$(host_tool silica-remote "$log") && cli=$(host_tool silica "$log") && httpload=$(host_tool httpload "$log") && probe=$(host_tool remoteprobe "$log") || { record fail "$suite" remote "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
   dir=${UNIT_DIR:-$RUN}/remote; rm -rf "$dir"; mkdir -p "$dir"
-  owner=$("$rmt" keygen "$dir/owner.key") && stranger=$("$rmt" keygen "$dir/stranger.key") && watcher=$("$rmt" keygen "$dir/watcher.key") && scoped=$("$rmt" keygen "$dir/scoped.key") && upd=$("$rmt" keygen "$dir/updater.key") \
+  owner=$("$rmt" keygen "$dir/owner.key") && stranger=$("$rmt" keygen "$dir/stranger.key") && watcher=$("$rmt" keygen "$dir/watcher.key") && scoped=$("$rmt" keygen "$dir/scoped.key") && upd=$("$rmt" keygen "$dir/updater.key") && bot=$("$rmt" keygen "$dir/bot.key") && gated=$("$rmt" keygen "$dir/gated.key") \
     || { record fail "$suite" remote "silica-remote keygen failed"; return 1; }
-  printf '# who may manage this machine\n%s test-owner observe+control+update+power controls=*,remote idle=6\n%s watcher observe\n%s scoped observe+control controls=httpd\n%s updater observe+update controls=*\n' "$owner" "$watcher" "$scoped" "$upd" >"$dir/owners"
+  printf '# who may manage this machine\n%s test-owner observe+control+update+power controls=*,remote idle=6\n%s watcher observe\n%s scoped observe+control controls=httpd\n%s updater observe+update controls=*\n%s bot observe+control controls=* policy=read-only\n%s gated observe+control+update controls=* policy=approve-mutations\n' "$owner" "$watcher" "$scoped" "$upd" "$bot" "$gated" >"$dir/owners"
   img=$(SYSTEM_FILES="remote.owners=$dir/owners" build_system_image "$arch" "$log" "checks= httpd.quit=allowed httpd.fail_after=11") \
     && httpd=$(system_program "$arch" httpd "$log") || { record fail "$suite" remote "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   # Two new programs for httpd: the same code with bytes after it (an ELF
@@ -1207,7 +1207,9 @@ run_remote() {
   web=$((port + 1))
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
     --net "user:$port-22,$web-80" --nic "${NIC:-virtio}" --console-port "$serial.port" \
-    --port-type '^remote: test-owner asks the service manager to start httpd.\]0;owned=log remote\r' >"$serial.qemu" 2>&1 &
+    --port-type '^remote: test-owner asks the service manager to start httpd.\]0;owned=log remote\r' \
+    --port-type '^remote: test-owner asks the service manager to start freeze-trigger=policy freeze\r' \
+    --port-type '^remote: test-owner asks the service manager to start unfreeze-trigger=policy unfreeze\r' >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
     serial_has "$serial" '^remote: listening on port 22' && break
@@ -1250,6 +1252,26 @@ run_remote() {
   out=$(R log remote); grep -q 'listening on port 22' <<<"$out" || step "log remote said: $(head -1 <<<"$out")"
   out=$(R logs); grep -q '^netd ' <<<"$out" || step "logs did not name netd: $(head -1 <<<"$out")"
   out=$(R memory); grep -q '^free [0-9]* KiB' <<<"$out" || step "memory said: $out"
+  # Unified agentic CLI (`silica`): JSON envelope, whoami, status, devices, net,
+  # structured logs, dry-run deploy, and policy exit codes (3 refused, 5 approval).
+  C() { "$cli" --format json remote -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1; }
+  out=$(C whoami) || step "silica whoami failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"owner":"test-owner"' <<<"$out" && grep -q '"policy":"autonomous"' <<<"$out" && grep -q '"frozen":false' <<<"$out" \
+    || step "silica whoami unexpected: $out"
+  out=$(C status) || step "silica status failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"services_running":' <<<"$out" || step "silica status unexpected: $out"
+  out=$(C devices) || step "silica devices failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"class":"network"' <<<"$out" || step "silica devices unexpected: $out"
+  out=$(C net) || step "silica net failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"ipv4":"10.0.2.15"' <<<"$out" || step "silica net unexpected: $out"
+  out=$(C --limit 5 logs) || step "silica logs failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"records":\[' <<<"$out" && grep -q '"next_cursor":' <<<"$out" || step "silica logs unexpected: $out"
+  out=$(C deploy httpd "$dir/httpd-new.elf" --dry-run) || step "silica deploy --dry-run failed: $out"
+  grep -q '"dry_run":true' <<<"$out" && grep -q '"ready":true' <<<"$out" || step "silica deploy --dry-run unexpected: $out"
+  out=$("$cli" --format json remote -i "$dir/bot.key" -m "$machine" "127.0.0.1:$port" restart logd 2>&1); crc=$?
+  [ $crc = 3 ] && grep -q '"code":"refused"' <<<"$out" || step "read-only policy owner restart exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" deploy httpd "$dir/httpd-new.elf" 2>&1); crc=$?
+  [ $crc = 5 ] && grep -q '"code":"approval_required"' <<<"$out" || step "approve-mutations owner deploy exited $crc (want 5): $out"
   # A new program that serves nobody and fails 11 s after its start (hello,
   # told so by this image's `httpd.fail_after=11`): looked at below, once
   # the steps between have taken that long.
@@ -1439,6 +1461,21 @@ run_remote() {
   fi
   wait $updater 2>/dev/null
   serial_has "$serial" -E '^netd: [0-9]+ connections of the program before this one to reset' || step "the new stack did not say it resets the connections of the program before it"
+  # Local operator kill-switch (`policy freeze` / `policy unfreeze` on the console):
+  # kernel-revokes remote's device-control capability and blocks remote mutations
+  # while keeping read-only inspection (`whoami`, `devices`) live.
+  R start freeze-trigger >/dev/null 2>&1 || true
+  until_seen '^init: remote management frozen' || step "local console policy freeze did not take effect"
+  out=$(C whoami) || step "silica whoami while frozen failed: $out"
+  grep -q '"frozen":true' <<<"$out" || step "whoami did not report frozen=true: $out"
+  out=$(C restart logd); crc=$?
+  [ $crc = 3 ] || step "frozen remote restart logd exited $crc (want 3): $out"
+  out=$(C devices) || step "read-only devices failed while frozen: $out"
+  grep -q '"ok":true' <<<"$out" || step "read-only devices while frozen unexpected: $out"
+  R start unfreeze-trigger >/dev/null 2>&1 || true
+  until_seen '^init: remote management unfrozen' || step "local console policy unfreeze did not take effect"
+  out=$(C whoami) || step "silica whoami after unfreeze failed: $out"
+  grep -q '"frozen":false' <<<"$out" || step "whoami did not report frozen=false after unfreeze: $out"
   R shutdown >/dev/null
   wait $qemu; rc=$?
   # What the shell's `log remote` sent to the console port: the escaped
