@@ -151,7 +151,8 @@ has '^kernel\.miri: pass=1 fail=0 skipped=0$' || bad "green: Miri must be its ow
 has '^kernel\.loom\.queue_model: pass=1 fail=0 skipped=0$' || bad "green: model queue_model must be its own suite: $OUT"
 has '^kernel\.loom\.models\.lib_model: pass=1 fail=0 skipped=0$' || bad "green: model models::lib_model must be its own suite: $OUT"
 has '^kernel\.loom: ' && bad "green: with models present there must be no aggregate kernel.loom line: $OUT"
-has '^RESULT: pass=8 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT wrong (fmt, clippy, docs, host, miri, 2 models, size): $(last)"
+has '^arch_boundary: pass=1 fail=0 skipped=0$' || bad "green: arch_boundary must pass: $OUT"
+has '^RESULT: pass=9 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT wrong (fmt, clippy, docs, arch_boundary, host, miri, 2 models, size): $(last)"
 called 'RUSTFLAGS=[^ ]*--cfg loom.* :: test .*-p kernel-core.* --list' || bad "green: models are not found with --cfg loom: $(cat "$CALLS")"
 called ':: miri test .*-p kernel-core' || bad "green: Miri was not run on kernel-core: $(cat "$CALLS")"
 called 'MIRI_SYSROOT=[^ ]*fake-sysroot .*:: miri test' || bad "green: the Miri sysroot prepared by 'miri setup' is not used: $(cat "$CALLS")"
@@ -174,7 +175,7 @@ has '^kernel\.loom\.lost_wakeup_model: pass=0 fail=1 skipped=0$' || bad "failing
 has '^kernel\.loom\.queue_model: pass=1 fail=0 skipped=0$' || bad "failing model: the other models still run and pass: $OUT"
 has '^kernel\.host: pass=1 fail=0 skipped=0$' || bad "failing model: the host suite must stay green: $OUT"
 has '^kernel\.miri: pass=1 fail=0 skipped=0$' || bad "failing model: Miri suite unaffected: $OUT"
-has '^RESULT: pass=8 fail=1 skipped=0 time=[0-9]+$' || bad "failing model: RESULT wrong: $(last)"
+has '^RESULT: pass=9 fail=1 skipped=0 time=[0-9]+$' || bad "failing model: RESULT wrong: $(last)"
 shape failing-model
 grep -Rq 'lost wakeup' "$WS/target/logs/kernel.loom.lost_wakeup_model" 2>/dev/null || bad "failing model: the panic message is not kept under target/logs/kernel.loom.lost_wakeup_model/"
 

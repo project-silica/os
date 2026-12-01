@@ -134,7 +134,8 @@ guest_tests boot_ok
 [ "$(status boot_ok)" = pass ] || bad "boot_ok: must pass on BOOT OK: [$(status boot_ok)] $(reason boot_ok)"
 grep -q 'test=' "$FX/cmdlines.log" && bad "boot_ok: the plain boot must not carry test="
 
-# Full coverage includes every eligible test on each architecture due.
+# Full coverage defaults to x86_64 (--arch x86_64) and runs every required
+# architecture when --arch all is requested.
 echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-x86_64.txt"
@@ -142,7 +143,9 @@ echo ok_arm >"$K/tests/inos-aarch64.txt"
 run --full --repo os
 [ "$RC" != 0 ] && grep -q '^ERROR: inos.x86_64::fail_full:' <<<"$OUT" || bad "full omitted failing guest"
 grep -q $'pass\tinos.x86_64\tok_full' "$RES" || bad "full omitted passing guest"
-grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" || bad "full omitted required aarch64 guest"
+grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" && bad "default --full ran aarch64 guest without --arch all"
+run --full --arch all --repo os
+grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" || bad "full --arch all omitted required aarch64 guest"
 echo 0 >"$WS/MILESTONE"
 
 [ "$fails" = 0 ]
