@@ -108,10 +108,18 @@ fresh 1; mkelf 131072 131073 0
 expect_fail "image-over-budget" 'kernel text\+rodata.*262145 over budget 262144'
 fresh 0; mkelf 131072 131073 0
 expect_fail "image-over-budget-at-m0" 'kernel text\+rodata'
-# Non-code sections are not counted.
+# Non-code sections are not counted in text+rodata, and have their own 1 MiB data+bss ceiling.
 fresh 1; mkelf 262144 0 0; bytes 100000 "$FX/d.bin"
 objcopy --add-section ".data=$FX/d.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k2.elf" && cp "$FX/k2.elf" "$ART/kernel.elf"
 expect_pass "data-section-not-counted"
+bytes 1048577 "$FX/dbig.bin"
+objcopy --remove-section .data --add-section ".data=$FX/dbig.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k3.elf" && cp "$FX/k3.elf" "$ART/kernel.elf"
+expect_fail "data-over-budget" 'kernel data\+bss \(x86_64\).*1048577 over budget 1048576'
+# Secondary architectures are checked when built.
+fresh 1; good
+AART=${ART%/x86_64}/aarch64; mkdir -p "$AART"; cp "$ART/kernel.elf" "$AART/kernel.elf"
+expect_pass "aarch64-good"
+has 'kernel text\+rodata \(aarch64\): 220000/262144' || bad "aarch64-good: missing aarch64 measurement: $OUT"
 
 # ---- 4. fast path 32 KB, from M2 -----------------------------------------------
 fresh 2; mkelf 1000 1000 32768

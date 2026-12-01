@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Size budgets and bloat ceilings (spec/ARCHITECTURE.md section 2).
+# Size budgets and bloat ceilings (spec/INVARIANTS.md section 2).
 #   size.sh
 # Measures the artifacts test.sh builds and boots (the kernel checkout's
 # artifact cache). A missing artifact is one SKIP: line before its
@@ -39,6 +39,7 @@ elf=$ART/x86_64/production/kernel.elf
 [ -f "$elf" ] || elf=$ART/x86_64/kernel.elf
 if [ -f "$elf" ]; then
   check "kernel text+rodata (x86_64)" "$(sections "$elf" '^[.](text|rodata)')" 262144 1 " bytes"
+  check "kernel data+bss (x86_64)" "$(sections "$elf" '^[.](data|bss)')" 1048576 1 " bytes"
   fast=$(sections "$elf" '^[.]text[.]fast')
   if [ "$fast" -gt 0 ]; then check "IPC fast path + context switch + syscall entry" "$fast" 32768 2 " bytes"
   else missing "IPC fast path section .text.fast" 2; fi
@@ -50,6 +51,17 @@ if [ -f "$elf" ]; then
 else
   missing "kernel image (x86_64)" 1
 fi
+for arch in aarch64 riscv64; do
+  aelf=$ART/$arch/production/kernel.elf
+  [ -f "$aelf" ] || aelf=$ART/$arch/kernel.elf
+  if [ -f "$aelf" ]; then
+    check "kernel text+rodata ($arch)" "$(sections "$aelf" '^[.](text|rodata)')" 262144 1 " bytes"
+    check "kernel data+bss ($arch)" "$(sections "$aelf" '^[.](data|bss)')" 1048576 1 " bytes"
+    if grep -qE '__rust_(alloc|alloc_zeroed|realloc)$|__rg_alloc' <<<"$(nm "$aelf" 2>/dev/null)"; then
+      bad "kernel heap: the $arch kernel links an allocator (ceiling 0)"
+    fi
+  fi
+done
 missing_or_measure() { # <name> <file> <budget> <from>
   if [ -f "$2" ]; then check "$1" "$(stat -c %s "$2")" "$3" "$4" " bytes"; else missing "$1" "$4"; fi
 }

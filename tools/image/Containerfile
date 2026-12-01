@@ -8,7 +8,7 @@
 # rust-toolchain.toml; `tools/toolchain-image.sh tag` names the image after the
 # hash of this file, and `tools/toolchain-image.sh key <repo>` names the
 # compiler cache (target/cache) after the lock files, the pins and that tag.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 # Moved together with rust-toolchain.toml in kernel, idl, system and os, nowhere else.
 ARG RUST_CHANNEL=nightly-2026-11-11
@@ -18,11 +18,11 @@ ARG RUST_COMPONENTS=rust-src,miri,clippy,rustfmt,llvm-tools
 
 # qemu-system-*, ovmf and
 # qemu-efi-aarch64: the emulators and their UEFI firmware. mtools: the FAT
-# images.
+# images. acl, libglib2.0-dev, pkg-config: CI host checks and TCG plugin build.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       build-essential ca-certificates git jq mtools ovmf \
-       qemu-efi-aarch64 qemu-system-arm qemu-system-x86 \
+       acl build-essential ca-certificates git jq libglib2.0-dev mtools ovmf \
+       pkg-config qemu-efi-aarch64 qemu-system-arm qemu-system-x86 \
        rustup socat \
     && rm -rf /var/lib/apt/lists/*
 

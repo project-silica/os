@@ -1,3 +1,29 @@
-# Silica system image
+# os
 
-The image builder, the component pins (`manifest.toml`), the Linux baseline the benchmarks run against (`bench/`) and the build, boot, test and measurement tools (`tools/`). From the workshop root: `./tools/boot.sh` boots the kernel with its test root task in QEMU and `./tools/boot.sh --system` boots the system image. Which test or benchmark checks which kind of change is in the workshop's `spec/TESTING.md` section 2.
+Integration repository: component pins (`manifest.toml`), disk image builder, host tools, Linux benchmark baselines (`bench/`), and the workshop build/test/benchmark/CI scripts (`tools/`).
+
+## Workspace Crates
+
+| Crate | Role |
+| --- | --- |
+| `image-builder` | `silica-image` deterministic GPT + FAT32 ESP + Ramdisk v2 builder (see `image-builder/README.md`). |
+| `host-tools` | Rust host utilities (`silica-remote`, `gptdisk`, `httpload`, `sntpd`, `screen`, `remoteprobe`, `tcpinterop`, `tcpbench`, `nethostile`). |
+
+## Key Tools (`tools/`)
+
+- `init.sh`, `sync.sh`, `pin.sh`, `landed.sh`, `gc.sh` — environment, repo pinning, hygiene, and `target/` cleanup.
+- `boot.sh`, `qemu.sh`, `symbolize.sh` — build and boot `roottest` or `--system` images on `x86_64`/`aarch64` with crash/hang diagnostics.
+- `test.sh`, `check-deps.sh`, `check-protocols.sh`, `check-docs.sh`, `size.sh`, `repro.sh`, `fuzz.sh` — verification tiers and gates.
+- `bench.sh`, `profile.sh` — instruction counts (`--only insns`), KVM timings vs locked Linux (`bench/reference.tsv`), ratchets (`bench/ratchet.tsv`), open gaps (`bench/open.tsv`).
+- `ci.sh`, `toolchain-image.sh`, `image/Containerfile` — CI runner and reproducible container definition.
+
+## Local Checks
+
+```sh
+./tools/test.sh --fast --repo os                                  # fast checks for os crates and size gate
+./tools/test.sh --full --repo os                                  # includes tools/tests/*.sh self-test suite
+./tools/check-docs.sh                                             # verify doc budgets and workspace crate maps
+./tools/gc.sh --dry-run                                           # inspect reclaimable target/{runs,cache} space
+```
+
+License: MIT OR Apache-2.0.

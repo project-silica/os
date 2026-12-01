@@ -234,6 +234,8 @@ run 2 --runs 1 --only ipc_roundtrip,ctx --update-ratchet
 [ "$RC" = 0 ] && has '^RESULT: pass=4 fail=0 skipped=0 ' || bad "--only: just the named metrics are judged: $OUT"
 has '^bench: (page_fault|insns_)' && bad "--only: a metric not named must not be judged: $OUT"
 grep -q "^page_fault	" "$OS/bench/ratchet.tsv" && grep -q "^insns_page_fault	1400.0	value$" "$OS/bench/ratchet.tsv" || bad "--only: metrics not judged keep their ratchets: $(cat "$OS/bench/ratchet.tsv")"
+jq -e '.metrics.page_fault.silica == 505' "$WS/target/logs/bench/results.json" >/dev/null 2>&1 ||
+  bad "--only must not clobber full results.json"
 run 2 --only nothing_named_so; [ "$RC" = 2 ] || bad "--only with no metric must be a usage error"
 
 # ---- 7e. at the target is what the runs cannot tell from it ---------------------------
