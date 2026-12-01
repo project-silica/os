@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Unified agent-first Silica CLI wrapper (`os/host-tools/src/cli.rs`).
+# Builds `silica` into the workshop's host-tools target directory on demand
+# and execs it with all arguments preserved.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+export SILICA_ROOT="$ROOT"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/host-tools}"
+BIN="$TARGET_DIR/debug/silica"
+if [ ! -x "$BIN" ] || [ -n "$(find "$ROOT/os/host-tools/src" "$ROOT/os/host-tools/Cargo.toml" "$ROOT/idl/idlc/src" "$ROOT/idl/protocols" "$ROOT/system/protocols" "$ROOT/system/remote/proto" -newer "$BIN" -print -quit 2>/dev/null)" ]; then
+  CARGO_TARGET_DIR="$TARGET_DIR" cargo build --manifest-path "$ROOT/os/host-tools/Cargo.toml" --bin silica --offline --quiet
+fi
+exec "$BIN" "$@"
