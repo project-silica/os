@@ -2,27 +2,27 @@
 # lower-is-better metrics, linux/ours otherwise, then the best value and the host it
 # was measured on; value: the metric itself.
 ipc_roundtrip	0.216374	vs-linux	407	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-ctx_switch	0.424658	vs-linux	217	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-boot_userspace	0.0464004	vs-linux	13.771	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+ctx_switch	0.436508	vs-linux	220	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+boot_userspace	0.062717	vs-linux	22.34	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 timer_overshoot_p99	0.146561	vs-linux	4698	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-ipc_pairs1	0.210972	vs-linux	2568424	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-ipc_pairs8	0.208656	vs-linux	20513743	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-ipc_scaling	8.03	value
-ipc_cross_pairs1	0.398561	vs-linux	1036366	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+ipc_pairs1	0.21367	vs-linux	2536000	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+ipc_pairs8	0.210957	vs-linux	20290000	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+ipc_scaling	8.05	value
+ipc_cross_pairs1	0.441754	vs-linux	985164	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 ipc_cross_pairs4	0.413279	vs-linux	4053306	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 ipc_cross_scaling	4.21	value
-page_fault	0.70412	vs-linux	564	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+page_fault	0.701623	vs-linux	562	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 null_syscall	0.845361	vs-linux	82	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 ipc_roundtrip_p99	0.116482	vs-linux	434	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-ctx_switch_p99	0.420561	vs-linux	225	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-timer_overshoot	0.0405405	vs-linux	837	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+ctx_switch_p99	0.426168	vs-linux	228	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+timer_overshoot	0.0639357	vs-linux	1297	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 insns_null_syscall	91.2	value
 insns_ipc_roundtrip	796.9	value
 insns_ctx_switch	343.8	value
 insns_page_fault	1538.6	value
 insns_notify_roundtrip	1297.6	value
 blk_read4k_qd1	0.688155	vs-linux	3544	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-blk_read4k_qd1_p99	0.731569	vs-linux	4118	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+blk_read4k_qd1_p99	0.702079	vs-linux	3952	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 blk_read4k_qd32	0.779656	vs-linux	541745	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 blk_read4k_qd1_confined	0.450605	vs-linux	4137	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 blk_read4k_qd1_p99_confined	0.140232	vs-linux	5097	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
