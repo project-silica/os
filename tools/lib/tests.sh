@@ -2459,3 +2459,28 @@ run_remote_rogue() {
     record pass "$suite" remote_rogue
   else record fail "$suite" remote_rogue "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (exit status $rc; serial: $serial)"; fi
 }
+
+# run_net_config <arch> <suite>: the network's settings provisioned for a
+# machine (M4-02): the boot archive's net.config, which a machine's image
+# obeys (the boot command line is a test image's alone). The stack holds the
+# address it names for ever, with its router, and asks no DHCP server.
+run_net_config() {
+  local arch=$1 suite=$2 log img serial rc text bad="" dir name=net_config
+  log=$(logfile "$suite" "build.$name")
+  dir=${UNIT_DIR:-$RUN}/$name; rm -rf "$dir"; mkdir -p "$dir"
+  printf '# provisioned for this machine\naddress=10.0.2.20/24\nrouter=10.0.2.2 dns=10.0.2.3\n' >"$dir/net.config"
+  img=$(SYSTEM_FILES="net.config=$dir/net.config" build_system_image "$arch" "$log" "checks=") \
+    || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" "$name")
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user \
+    --until '^netd: the router 10\.0\.2\.2 answers a ping in [0-9]+ us$' >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r' <"$serial")
+  [ $rc = 0 ] || bad="the router was never pinged: $(grep -m1 -E '^(ERROR|netd: )' <<<"$text" | tail -1 | cut -c1-140) (exit status $rc)"
+  [ -n "$bad" ] || grep -qx 'netd: 10\.0\.2\.20/24 as net\.config says, router 10\.0\.2\.2' <<<"$text" ||
+    bad="the stack did not take net.config's address: $(grep -m1 '^netd: 10\.0\.2\.' <<<"$text")"
+  [ -n "$bad" ] || ! grep -q '^netd: .* from DHCP' <<<"$text" || bad="the stack asked DHCP though net.config named an address"
+  [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  if [ -z "$bad" ]; then record pass "$suite" "$name"
+  else record fail "$suite" "$name" "$bad (serial: $serial)"; fi
+}
