@@ -387,6 +387,9 @@ srvtap=silica-srv0 srvhost=10.214.15.1 srvguest=10.214.15.2
 srv_cpu=$(fastest_cpus "$((SMP + 2))" | tr , '\n' | grep -vxF -f <(printf '%s\n' $pins "$echo_cpu") | head -n 1)
 boot_server() {
   local sys=$1 img=$2 i=$3 vals=$4 ser=$RUN/$1.$3.serial st=$RUN/$1.$3.stamp qlog=$LOGS/bench/$1.$3.log q qpid out t0 poll
+  if ip link show "$srvtap" 2>/dev/null | grep -q LOWER_UP; then
+    sudo -n ip link del "$srvtap" 2>/dev/null || true
+  fi
   if ! ip link show "$srvtap" >/dev/null 2>&1; then
     sudo -n ip tuntap add dev "$srvtap" mode tap user "$(id -un)" && sudo -n ip addr add "$srvhost/24" dev "$srvtap" \
       && sudo -n sysctl -q -w "net.ipv6.conf.$srvtap.disable_ipv6=1" || { err "cannot make the server benchmarks' tap $srvtap"; quit 2; }
@@ -397,7 +400,12 @@ boot_server() {
     --net "tap:$srvtap" ${SILICA_BENCH_MACHINE:-} >"$qlog" 2>&1 &
   q=$!
   tb() { ${srv_cpu:+taskset -c "$srv_cpu"} "$tcpbench" "$srvguest:80" "$@"; }
-  fail_run() { kill "$q" 2>/dev/null; wait "$q" 2>/dev/null; echo "ERROR: bench::$sys: run $i: $1 (serial $ser)"; quit 1; }
+  fail_run() {
+    [ -n "${qpid:-}" ] || qpid=$(pgrep -f "qemu-system-x86_64.*$srvtap" | head -n 1)
+    [ -z "${qpid:-}" ] || kill "$qpid" 2>/dev/null
+    kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
+    echo "ERROR: bench::$sys: run $i: $1 (serial $ser)"; quit 1
+  }
   out=$(tb ready 60) || fail_run "no first answer: $out"
   t0=$(tr -d '\r' <"$st" | awk '/BdsDxe: starting/ { print $1; exit }')
   [ -n "$t0" ] && awk -v a="$t0" -v b="${out#ready }" 'BEGIN { printf "boot_server %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"

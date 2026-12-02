@@ -37,7 +37,7 @@ spawn	0.803188	vs-linux	14863	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 spawn_p99	0.320609	vs-linux	19451	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 sched_latency_p999	0.0590424	vs-linux	47600	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 sched_latency_max	0.0752462	vs-linux	196552	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-http_p50	0.579152	vs-linux	92523	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+http_p50	0.569725	vs-linux	91017	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 http_p99	0.535492	vs-linux	342434	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
-tcp_cpu_gb	3.75318	vs-linux	3024.645	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+tcp_cpu_gb	0.744426	vs-linux	599.924	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 boot_server	0.0531623	vs-linux	63.079	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
