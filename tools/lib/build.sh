@@ -151,6 +151,7 @@ build_system() {
       + (if $s.secrets then ["secrets"] else [] end)
       + (if ($s.files // []) != [] then ["files=\($s.files | join(","))"] else [] end)
       + (if ($s.controls // []) != [] then ["controls=\($s.controls | join(","))"] else [] end)
+      + (if ($s.owners // []) != [] then ["owners=\($s.owners | join(","))"] else [] end)
       + (if $s.key then ["key"] else [] end)
     | join(" ")' <<<"$meta" >"$out/services.list" || return 1
   # A block driver's share of each program that may reach it is sized for at

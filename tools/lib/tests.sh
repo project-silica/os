@@ -1241,13 +1241,13 @@ run_remote() {
   grep -qE '^remote +running' <<<"$out" && grep -qE '^netd +running .* silica.net.Tcp' <<<"$out" || step "services did not list remote and netd running: $(head -3 <<<"$out" | tr '\n' ' ')"
   grep -qE "^httpd +stopped .* $(hash_of "$httpd")\$" <<<"$out" || step "services did not show httpd stopped with the boot archive's program $(hash_of "$httpd")"
   out=$(R describe netd); grep -q '^process netd: ' <<<"$out" || step "describe netd said: $(head -1 <<<"$out")"
-  # Services that hold secrets (declared `secrets`) run in address spaces
-  # isolated against speculation; others do not pay for it. The owner sees
-  # which through the capabilities `describe` reports.
-  grep -q 'AddressSpace.*isolated against speculation' <<<"$out" && step "netd's address space is isolated though it declares no secrets"
+  # What a service that holds secrets or a key holds is not shown to an
+  # owner, whatever their line (M4-02): the local console sees it, and
+  # remote_rogue checks that those services run isolated against speculation.
   for s in remote entropy; do
-    out=$(R describe $s)
-    grep -q 'AddressSpace.*isolated against speculation' <<<"$out" || step "$s holds secrets but its address space is not isolated against speculation: $(grep -m1 AddressSpace <<<"$out")"
+    out=$(R describe $s) && step "describe $s (it holds secrets) was shown to an owner: $(head -1 <<<"$out")"
+    grep -q 'Refused' <<<"$out" || step "describe $s was refused, but not as refused: $out"
+    until_seen "^init: owner test-owner may not describe $s, which holds secrets" || step "the service manager did not say it refused describe $s"
   done
   out=$(R log remote); grep -q 'listening on port 22' <<<"$out" || step "log remote said: $(head -1 <<<"$out")"
   out=$(R logs); grep -q '^netd ' <<<"$out" || step "logs did not name netd: $(head -1 <<<"$out")"
@@ -1324,7 +1324,7 @@ run_remote() {
   out=$(W log remote); grep -q "may not make call\\|test-owner connected" <<<"$out" || step "an owner who may observe did not read a log: $(head -1 <<<"$out" | cat -v)"
   out=$(W restart logd) && step "an owner who may only observe restarted logd: $out"
   grep -q 'Refused' <<<"$out" || step "an owner who may only observe was refused a restart, but not as refused: $out"
-  until_seen '^remote: watcher may not make call' || step "the machine did not say it refused the watcher's call"
+  until_seen '^init: owner watcher may not make that call' || step "the service manager did not say it refused the watcher's call"
   # Authority over services names them (the audit's M1, M3): an owner whose
   # line reaches httpd alone (controls=httpd) restarts nothing else, and no
   # owner's program is given the machine (devmgr, `machine`) or a service
@@ -1333,7 +1333,7 @@ run_remote() {
   # was reached by name, and both updates were run.
   S() { "$rmt" -i "$dir/scoped.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1; }
   out=$(S restart logd) && step "an owner whose controls= names httpd alone restarted logd: $out"
-  until_seen '^remote: scoped may not control the service logd' || step "the machine did not say it refused the scoped owner's restart of logd"
+  until_seen '^init: owner scoped may not control the service logd' || step "the service manager did not say it refused the scoped owner's restart of logd"
   out=$(R update devmgr "$dir/httpd-new.elf") && step "update devmgr (the machine's service) was not refused: $out"
   grep -q 'Refused' <<<"$out" || step "update devmgr was refused, but not as refused: $out"
   out=$(R update entropy "$dir/httpd-new.elf") && step "update entropy (it holds secrets the remote service does not name) was not refused: $out"
@@ -1348,7 +1348,7 @@ run_remote() {
   out=$(U update shell "$dir/httpd-new.elf") && step "an owner with update over * updated the shell: $out"
   grep -q 'Refused' <<<"$out" || step "update shell was refused, but not as refused: $out"
   out=$(U update remote "$dir/httpd-new.elf") && step "an owner with update over * updated remote: $out"
-  until_seen '^remote: updater may not control the service remote' || step "the machine did not say it refused the updater's update of remote"
+  grep -q 'Refused' <<<"$out" || step "update remote was refused, but not as refused: $out"
   out=$(R memory) || step "the owner was not served while nine silent connections were held: $out"
   wait $prober || step "silent connections: $(tail -1 "$dir/silent.out")"
   until_seen 'closed: no owner proven within 10 s' 2 || step "the machine did not say it closed two silent connections for want of an owner's proof"
@@ -2455,7 +2455,7 @@ run_remote_rogue() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  if [ $rc = 0 ] && grep -qx 'TEST remote_rogue.an_observer_cannot_be_used_to_change_the_system PASS' <<<"$text" && grep -qx 'REMOTE ROGUE OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then
+  if [ $rc = 0 ] && grep -qx 'TEST remote_rogue.an_observer_cannot_be_used_to_change_the_system PASS' <<<"$text" && grep -qx 'TEST remote_rogue.an_owner_sees_nothing_of_what_holds_secrets PASS' <<<"$text" && grep -qx 'REMOTE ROGUE OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then
     record pass "$suite" remote_rogue
   else record fail "$suite" remote_rogue "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (exit status $rc; serial: $serial)"; fi
 }
