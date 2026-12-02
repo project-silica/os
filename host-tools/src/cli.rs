@@ -35,7 +35,6 @@ use silica_protocols::remote::session;
 use silica_protocols::scope;
 use silica_protocols::system::manager;
 
-const PIECE: usize = 3900;
 const SCHEMA_VERSION: u32 = 1;
 
 const EXIT_OK: u8 = 0;
@@ -1201,10 +1200,7 @@ fn cmd_remote(g: &Globals, raw_args: &[String]) -> Result<(), CliError> {
                 );
                 return Ok(());
             }
-            for (k, piece) in program.chunks(PIECE).enumerate() {
-                sess.send((k * PIECE) as u64, piece)
-                    .map_err(|e| map_session_err("send", e))?;
-            }
+            wire::send_program(&conn, &program).map_err(|e| map_session_err("send", e))?;
             let mut mgr = manager::Client::<Channel, NoCap>::from(channel(on(manager::NAME)?));
             match mgr.update(name, program.len() as u64) {
                 Ok(_) => {}

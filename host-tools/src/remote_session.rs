@@ -150,6 +150,65 @@ impl Transport<NoCap> for Channel {
     }
 }
 
+/// A program's bytes in one `send` call (`silica.remote.Session`).
+pub const PIECE: usize = 3900;
+/// Bytes of `send` calls a client keeps unanswered (`silica.remote.Session`
+/// version 4): the machine answers calls in order, so pieces go out while
+/// earlier answers come back, not one round trip a piece.
+pub const WINDOW: usize = 64 << 10;
+
+/// Send `program` to the machine (`silica.remote.Session::send` on channel
+/// 0, piece by piece from byte 0), keeping up to [`WINDOW`] bytes of calls
+/// unanswered. The first refusal (`Err(why)`) ends it; the answers to pieces
+/// already sent are read first, so the session stays in step.
+pub fn send_program(
+    conn: &Rc<RefCell<Conn>>,
+    program: &[u8],
+) -> Result<(), silica_idl_rt::CallError<silica_protocols::remote::session::Error>> {
+    use silica_idl_rt::CallError;
+    let gone = || CallError::Transport(TransportError::PeerGone);
+    use silica_protocols::remote::session;
+    let mut c = conn.borrow_mut();
+    let Conn { tcp, keys } = &mut *c;
+    let pieces: Vec<&[u8]> = program.chunks(PIECE).collect();
+    let (mut sent, mut answered, mut failed) = (0, 0, None);
+    while answered < pieces.len() {
+        // Out while the window has room and nothing has been refused.
+        while failed.is_none() && sent < pieces.len() && (sent - answered) * PIECE < WINDOW {
+            let mut plain = vec![0u8; 1 + MAX_MESSAGE + TAG];
+            let mut caps = CapList::<NoCap>::new();
+            let request = session::SendRequest { at: (sent * PIECE) as u64, data: pieces[sent] };
+            let n = silica_idl_rt::encode_request(&mut plain[1..1 + MAX_MESSAGE], &mut caps, 2, session::VERSION, request)
+                .map_err(|_| CallError::Transport(TransportError::MalformedReply))?;
+            plain.truncate(1 + n + TAG);
+            plain[0] = silica_remote::SESSION;
+            keys.seal(&mut plain).unwrap_or_else(|e| fail(format!("sealing: {e:?}")));
+            write_frame(tcp, &plain).map_err(|_| gone())?;
+            sent += 1;
+        }
+        if answered == sent {
+            break;
+        }
+        let mut frame = read_frame(tcp).ok_or_else(gone)?;
+        let n = keys.open(&mut frame).unwrap_or_else(|_| fail("an answer from the machine did not open"));
+        let (channel, status, reply) =
+            silica_remote::answer(&frame[..n]).unwrap_or_else(|| fail("the machine's answer is not one"));
+        if channel != silica_remote::SESSION {
+            fail("the machine answered another call than the one made");
+        }
+        if status != Status::Reply {
+            return Err(gone());
+        }
+        if failed.is_none()
+            && let Err(e) = silica_idl_rt::decode_reply::<NoCap, session::SendReply, session::Error>(reply, CapList::new(), 2)
+        {
+            failed = Some(e);
+        }
+        answered += 1;
+    }
+    failed.map_or(Ok(()), Err)
+}
+
 /// This machine's clock, in nanoseconds since 1970: what an owner's first
 /// message says of when it was made (`silica_remote::stamp`), so that each
 /// one is later than the last.
