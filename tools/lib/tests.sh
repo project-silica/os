@@ -1302,6 +1302,14 @@ run_remote() {
     || step "the machine did not refuse the replayed handshakes as replays: $(tail -1 "$dir/replay.out")"
   [ "$(tr -d '\r' <"$serial" | grep -ac '^remote: test-owner connected from')" = $((n0 + 1)) ] \
     || step "a replayed handshake was taken for the owner connecting (the log says so more than once)"
+  # Start the silent-connection (10 s) and trickling-session (6 s) probes now so
+  # their timers overlap with the scoped/watcher/updater authorization checks
+  # below (which also proves owners stay served while nine silent connections
+  # are held).
+  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 >"$dir/silent.out" 2>&1 &
+  prober=$!
+  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" trickle-session 10 >"$dir/trickle.out" 2>&1 &
+  local trickler=$!
   # An owner the owners file gives `observe` alone sees, and changes nothing.
   W() { "$rmt" -i "$dir/watcher.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1; }
   # No newest first message of the watcher's is kept yet (it has not
@@ -1341,21 +1349,6 @@ run_remote() {
   grep -q 'Refused' <<<"$out" || step "update shell was refused, but not as refused: $out"
   out=$(U update remote "$dir/httpd-new.elf") && step "an owner with update over * updated remote: $out"
   until_seen '^remote: updater may not control the service remote' || step "the machine did not say it refused the updater's update of remote"
-  # Connections that never say a word, nine of them, and an owner's own
-  # session that, once proven, starts a frame it never finishes: the owner
-  # is still served, and the machine closes each (the silent ones within the
-  # 10 s to prove an owner, the trickling session at its idle limit, 6 s in
-  # this owner's line of the owners file: bytes are not messages), within
-  # 14 s of the host's connect. Ten SYNs against the listener's eight
-  # places: the handshakes evicted for the last are reset, so the host sees
-  # them closed at once (before: dropped without a word, their peers retried
-  # for seconds, and on a hosted runner two were never taken before the probe
-  # gave up).
-  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 >"$dir/silent.out" 2>&1 &
-  prober=$!
-  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" trickle-session 10 >"$dir/trickle.out" 2>&1 &
-  local trickler=$!
-  sleep 1
   out=$(R memory) || step "the owner was not served while nine silent connections were held: $out"
   wait $prober || step "silent connections: $(tail -1 "$dir/silent.out")"
   until_seen 'closed: no owner proven within 10 s' 2 || step "the machine did not say it closed two silent connections for want of an owner's proof"

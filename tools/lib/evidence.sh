@@ -77,7 +77,7 @@ PLAN=0
 # (work 71 -> 74 s, guests contending). The units that judge a time run
 # alone whatever this is.
 _n=$(nproc 2>/dev/null || echo 4)
-JOBS=${SILICA_JOBS:-$(( _n / 3 > 2 ? _n / 3 : (_n >= 4 ? 2 : 1) ))}
+JOBS=${SILICA_JOBS:-$(( _n >= 24 ? 12 : (_n / 3 > 2 ? _n / 3 : (_n >= 4 ? 2 : 1)) ))}
 unset _n
 [ "$JOBS" -ge 1 ] 2>/dev/null || JOBS=1
 
