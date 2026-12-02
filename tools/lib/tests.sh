@@ -2435,3 +2435,27 @@ run_entropy_broken_device() {
   if grep -qx 'TEST entropy.a_broken_device_does_not_seed PASS' <<<"$text" && grep -q "^entropy: device .*failed a health test" <<<"$text"; then record pass "$suite" "$name"
   else record fail "$suite" "$name" "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (exit status $rc; serial: $serial)"; fi
 }
+
+# run_remote_rogue <arch> <suite>: a compromised remote management service
+# (D21, M4-02). remote-rogue is declared and given what `remote` is; the
+# image's only owner may observe. Every mutation it makes through what it
+# holds must be refused by the service manager: a remote service an
+# attacker runs holds no more than its owners were given, whatever checks
+# the real one makes of its own accord.
+run_remote_rogue() {
+  local arch=$1 suite=$2 log img serial rc text dir rmt owner
+  log=$(logfile "$suite" build.remote_rogue)
+  rmt=$(host_tool silica-remote "$log") || { record fail "$suite" remote_rogue "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/remote_rogue; rm -rf "$dir"; mkdir -p "$dir"
+  owner=$("$rmt" keygen "$dir/watcher.key") || { record fail "$suite" remote_rogue "silica-remote keygen failed"; return 1; }
+  printf '%s watcher observe\n' "$owner" >"$dir/owners"
+  img=$(SYSTEM_FILES="remote.owners=$dir/owners" build_system_image "$arch" "$log" "checks=remote-rogue") \
+    || { record fail "$suite" remote_rogue "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" remote_rogue)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  if [ $rc = 0 ] && grep -qx 'TEST remote_rogue.an_observer_cannot_be_used_to_change_the_system PASS' <<<"$text" && grep -qx 'REMOTE ROGUE OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then
+    record pass "$suite" remote_rogue
+  else record fail "$suite" remote_rogue "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (exit status $rc; serial: $serial)"; fi
+}
