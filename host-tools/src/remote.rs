@@ -42,7 +42,6 @@ use silica_protocols::log::reader;
 use silica_protocols::remote::session;
 use silica_protocols::system::manager;
 
-
 fn usage() -> ! {
     eprintln!(
         "usage: silica-remote keygen <key file> | public <key file> | hash <program> |\n       \

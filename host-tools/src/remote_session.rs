@@ -177,12 +177,17 @@ pub fn send_program(
         while failed.is_none() && sent < pieces.len() && (sent - answered) * PIECE < WINDOW {
             let mut plain = vec![0u8; 1 + MAX_MESSAGE + TAG];
             let mut caps = CapList::<NoCap>::new();
-            let request = session::SendRequest { at: (sent * PIECE) as u64, data: pieces[sent] };
-            let n = silica_idl_rt::encode_request(&mut plain[1..1 + MAX_MESSAGE], &mut caps, 2, session::VERSION, request)
-                .map_err(|_| CallError::Transport(TransportError::MalformedReply))?;
+            let request = session::SendRequest {
+                at: (sent * PIECE) as u64,
+                data: pieces[sent],
+            };
+            let n =
+                silica_idl_rt::encode_request(&mut plain[1..1 + MAX_MESSAGE], &mut caps, 2, session::VERSION, request)
+                    .map_err(|_| CallError::Transport(TransportError::MalformedReply))?;
             plain.truncate(1 + n + TAG);
             plain[0] = silica_remote::SESSION;
-            keys.seal(&mut plain).unwrap_or_else(|e| fail(format!("sealing: {e:?}")));
+            keys.seal(&mut plain)
+                .unwrap_or_else(|e| fail(format!("sealing: {e:?}")));
             write_frame(tcp, &plain).map_err(|_| gone())?;
             sent += 1;
         }
@@ -190,7 +195,9 @@ pub fn send_program(
             break;
         }
         let mut frame = read_frame(tcp).ok_or_else(gone)?;
-        let n = keys.open(&mut frame).unwrap_or_else(|_| fail("an answer from the machine did not open"));
+        let n = keys
+            .open(&mut frame)
+            .unwrap_or_else(|_| fail("an answer from the machine did not open"));
         let (channel, status, reply) =
             silica_remote::answer(&frame[..n]).unwrap_or_else(|| fail("the machine's answer is not one"));
         if channel != silica_remote::SESSION {
@@ -200,7 +207,8 @@ pub fn send_program(
             return Err(gone());
         }
         if failed.is_none()
-            && let Err(e) = silica_idl_rt::decode_reply::<NoCap, session::SendReply, session::Error>(reply, CapList::new(), 2)
+            && let Err(e) =
+                silica_idl_rt::decode_reply::<NoCap, session::SendReply, session::Error>(reply, CapList::new(), 2)
         {
             failed = Some(e);
         }
