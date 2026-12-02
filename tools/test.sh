@@ -71,10 +71,10 @@ evidence_init
 
 # The system image's guest tests (run_<name> in lib/tests.sh), and those of
 # them that judge a time.
-SYSTEM_TESTS=(system unconfined server_unconfined rogue rogue_tcg rogue_net dhcp ntp http http_quit power recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner rogue_end server_image console typeahead nvme net net_mac net_e1000e net_unplug_e1000e
-  dhcp_e1000e ntp_e1000e http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions partitions_peers partitions_delegator partitions_full_table partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces
-  remote secrets)
+SYSTEM_TESTS=(remote ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
+  system unconfined server_unconfined rogue rogue_net dhcp http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme net net_mac net_e1000e
+  dhcp_e1000e http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart "
 # unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
 # two phases: the units that judge a time, one after another with nothing
@@ -885,40 +885,14 @@ if [ "${#guests[@]}" -gt 0 ]; then
   INOS_QEMU=()
   wait
 else
-  for r in $(all_repos); do
-    in_scope "$r" || continue
-    [ -f "$(checkout_of "$r")/Cargo.toml" ] || continue
-    repo_units "$r" &
-  done
-  wait
-  if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
-    held idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
-      path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
-  fi
-  if [ -z "$repo" ]; then
-    in=(); for r in $(all_repos); do in+=("repo:$r"); done
-    held unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
-    while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
-    held no_python "${in[@]}" -- suite_no_python
-    if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
-      held docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
-    fi
-  fi
-  if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
-    ab_in=()
-    for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
-    held arch_boundary "${ab_in[@]}" -- suite_arch_boundary
-  fi
   if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
     held kernel.build repo+:kernel "${LIB[@]}" -- suite_builds
-    [ "$tier" = fast ] || held kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
-    in_scope kernel && held kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
   fi
   # The guest tests that judge a time, with the host to themselves.
   PHASE=quiet; guests
   PHASE=rest
-  # Then everything else at once, the long ones first: Miri (its longest
-  # test decides how long it takes), loom and the tools' own tests.
+  # Then everything else at once: host lints/tests, static checks, builds,
+  # Miri, loom, tool tests, and all remaining guest tests.
   if [ "$tier" != fast ]; then
     if in_scope kernel; then
       held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS -- suite_miri
@@ -927,15 +901,47 @@ else
     in_scope os && suite_tools together
   fi
   guests
+  for r in $(all_repos); do
+    in_scope "$r" || continue
+    [ -f "$(checkout_of "$r")/Cargo.toml" ] || continue
+    repo_units "$r" &
+  done
+  if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
+    held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
+      path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
+  fi
+  if [ -z "$repo" ]; then
+    in=(); for r in $(all_repos); do in+=("repo:$r"); done
+    held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
+    while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
+    held_bg no_python "${in[@]}" -- suite_no_python
+    if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
+      held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
+    fi
+  fi
+  if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
+    ab_in=()
+    for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
+    held_bg arch_boundary "${ab_in[@]}" -- suite_arch_boundary
+  fi
+  if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
+    [ "$tier" = fast ] || held_bg kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
+    in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
+  fi
   # The hosted CI definitions test themselves (every workflow parses).
   if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
-    for t in "$(checkout_of .github)"/tests/*.sh; do held ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
+    for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
+  fi
+  # In --fast, kernel.build and PHASE=quiet already built the kernel and system
+  # artifacts, so size.sh can overlap with the rest of PHASE=rest.
+  if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
+    held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
   fi
   wait
   [ "$tier" != fast ] && in_scope os && suite_tools alone
   # The budgets measure the kernel and the images this run built: nothing to
   # measure when neither is in scope (--repo idl, --repo .github).
-  if in_scope kernel || in_scope os || in_scope system; then
+  if [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
     held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ]; then

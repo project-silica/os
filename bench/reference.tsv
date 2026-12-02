@@ -42,3 +42,10 @@ http_p50	159756	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 http_p99	639476	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 tcp_cpu_gb	805.888	ms	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 boot_server	1186.537	ms	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+# Process spawn and scheduling latency (M3 gates), from the session of 2026-12-01
+# (bench.sh --now --linux --runs 3 --only spawn,sched): bench/linux on the same host,
+# median of 3 boots.
+spawn	18505	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+spawn_p99	60669	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+sched_latency_p999	806200	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
+sched_latency_max	2612117	ns	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned

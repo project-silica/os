@@ -789,7 +789,11 @@ if [ $relinux = 1 ] && [ -s "$RUN/linuxnow.values" ]; then
   # Asked for: what Linux measures now, beside what is locked. Nothing is judged by it.
   while read -r name unit _; do
     read -r ln _ <<<"$(stat linuxnow "$name")"; read -r ll _ <<<"$(stat linux "$name")"
-    [ -n "${ln:-}" ] && [ -n "${ll:-}" ] && awk -v n="$name" -v a="$ln" -v b="$ll" -v u="$unit" 'BEGIN { printf "bench: Linux now, %s %.5g %s against %.5g locked (%+.1f%%)\n", n, a, u, b, (a - b) / b * 100 }'
+    if [ -n "${ln:-}" ] && [ -n "${ll:-}" ]; then
+      awk -v n="$name" -v a="$ln" -v b="$ll" -v u="$unit" 'BEGIN { printf "bench: Linux now, %s %.5g %s against %.5g locked (%+.1f%%)\n", n, a, u, b, (a - b) / b * 100 }'
+    elif [ -n "${ln:-}" ]; then
+      printf 'bench: Linux now, %s %s %s (not locked in reference.tsv)\n' "$name" "$ln" "$unit"
+    fi
   done <<<"$METRICS"
 fi
 
