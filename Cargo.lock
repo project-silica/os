@@ -52,4 +52,5 @@ name = "silica-remote"
 version = "0.0.0"
 dependencies = [
  "silica-crypto",
+ "silica-protocols",
 ]
