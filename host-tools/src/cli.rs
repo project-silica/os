@@ -1106,12 +1106,101 @@ fn cmd_remote(g: &Globals, raw_args: &[String]) -> Result<(), CliError> {
                 Ok(())
             }
         }
-        "start" | "stop" | "restart" | "revert" => {
+        "crash" => {
             let name = sub_args
                 .first()
                 .filter(|_| sub_args.len() == 1)
-                .ok_or_else(|| CliError::usage(format!("usage: {sub} <service>")))?;
+                .ok_or_else(|| CliError::usage("usage: crash <service>"))?;
             let mut mgr = manager::Client::<Channel, NoCap>::from(channel(on(manager::NAME)?));
+            let r = mgr.last_crash(name).map_err(|e| map_mgr_err("crash", e))?;
+            let c = r.record;
+            let data = json_obj(
+                &[
+                    ("name", json_escape(c.name)),
+                    ("mono_ns", c.mono_ns.to_string()),
+                    ("instance_gen", c.instance_gen.to_string()),
+                    ("cause", c.cause.to_string()),
+                    ("ip", c.ip.to_string()),
+                    ("addr", c.addr.to_string()),
+                    ("summary", json_escape(c.summary)),
+                ],
+                g.fields.as_deref(),
+            );
+            let human = if c.mono_ns == 0 {
+                format!("{}: no crash recorded\n", c.name)
+            } else {
+                format!(
+                    "{}: gen={} mono_ns={} cause={} ip={:#x} addr={:#x} ({})\n",
+                    c.name, c.instance_gen, c.mono_ns, c.cause, c.ip, c.addr, c.summary
+                )
+            };
+            emit_ok(g, "remote.crash", &data, None, &human);
+            Ok(())
+        }
+        "start" | "stop" | "restart" | "revert" => {
+            let mut positional = Vec::new();
+            let mut approve_key_arg: Option<&str> = None;
+            let mut approve_nonce: u64 = 1;
+            let mut i = 0;
+            while i < sub_args.len() {
+                match sub_args[i].as_str() {
+                    "--approve-key" => {
+                        i += 1;
+                        approve_key_arg = Some(
+                            sub_args
+                                .get(i)
+                                .ok_or_else(|| CliError::usage("--approve-key needs a hex key or path"))?,
+                        );
+                    }
+                    "--approve-nonce" => {
+                        i += 1;
+                        let s = sub_args
+                            .get(i)
+                            .ok_or_else(|| CliError::usage("--approve-nonce needs an integer"))?;
+                        approve_nonce = s
+                            .parse()
+                            .map_err(|_| CliError::usage(format!("invalid --approve-nonce: {s}")))?;
+                    }
+                    a if a.starts_with('-') => {
+                        return Err(CliError::usage(format!("unknown {sub} flag: {a}")));
+                    }
+                    a => positional.push(a),
+                }
+                i += 1;
+            }
+            let name = positional
+                .first()
+                .copied()
+                .filter(|_| positional.len() == 1)
+                .ok_or_else(|| {
+                    CliError::usage(format!(
+                        "usage: {sub} <service> [--approve-key <hex|path>] [--approve-nonce <n>]"
+                    ))
+                })?;
+            let mgr_ch = on(manager::NAME)?;
+            if let Some(ak) = approve_key_arg {
+                let approver_sec = match silica_remote::parse_key(ak) {
+                    Some(k) => k,
+                    None => read_key_checked(ak)?,
+                };
+                let owner_pub = owner.public;
+                let mut req_buf = [0u8; silica_idl_rt::MAX_MESSAGE];
+                let mut caps: silica_idl_rt::CapList<NoCap> = silica_idl_rt::CapList::new();
+                let req_len = match sub {
+                    "start" => manager::StartRequest { name }.encode_message(&mut req_buf, &mut caps),
+                    "stop" => manager::StopRequest { name }.encode_message(&mut req_buf, &mut caps),
+                    "restart" => manager::RestartRequest { name }.encode_message(&mut req_buf, &mut caps),
+                    _ => manager::RevertRequest { name }.encode_message(&mut req_buf, &mut caps),
+                }
+                .map_err(|_| CliError::op("encode", "request too large"))?;
+                let ph = silica_remote::plan_hash(mgr_ch, &req_buf[..req_len]);
+                let sig = silica_remote::sign_approval(&approver_sec, &machine, &owner_pub, &ph, approve_nonce)
+                    .ok_or_else(|| CliError::op("approval", "invalid approver key"))?;
+                let mut sess = session::Client::<Channel, NoCap>::from(channel(silica_remote::SESSION));
+                sess.approve(&ph, approve_nonce, &sig)
+                    .map_err(|e| map_session_err("approve", e))?;
+            }
+            let mut mgr = manager::Client::<Channel, NoCap>::from(channel(mgr_ch));
             match sub {
                 "start" => mgr.start(name).map(|_| ()),
                 "stop" => mgr.stop(name).map(|_| ()),

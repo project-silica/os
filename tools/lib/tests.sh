@@ -1189,9 +1189,9 @@ run_remote() {
   log=$(logfile "$suite" build.remote)
   rmt=$(host_tool silica-remote "$log") && cli=$(host_tool silica "$log") && httpload=$(host_tool httpload "$log") && probe=$(host_tool remoteprobe "$log") || { record fail "$suite" remote "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
   dir=${UNIT_DIR:-$RUN}/remote; rm -rf "$dir"; mkdir -p "$dir"
-  owner=$("$rmt" keygen "$dir/owner.key") && stranger=$("$rmt" keygen "$dir/stranger.key") && watcher=$("$rmt" keygen "$dir/watcher.key") && scoped=$("$rmt" keygen "$dir/scoped.key") && upd=$("$rmt" keygen "$dir/updater.key") && bot=$("$rmt" keygen "$dir/bot.key") && gated=$("$rmt" keygen "$dir/gated.key") \
+  owner=$("$rmt" keygen "$dir/owner.key") && stranger=$("$rmt" keygen "$dir/stranger.key") && watcher=$("$rmt" keygen "$dir/watcher.key") && scoped=$("$rmt" keygen "$dir/scoped.key") && upd=$("$rmt" keygen "$dir/updater.key") && bot=$("$rmt" keygen "$dir/bot.key") && gated=$("$rmt" keygen "$dir/gated.key") && approver=$("$rmt" keygen "$dir/approver.key") \
     || { record fail "$suite" remote "silica-remote keygen failed"; return 1; }
-  printf '# who may manage this machine\n%s test-owner observe+control+update+power controls=*,remote idle=6\n%s watcher observe\n%s scoped observe+control controls=httpd\n%s updater observe+update controls=*\n%s bot observe+control controls=* policy=read-only\n%s gated observe+control+update controls=* policy=approve-mutations\n' "$owner" "$watcher" "$scoped" "$upd" "$bot" "$gated" >"$dir/owners"
+  printf '# who may manage this machine\n%s test-owner observe+control+update+power controls=*,remote idle=6\n%s watcher observe\n%s scoped observe+control controls=httpd\n%s updater observe+update controls=*\n%s bot observe+control controls=* policy=read-only\n%s gated observe+control+update controls=* policy=approve-mutations approver=%s\n' "$owner" "$watcher" "$scoped" "$upd" "$bot" "$gated" "$approver" >"$dir/owners"
   img=$(SYSTEM_FILES="remote.owners=$dir/owners" build_system_image "$arch" "$log" "checks= httpd.quit=allowed httpd.fail_after=11") \
     && httpd=$(system_program "$arch" httpd "$log") || { record fail "$suite" remote "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   # Two new programs for httpd: the same code with bytes after it (an ELF
@@ -1272,6 +1272,39 @@ run_remote() {
   [ $crc = 3 ] && grep -q '"code":"refused"' <<<"$out" || step "read-only policy owner restart exited $crc (want 3): $out"
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" deploy httpd "$dir/httpd-new.elf" 2>&1); crc=$?
   [ $crc = 5 ] && grep -q '"code":"approval_required"' <<<"$out" || step "approve-mutations owner deploy exited $crc (want 5): $out"
+  # M4-04: kernel log ring (C30), tamper-evident audit ring, CrashRecord IDL,
+  # and human approval token handshake (unapproved, forged, valid, replay).
+  out=$(C --limit 20 logs kernel) || step "silica logs kernel failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q 'silica:' <<<"$out" || step "kernel log ring missing boot line: $out"
+  out=$(C --limit 20 logs audit) || step "silica logs audit failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q 'seq=' <<<"$out" && grep -q 'hash=' <<<"$out" && grep -q '\[remote\] remote auth-ok' <<<"$out" \
+    || step "audit ring missing hash-chained remote auth event: $out"
+  audit_cur=$(sed -n 's/.*"next_cursor":\([0-9]*\).*/\1/p' <<<"$out")
+  out=$(C crash httpd) || step "silica crash httpd failed: $out"
+  grep -q '"ok":true' <<<"$out" && grep -q '"name":"httpd"' <<<"$out" && grep -q '"mono_ns":0' <<<"$out" \
+    || step "silica crash httpd unexpected: $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd 2>&1); crc=$?
+  [ $crc = 3 ] || step "unapproved gated start exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/stranger.key" --approve-nonce 1 2>&1); crc=$?
+  [ $crc = 3 ] || step "forged-approver gated start exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1) \
+    || step "valid human-approved gated start failed: $out"
+  grep -q '"ok":true' <<<"$out" || step "valid human-approved gated start unexpected: $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1); crc=$?
+  [ $crc = 3 ] || step "replayed approval nonce exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 2 2>&1) \
+    || step "valid human-approved gated stop failed: $out"
+  audit_all=""
+  cur=${audit_cur:-1}
+  for _ in 1 2 3 4; do
+    page=$(C logs audit --since-seq "$cur") || { step "silica logs audit (post-approve) failed: $page"; break; }
+    audit_all+=$page
+    next=$(sed -n 's/.*"next_cursor":\([0-9]*\).*/\1/p' <<<"$page")
+    [ -n "$next" ] && [ "$next" -gt "$cur" ] || break
+    cur=$next
+  done
+  grep -q 'approve-accepted' <<<"$audit_all" && grep -q 'approve-consume' <<<"$audit_all" && grep -q 'approve-rejected.*reason=replay' <<<"$audit_all" \
+    || step "audit ring missing approval handshake records: $audit_all"
   # A new program that serves nobody and fails 11 s after its start (hello,
   # told so by this image's `httpd.fail_after=11`): looked at below, once
   # the steps between have taken that long.
