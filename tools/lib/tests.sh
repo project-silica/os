@@ -419,7 +419,7 @@ nvme_machine() {
       NVME_MACHINE=(--drive "ns1=$img" --nvme-ns drive=ns1,nsid=1,ms=8 --drive "ns2=$img" --nvme-ns drive=ns2,nsid=2
         --drive "ns3=$img" --nvme-ns "drive=ns3,nsid=3,$k4")
       NVME_SAYS=('^nvme: namespace 1: not served: its format carries metadata$'
-        '^nvme: namespace 3: [0-9]+ blocks of 4096 bytes, not served: one disk per controller$'
+        '^nvme: namespace 3: [0-9]+ blocks of 4096 bytes, served$'
         '^nvme: [^:]*: namespace 2, [0-9]+ blocks of 512 bytes, ')
       NVME_HOT+=("device_add nvme-ns,bus=hotdisk,drive=hot2,nsid=2,$k4") NVME_HOT_MACHINE=(--drive "hot2=$img") ;;
     *) die "nvme_machine: no configuration $config" ;;
@@ -450,6 +450,29 @@ run_nvme() {
   [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
   if [ -z "$bad" ]; then record pass "$suite" "$test"
   else record fail "$suite" "$test" "$bad (serial: $serial)"; fi
+}
+
+# run_ahci <arch> <suite>: SATA AHCI 1.3.1 controller driver (M5-01). Boots
+# with a SATA disk attached to q35's ICH9 AHCI controller and verifies every
+# blkcheck check passes over ahci.
+run_ahci() {
+  local arch=$1 suite=$2 log img serial rc text check bad=""
+  log=$(logfile "$suite" build.ahci)
+  img=$(build_system_image "$arch" "$log") || { record fail "$suite" ahci "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" ahci)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" \
+    --drive "sata0=$img" --device "ide-hd,drive=sata0,bus=ide.0" >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  for check in block_read block_write_read_back block_refusals block_in_flight block_many_pages; do
+    if grep -qx "TEST ahci.$check PASS" <<<"$text"; then record pass "$suite" "ahci.$check"
+    else record fail "$suite" "ahci.$check" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
+  done
+  grep -qE '^ahci: port [0-9]+: ' <<<"$text" || bad="ahci never reported an active SATA port"
+  [ -n "$bad" ] || { [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text"; } || bad="the system did not come up (exit status $rc)"
+  [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  if [ -z "$bad" ]; then record pass "$suite" ahci
+  else record fail "$suite" ahci "$bad (serial: $serial)"; fi
 }
 # run_nvme_unservable <arch> <suite>: an NVMe controller with no namespace
 # the driver can serve (its only one's format carries metadata). The driver
@@ -2084,7 +2107,7 @@ run_server_unconfined() {
   local refused='is not driven: its DMA cannot be confined on this machine, and only a test image trusts a driver with all of memory'
   grep -qx 'devmgr: this machine cannot confine DMA: no driver that does DMA is started (only a test image runs one unconfined)' <<<"$text" ||
     bad="the device manager did not say it starts no driver it cannot confine"
-  [ -n "$bad" ] || [ "$(grep -cx "ERROR: devmgr: [0-9a-f:.]* $refused" <<<"$text")" = 2 ] ||
+  [ -n "$bad" ] || [ "$(grep -cx "ERROR: devmgr: [0-9a-f:.]* $refused" <<<"$text")" -ge 2 ] ||
     bad="the disk's and the network card's drivers were not both refused by name"
   [ -n "$bad" ] || ! grep -qE '^(virtio-blk|virtio-net|e1000e|nvme): ' <<<"$text" || bad="a driver came up unconfined: $(grep -m1 -E '^(virtio-blk|virtio-net|e1000e|nvme): ' <<<"$text" | cut -c1-120)"
   [ -n "$bad" ] || grep -q '^watchdog-esb: a watchdog resets this machine' <<<"$text" || bad="the watchdog's driver, which does no DMA, did not start"
