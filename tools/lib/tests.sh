@@ -1279,21 +1279,32 @@ run_remote() {
   out=$(C --limit 20 logs audit) || step "silica logs audit failed: $out"
   grep -q '"ok":true' <<<"$out" && grep -q 'seq=' <<<"$out" && grep -q 'hash=' <<<"$out" && grep -q '\[remote\] remote auth-ok' <<<"$out" \
     || step "audit ring missing hash-chained remote auth event: $out"
+  audit_cur=$(sed -n 's/.*"next_cursor":\([0-9]*\).*/\1/p' <<<"$out")
   out=$(C crash httpd) || step "silica crash httpd failed: $out"
   grep -q '"ok":true' <<<"$out" && grep -q '"name":"httpd"' <<<"$out" && grep -q '"mono_ns":0' <<<"$out" \
     || step "silica crash httpd unexpected: $out"
-  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" restart logd 2>&1); crc=$?
-  [ $crc = 3 ] || step "unapproved gated restart exited $crc (want 3): $out"
-  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" restart logd --approve-key "$dir/stranger.key" --approve-nonce 1 2>&1); crc=$?
-  [ $crc = 3 ] || step "forged-approver gated restart exited $crc (want 3): $out"
-  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" restart logd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1) \
-    || step "valid human-approved gated restart failed: $out"
-  grep -q '"ok":true' <<<"$out" || step "valid human-approved gated restart unexpected: $out"
-  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" restart logd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1); crc=$?
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd 2>&1); crc=$?
+  [ $crc = 3 ] || step "unapproved gated start exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/stranger.key" --approve-nonce 1 2>&1); crc=$?
+  [ $crc = 3 ] || step "forged-approver gated start exited $crc (want 3): $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1) \
+    || step "valid human-approved gated start failed: $out"
+  grep -q '"ok":true' <<<"$out" || step "valid human-approved gated start unexpected: $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1); crc=$?
   [ $crc = 3 ] || step "replayed approval nonce exited $crc (want 3): $out"
-  out=$(C --limit 60 logs audit) || step "silica logs audit (post-approve) failed: $out"
-  grep -q 'approve-accepted' <<<"$out" && grep -q 'approve-consume' <<<"$out" \
-    || step "audit ring missing approval handshake records: $out"
+  out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 2 2>&1) \
+    || step "valid human-approved gated stop failed: $out"
+  audit_all=""
+  cur=${audit_cur:-1}
+  for _ in 1 2 3 4; do
+    page=$(C logs audit --since-seq "$cur") || { step "silica logs audit (post-approve) failed: $page"; break; }
+    audit_all+=$page
+    next=$(sed -n 's/.*"next_cursor":\([0-9]*\).*/\1/p' <<<"$page")
+    [ -n "$next" ] && [ "$next" -gt "$cur" ] || break
+    cur=$next
+  done
+  grep -q 'approve-accepted' <<<"$audit_all" && grep -q 'approve-consume' <<<"$audit_all" && grep -q 'approve-rejected.*reason=replay' <<<"$audit_all" \
+    || step "audit ring missing approval handshake records: $audit_all"
   # A new program that serves nobody and fails 11 s after its start (hello,
   # told so by this image's `httpd.fail_after=11`): looked at below, once
   # the steps between have taken that long.
