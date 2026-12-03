@@ -701,6 +701,17 @@ suite_bench() {
   # Holding nothing (a milestone's exit): Silica measured again. Linux is
   # locked (bench/reference.tsv) and is not booted by any tier.
   [ "$FRESH" != 1 ] || args=(--fresh)
+  # Never disturb an active graphical desktop during --deep: run instruction
+  # counts only (zero sudo, zero host_tune/host_shield) unless explicitly opted in.
+  if [ "${SILICA_BENCH_TIMED:-0}" != 1 ] && command -v loginctl >/dev/null; then
+    local _s
+    for _s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{ print $1 }'); do
+      [ "$(loginctl show-session "$_s" -p Active --value 2>/dev/null)" = yes ] || continue
+      case "$(loginctl show-session "$_s" -p Type --value 2>/dev/null)" in
+        wayland|x11) args+=(--only insns); break ;;
+      esac
+    done
+  fi
   log=$(logfile "$s" run)
   "$TOOLS/bench.sh" "${args[@]+"${args[@]}"}" >"$log" 2>&1; rc=$?
   while IFS= read -r l; do
