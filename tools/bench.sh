@@ -258,17 +258,15 @@ host_restore "$policy"   # left by a run that was killed
 can_sudo=no; sudo -n true 2>/dev/null && can_sudo=yes
 [ $accel = kvm ] && [ -n "$pin" ] && [ $tuned = no ] && [ $can_sudo = yes ] && tuned=yes
 held_host=0
-# Someone at the machine: a graphical session that is active, not idle and
-# not locked (KDE's lock screen leaves IdleHint at "no": nobody uses a
-# locked desktop).
+# Someone at the machine: any active graphical session (wayland or x11),
+# whether locked or unlocked — mutating host cgroups/governors underneath a
+# live compositor (e.g. kwin_wayland) can freeze or crash the desktop.
 desk_in_use() {
   local s
   command -v loginctl >/dev/null || return 1
   for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{ print $1 }'); do
     [ "$(loginctl show-session "$s" -p Active --value 2>/dev/null)" = yes ] || continue
-    case "$(loginctl show-session "$s" -p Type --value 2>/dev/null)" in wayland|x11) ;; *) continue ;; esac
-    [ "$(loginctl show-session "$s" -p LockedHint --value 2>/dev/null)" = yes ] && continue
-    [ "$(loginctl show-session "$s" -p IdleHint --value 2>/dev/null)" = yes ] || return 0
+    case "$(loginctl show-session "$s" -p Type --value 2>/dev/null)" in wayland|x11) return 0 ;; esac
   done
   return 1
 }
@@ -276,15 +274,19 @@ hold_host() { # hold the host still, once, before the first timed boot
   [ $held_host = 0 ] || return 0
   held_host=1
   if [ $tuned != stub ] && [ $now = 0 ] && desk_in_use; then
-    err "someone is at this machine's desktop, and timed boots take the machine over (turbo off, eight processors busy, a real-time echo): not started. Run it when the desktop is idle, or with --now if its owner said so. (--only insns counts instructions and disturbs nobody.)"
+    err "a graphical desktop session is active on this machine, and timed boots take the machine over (turbo off, eight processors busy, a real-time echo): not started. Run on a headless host, or with --now if you explicitly want to disturb the desktop. (--only insns counts instructions and disturbs nobody.)"
     quit 2
   fi
   [ $tuned = yes ] || { [ $tuned = stub ] || echo "bench: host not tuned (needs KVM and passwordless sudo) so timings carry its power-saving policy"; return 0; }
   trap 'host_restore "$policy"; net_down' EXIT
   trap 'exit 130' INT TERM
   host_tune "$pin${echo_cpu:+,$echo_cpu}" "$policy" || { host_restore "$policy"; err "cannot hold the host still (host_tune failed)"; exit 2; }
-  # Nothing else on the host runs where the benchmark does (host_shield).
-  host_shield "$pin${echo_cpu:+,$echo_cpu}" "$policy" || { host_restore "$policy"; err "cannot keep the host's other programs off the timed processors (host_shield failed)"; exit 2; }
+  # Cgroup cpuset shielding across all host services is opt-in only
+  # (SILICA_BENCH_SHIELD=1): rewriting cpuset.cpus underneath a live Wayland/X11
+  # compositor can hang or crash the desktop environment.
+  if [ "${SILICA_BENCH_SHIELD:-0}" = 1 ]; then
+    host_shield "$pin${echo_cpu:+,$echo_cpu}" "$policy" || { host_restore "$policy"; err "cannot keep the host's other programs off the timed processors (host_shield failed)"; exit 2; }
+  fi
 }
 
 # net_up: the tap and the echo, or return 1 (no sudo, no spare processor).
