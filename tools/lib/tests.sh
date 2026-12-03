@@ -1260,6 +1260,12 @@ run_remote() {
     || step "silica whoami unexpected: $out"
   out=$(C status) || step "silica status failed: $out"
   grep -q '"ok":true' <<<"$out" && grep -q '"services_running":' <<<"$out" || step "silica status unexpected: $out"
+  # M4-05 server memory-budget gate: total untyped reservations stay bounded and free RAM remains healthy.
+  local held free_mem
+  held=$(sed -n 's/.*"memory_held":\([0-9]*\).*/\1/p' <<<"$out")
+  free_mem=$(sed -n 's/.*"memory_free":\([0-9]*\).*/\1/p' <<<"$out")
+  [ -n "$held" ] && [ -n "$free_mem" ] && [ "$held" -le $((192 * 1024 * 1024)) ] && [ "$free_mem" -ge $((32 * 1024 * 1024)) ] \
+    || step "server memory budget out of bounds (held=${held:-?}, free=${free_mem:-?})"
   out=$(C devices) || step "silica devices failed: $out"
   grep -q '"ok":true' <<<"$out" && grep -q '"class":"network"' <<<"$out" || step "silica devices unexpected: $out"
   out=$(C net) || step "silica net failed: $out"
