@@ -901,6 +901,51 @@ run_fs() {
   rm -f "$disk"
 }
 
+# The TPM (M5-01), on a machine that has one (swtpm):
+# 1. tpmcheck, as a client and as an attacker (system/tpmcheck).
+# 2. The quote it printed, checked here as a verifier far from the machine
+#    would: the signature over the statement, by the key the driver named,
+#    with OpenSSL (not a line of Silica's code).
+# 3. The statement with one bit changed does not verify (the check checks).
+run_tpm() {
+  local arch=$1 suite=$2 log img serial dir text name key attest sig r s
+  log=$(logfile "$suite" build.tpm)
+  img=$(build_system_image "$arch" "$log" "checks=tpm") || { record fail "$suite" tpm "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/tpm; rm -rf "$dir"; mkdir -p "$dir"
+  serial=$(logfile "$suite" tpm)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --tpm "$dir/state" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-120}" >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in device random extend seal tamper policy quote restart scopes; do
+    if grep -qx "TEST tpm.$name PASS" <<<"$text"; then record pass "$suite" "tpm_$name"
+    else record fail "$suite" "tpm_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  key=$(sed -n 's/^tpmcheck: quote key \([0-9a-f]\{128\}\)$/\1/p' <<<"$text")
+  attest=$(sed -n 's/^tpmcheck: quote attest \([0-9a-f]*\)$/\1/p' <<<"$text")
+  sig=$(sed -n 's/^tpmcheck: quote sig \([0-9a-f]\{128\}\)$/\1/p' <<<"$text")
+  if [ -z "$key" ] || [ -z "$attest" ] || [ -z "$sig" ]; then
+    record fail "$suite" tpm_quote_verified "no quote was printed (serial: $serial)"
+  else
+    # DER by hand: the key as a SubjectPublicKeyInfo of an uncompressed
+    # P-256 point, the signature as a SEQUENCE of two INTEGERs.
+    der_int() { local h=$1; while [ "${h:0:2}" = 00 ] && [ ${#h} -gt 2 ]; do h=${h:2}; done
+      [[ ${h:0:1} == [89a-f] ]] && h=00$h; printf '02%02x%s' $((${#h} / 2)) "$h"; }
+    unhex() { local h=$1 i; for ((i = 0; i < ${#h}; i += 2)); do printf "\\x${h:i:2}"; done; }
+    r=$(der_int "${sig:0:64}") s=$(der_int "${sig:64:64}")
+    unhex "3059301306072a8648ce3d020106082a8648ce3d03010703420004$key" >"$dir/key.der"
+    unhex "$(printf '30%02x' $(((${#r} + ${#s}) / 2)))$r$s" >"$dir/sig.der"
+    unhex "$attest" >"$dir/attest.bin"
+    unhex "$(printf '%02x' $((0x${attest:0:2} ^ 1)))${attest:2}" >"$dir/changed.bin"
+    if ! openssl dgst -sha256 -verify "$dir/key.der" -keyform DER -signature "$dir/sig.der" "$dir/attest.bin" >"$dir/verify.out" 2>&1; then
+      record fail "$suite" tpm_quote_verified "OpenSSL does not accept the quote's signature: $(head -n 1 "$dir/verify.out") (serial: $serial)"
+    elif openssl dgst -sha256 -verify "$dir/key.der" -keyform DER -signature "$dir/sig.der" "$dir/changed.bin" >/dev/null 2>&1; then
+      record fail "$suite" tpm_quote_verified "OpenSSL accepts the signature over a changed statement"
+    else record pass "$suite" tpm_quote_verified; fi
+  fi
+  if grep -qx 'TPMCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" tpm
+  else record fail "$suite" tpm "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+}
+
 # The system image has a 16 KiB GPT entry array. MDTS=1 on this NVMe
 # controller permits 8 KiB per transfer. Give it a fixed PCI slot so
 # finding the same partition on the virtio boot disk cannot pass the test.
