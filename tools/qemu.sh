@@ -3,7 +3,7 @@
 #   qemu.sh --image <disk.img> [--arch x86_64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
 #           [--screendump <file.ppm> [--screendump-after <s>]] [--smp <n>] [--mem <MiB>]
 #           [--pin <host cpu list>] [--stamp <file>] [--no-iommu] [--device <qemu -device argument>]...
-#           [--until <extended regex>] [--no-exit-device] [--reboot] [--nvme <disk image>] [--disk <disk image>]
+#           [--until <extended regex>] [--no-exit-device] [--reboot] [--nvme <disk image>] [--disk <disk image>] [--tpm <directory>]
 #           [--net user[:<host port>-<guest port>,...]|tap:<interface>] [--nic virtio|e1000e[,<prop>=<v>...]] [--hotplug <disk image>] [--emulator <host cpu list>] [--disk-props <k=v,...>]
 #           [--nvme-disk <disk image>] [--nvme-props <k=v,...>] [--nvme-ns <k=v,...>]... [--drive <id>=<disk image>]...
 #           [--on '<extended regex>=<monitor command>']... [--type '<extended regex>=<text>']...
@@ -94,10 +94,10 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=()
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars)
+    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
@@ -128,6 +128,7 @@ while [ $# -gt 0 ]; do
     --hotplug) hotplug=$2; shift 2 ;;
     --console-port) cport=$2; shift 2 ;;
     --vars) varsfile=$2; shift 2 ;;
+    --tpm) tpm=$2; shift 2 ;;
     --port-type) port_typing+=("$2"); shift 2 ;;
     --emulator) emulator=$2; shift 2 ;;
     --disk-props) disk_props=$2; shift 2 ;;
@@ -168,7 +169,7 @@ fi
 # The monitor socket is addressed relative to $RUN (QEMU and socat run there):
 # a unix socket path is limited to about 100 bytes and deep run directories exceed it.
 mon=monitor.sock
-for v in image serial shot stamp nvme disk2 hotplug; do # the guest runs in $RUN, so every other path must be absolute
+for v in image serial shot stamp nvme disk2 hotplug tpm; do # the guest runs in $RUN, so every other path must be absolute
   case "${!v}" in ''|/*) ;; *) printf -v "$v" '%s' "$PWD/${!v}" ;; esac
 done
 for k in "${!drives[@]}"; do
@@ -248,6 +249,20 @@ for d in "${drives[@]+"${drives[@]}"}"; do extra+=(-drive "format=raw,file=${d#*
 [ -z "$nvme" ] || extra+=(-drive "format=raw,file=$nvme,if=none,id=nvm,snapshot=$nvme_snapshot")
 [ -z "$nvme" ] && [ ${#nvme_ns[@]} = 0 ] || extra+=(-device "nvme,id=nvme0,serial=silica-nvme${nvme:+,drive=nvm}${nvme_props:+,$nvme_props}")
 for ns in "${nvme_ns[@]+"${nvme_ns[@]}"}"; do extra+=(-device "nvme-ns,bus=nvme0,$ns"); done
+
+# --tpm <directory>: the machine has a TPM 2.0 (swtpm, x86_64: behind a
+# command/response buffer, as firmware TPMs are), its state in <directory>,
+# kept across runs: the same directory is the same TPM, another is another
+# machine's. It dies with this script, as the guest does.
+if [ -n "$tpm" ]; then
+  [ "$arch" = x86_64 ] || die "--tpm: only x86_64 machines have one here"
+  command -v swtpm >/dev/null || die "swtpm is not installed (run tools/init.sh)"
+  mkdir -p "$tpm" || die "cannot make the TPM's directory $tpm"
+  ( cd "$RUN" && exec setpriv --pdeathsig KILL swtpm socket --tpm2 --tpmstate "dir=$tpm" --ctrl type=unixio,path=tpm.sock --terminate ) >"$RUN/swtpm.out" 2>&1 &
+  for _ in $(seq 100); do [ -S "$RUN/tpm.sock" ] && break; sleep 0.05; done
+  [ -S "$RUN/tpm.sock" ] || die "swtpm did not start: $(head -n 3 "$RUN/swtpm.out")"
+  extra+=(-chardev socket,id=tpmc,path=tpm.sock -tpmdev emulator,id=tpm0,chardev=tpmc -device tpm-crb,tpmdev=tpm0)
+fi
 
 vga=(-vga none); [ -n "$shot" ] && vga=(-vga std)
 : >"$serial"
