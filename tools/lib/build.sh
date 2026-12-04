@@ -172,8 +172,27 @@ build_system() {
   echo "$out"
 }
 
+# Images are signed at epoch $SILICA_BOOT_EPOCH (default 0): raised by
+# whoever releases, when images before it must never boot again on a
+# machine that has booted this one (a hole in them is known).
+# boot_seed: the file of the seed images are signed with: $SILICA_BOOT_SEED
+# (whoever releases images keeps theirs away from this tree), else this
+# workshop's own, made the first time it is asked for (target/keys, the
+# owner's alone). boot_keys <log>: the public keys of that seed, which the
+# loader is built with: a loader boots only what its keys signed, so the
+# loader and the images of one build go together.
+boot_seed() { echo "${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}"; }
+boot_keys() {
+  local log=$1 t seed keys
+  seed=$(boot_seed)
+  keys=$WS/target/keys/boot-$(printf '%s' "$seed" | cksum | cut -d' ' -f1).keys
+  mkdir -p "$WS/target/keys" && chmod 700 "$WS/target/keys" || return 1
+  t=$(build_image_tool "$log.tool") || { cat "$log.tool" >>"$log"; return 1; }
+  "$t" --boot-keys "$seed" "$keys" >>"$log" 2>&1 || return 1
+  echo "$keys"
+}
 build_loader() {
-  local log=$1 arch=${2:-x86_64} vend out e name
+  local log=$1 arch=${2:-x86_64} vend out e name keys
   case $arch in x86_64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
   # lld-link stamps the PE header with the build time and, with debug info, a GUID
   # that differs between builds even for identical code: no debug directory, fixed
@@ -182,7 +201,8 @@ build_loader() {
   for e in "${CARGO_ENV[@]+"${CARGO_ENV[@]}"}"; do
     case $e in RUSTFLAGS=*) rf=${e#RUSTFLAGS=} ;; *) keep+=("$e") ;; esac
   done
-  local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1")
+  keys=$(boot_keys "$log") || return 1
+  local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1" "SILICA_BOOT_KEYS=$keys")
   vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
   cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$arch-unknown-uefi" \
     "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
@@ -318,7 +338,7 @@ build_system_image_locked() {
     printf '%s\n' "$cmdline" >"$out/SYSTEM-CMDLINE.TXT" || return 1
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
   fi
-  "$t" --out "$out/$n" "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
@@ -398,7 +418,7 @@ build_image() {
     extra=("SILICA/CMDLINE.TXT=$(dirname "$out")/CMDLINE.TXT")
   fi
   [ -n "${PIECES_ONCE:-}" ] || { cp "$t" "$(dirname "$out")/silica-image" || return 1; t=$(dirname "$out")/silica-image; }
-  "$t" --out "$out" "$lp=$l" "SILICA/KERNEL.ELF=$k" \
+  "$t" --out "$out" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "$lp=$l" "SILICA/KERNEL.ELF=$k" \
     "${root[@]+"${root[@]}"}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   echo "$out"
 }

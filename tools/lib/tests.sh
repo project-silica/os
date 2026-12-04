@@ -289,11 +289,19 @@ run_boot_error() {
   # The harness says it listens (QEMU's debug-exit device), as every test
   # image does: the loader and the kernel write the port only when told.
   printf 'exit=port\n' >"${UNIT_DIR:-$dir}/error-cmdline.txt" || return 1
+  # Signed like every image, by this build's seed, unless the test is of
+  # the signature (--no-sign: none; --sign $S: another signer's). $C is
+  # another command line, for a test that changes it after signing.
+  local c=${UNIT_DIR:-$dir}/error-other-cmdline.txt s=${UNIT_DIR:-$dir}/error-other.seed signed=1
+  printf 'exit=port iommu=off
+' >"$c" && printf 'another signer of thirty-two bytes' | head -c 32 >"$s" || return 1
   local -a args=("SILICA/CMDLINE.TXT=${UNIT_DIR:-$dir}/error-cmdline.txt")
   for a in "$@"; do
-    a=${a//\$K/$k}; a=${a//\$L/$l}; a=${a//\$R/$r}
+    case "$a" in --no-sign) signed=""; continue ;; --sign) signed="" ;; esac
+    a=${a//\$K/$k}; a=${a//\$L/$l}; a=${a//\$R/$r}; a=${a//\$C/$c}; a=${a//\$S/$s}
     args+=("$a")
   done
+  [ -z "$signed" ] || args+=(--sign "$(boot_seed)")
   "$tool" --out "$out" "${args[@]}" >"$log" 2>&1 || { record fail "$suite" "$label" "image build failed (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$label")
   "$TOOLS/qemu.sh" --arch "$arch" --image "$out" --serial "$serial" --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
@@ -304,6 +312,35 @@ run_boot_error() {
   if ! grep -aqF -- "$want" "$serial"; then
     record fail "$suite" "$label" "the serial log does not say: $want (serial: $serial)"; return 1
   fi
+  record pass "$suite" "$label"
+}
+
+# No going back: a machine that has booted an image of one epoch boots
+# none of an epoch below it, validly signed as it is (before: any image
+# ever released booted for ever, its known holes with it). Images of
+# epochs 4, 5 and 6 on one machine (its firmware's variables kept between
+# boots), then the oldest on another.
+run_boot_rollback() {
+  local arch=$1 suite=$2 label=error.older_epoch log dir img e serial step epoch vars want rc n=0
+  dir=${UNIT_DIR:-$RUN}/rollback; rm -rf "$dir"; mkdir -p "$dir" || return 1
+  for e in 4 5 6; do
+    log=$(logfile "$suite" "build.$label.$e")
+    img=$(SILICA_BOOT_EPOCH=$e build_image "$arch" "$log") && cp "$img" "$dir/epoch$e.img" \
+      || { record fail "$suite" "$label" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  done
+  for step in "5 a boots" "4 a 5" "5 a boots" "6 a boots" "5 a 6" "4 a 6" "6 a boots" "4 b boots"; do
+    read -r epoch vars want <<<"$step"; n=$((n + 1))
+    serial=$(logfile "$suite" "$label.$n")
+    "$TOOLS/qemu.sh" --arch "$arch" --image "$dir/epoch$epoch.img" --serial "$serial" --vars "$dir/vars-$vars.fd" \
+      --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
+    rc=$?
+    if [ "$want" = boots ]; then
+      [ $rc = 0 ] || { record fail "$suite" "$label" "step $n: epoch $epoch did not boot on machine $vars (exit status $rc; serial: $serial)"; return 1; }
+    elif [ $rc = 0 ] || ! grep -aqF "ERROR: loader: this image is of epoch $epoch, and this machine has booted epoch $want" "$serial"; then
+      record fail "$suite" "$label" "step $n: epoch $epoch was not refused on a machine that has booted epoch $want (exit status $rc; serial: $serial)"; return 1
+    fi
+  done
+  rm -f "$dir"/epoch*.img
   record pass "$suite" "$label"
 }
 
@@ -916,7 +953,7 @@ run_tpm() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --tpm "$dir/state" --smp 2 \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in device random extend seal tamper policy quote restart scopes; do
+  for name in device measured random extend seal tamper policy quote restart scopes; do
     if grep -qx "TEST tpm.$name PASS" <<<"$text"; then record pass "$suite" "tpm_$name"
     else record fail "$suite" "tpm_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
@@ -942,8 +979,99 @@ run_tpm() {
       record fail "$suite" tpm_quote_verified "OpenSSL accepts the signature over a changed statement"
     else record pass "$suite" tpm_quote_verified; fi
   fi
+  # Measured boot: each PCR the loader extends is the one extension, from
+  # zeros, of the SHA-256 of what this image holds (computed here with
+  # OpenSSL): its command line, the statement its signatures are over, and
+  # the words the loader closes the door on the machine's secret with.
+  local tool pcr got exp
+  tool=$(build_image_tool "$log.tool") || { record fail "$suite" tpm_measured_what_booted "the image tool did not build (log: $log.tool)"; return 1; }
+  "$tool" --read "$img" SILICA/CMDLINE.TXT "$dir/pcr8.bin" && "$tool" --read "$img" SILICA/BOOT.SIG "$dir/sig.bin" \
+    && head -c 144 "$dir/sig.bin" >"$dir/pcr9.bin" && printf '%s' "silica: the machine's secret is released" >"$dir/pcr11.bin" \
+    || { record fail "$suite" tpm_measured_what_booted "the image's files cannot be read back"; return 1; }
+  exp=""
+  for pcr in 8 9 11; do
+    got=$(sed -n "s/^tpmcheck: pcr $pcr \([0-9a-f]\{64\}\)$/\1/p" <<<"$text")
+    exp=$({ head -c 32 /dev/zero; openssl dgst -sha256 -binary "$dir/pcr$pcr.bin"; } | openssl dgst -sha256 -r | cut -d' ' -f1)
+    [ -n "$got" ] && [ "$got" = "$exp" ] || { record fail "$suite" tpm_measured_what_booted "PCR $pcr is ${got:-not printed}; what this image holds extends it to $exp (serial: $serial)"; exp=""; break; }
+  done
+  [ -z "$exp" ] || record pass "$suite" tpm_measured_what_booted
   if grep -qx 'TPMCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" tpm
   else record fail "$suite" tpm "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+}
+
+# The machine's secret on a machine with a TPM (M5-04): sealed by the
+# loader to this loader on this firmware, so the firmware's variables and
+# the disk are worth nothing without the machine. What the filesystem
+# says of the volume sealed under the secret is the witness: a machine
+# with its secret mounts it, one without refuses it and leaves it alone.
+#   1. first boot: the secret is made and sealed; a new volume.
+#   2. the same machine again: the volume mounts.
+#   3. its variables and its disk in a machine with another TPM (carried
+#      off, or the TPM replaced): refused.
+#   4. back in the first machine: its secret is its secret again.
+#   5. its variables and its disk in a machine without a TPM (before: the
+#      secret was the firmware's to give to any loader that asked): refused.
+#   6. the first machine once more: mounts.
+#   7. in the other machine, with the volume's recovery key (made at the
+#      first boot, twice: the first is worth nothing): no volume, wrong
+#      keys refused, then the volume opens and the file left is there.
+#   8. that machine again: the volume is its own now, and mounts.
+#   9. the first machine: no longer (its slot was replaced), and the
+#      volume is left alone.
+run_boot_secret() {
+  local arch=$1 suite=$2 label=boot_secret log img first last gptdisk dir disk serial step n=0 tpm image says fsd text sum key old
+  log=$(logfile "$suite" build.$label)
+  img=$(build_system_image "$arch" "$log" "checks=") && cp "$img" "${img%.img}-plain.img" && img=${img%.img}-plain.img \
+    || { record fail "$suite" $label "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  first=$(build_system_image "$arch" "$log" "checks=fs fscheck.recovery=make") && cp "$first" "${first%.img}-first.img" && first=${first%.img}-first.img \
+    || { record fail "$suite" $label "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" $label "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/$label; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" $label "gptdisk failed"; return 1; }
+  local made="loader: made this machine's secret; its TPM opens it for this loader on this firmware alone"
+  local other="WARNING: loader: this machine's TPM does not open its secret"
+  local again="loader: this machine is as it was when its earlier secret was sealed"
+  local mounted="fsd: volume mounted" refused="fsd: no volume: the volume on the data partition is sealed to another key; it is left as it is"
+  local keyed="TEST fs.recovery_key PASS" recovered="TEST fs.recovered PASS"
+  for step in "tpm-a|first|$made|$keyed" "tpm-a|plain||$mounted" "tpm-b|plain|$other|$refused" "tpm-a|plain|$again|$mounted" "none|plain||$refused" \
+      "tpm-a|plain||$mounted" "tpm-b|last|$again|$recovered" "tpm-b|plain||$mounted" "tpm-a|plain|$again|$refused"; do
+    IFS='|' read -r tpm image says fsd <<<"$step"; n=$((n + 1))
+    serial=$(logfile "$suite" "$label.$n")
+    sum=$(cksum <"$disk")
+    if [ "$image" = last ]; then
+      last=$(build_system_image "$arch" "$log" "checks=fs fscheck.recover=$key fscheck.old=$old") \
+        || { record fail "$suite" $label "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+      image=$last
+    elif [ "$image" = first ]; then image=$first; else image=$img; fi
+    local -a machine=(); [ "$tpm" = none ] || machine=(--tpm "$dir/$tpm")
+    local until='^fsd: (no volume|volume mounted)'
+    # A boot with fscheck in it ends at fscheck's word, not the service's.
+    if [ "$fsd" = "$keyed" ] || [ "$fsd" = "$recovered" ]; then until='^(TEST fs\.recover(y_key|ed) PASS|ERROR: fscheck|TEST .* FAIL)'; fi
+    "$TOOLS/qemu.sh" --arch "$arch" --image "$image" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" "${machine[@]+"${machine[@]}"}" --smp 2 \
+      --timeout "${SILICA_QEMU_TIMEOUT:-60}" --until "$until" >"$serial.qemu" 2>&1
+    text=$(tr -d '\r\0' <"$serial")
+    if [ -n "$says" ] && ! grep -qF -- "$says" <<<"$text"; then
+      record fail "$suite" $label "step $n ($tpm): the loader did not say: $says (serial: $serial)"; return 1
+    fi
+    if [ -z "$says" ] && [ "$tpm" != none ] && grep -qF -e "$made" -e "$other" <<<"$text"; then
+      record fail "$suite" $label "step $n ($tpm): the machine's own TPM did not open its secret (serial: $serial)"; return 1
+    fi
+    if ! grep -qF -- "$fsd" <<<"$text"; then
+      record fail "$suite" $label "step $n ($tpm): not said: $fsd; said: $(grep -m1 -E '^(ERROR|fsd: no volume)' <<<"$text" | cut -c1-160) (serial: $serial)"; return 1
+    fi
+    if [ "$fsd" = "$refused" ] && [ "$sum" != "$(cksum <"$disk")" ]; then
+      record fail "$suite" $label "step $n ($tpm): the volume was refused and written to all the same"; return 1
+    fi
+    if [ "$fsd" = "$keyed" ]; then
+      key=$(sed -n 's/^fscheck: recovery key \([0-9a-f]\{64\}\)$/\1/p' <<<"$text") old=$(sed -n 's/^fscheck: old recovery key \([0-9a-f]\{64\}\)$/\1/p' <<<"$text")
+      [ -n "$key" ] && [ -n "$old" ] || { record fail "$suite" $label "step $n: no recovery key was printed (serial: $serial)"; return 1; }
+      # Neither key is on the disk, nor in the firmware's variables.
+      if LC_ALL=C grep -qaP "$(sed 's/../\\x&/g' <<<"$key")" "$disk" "$dir/vars.fd"; then record fail "$suite" $label "the recovery key is on the disk in the clear"; return 1; fi
+    fi
+  done
+  rm -f "$disk"
+  record pass "$suite" $label
 }
 
 # The system image has a 16 KiB GPT entry array. MDTS=1 on this NVMe

@@ -207,6 +207,8 @@ cat >"$OS/tools/probe-loader.sh" <<'EOF2'
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 cargo_run() { shift 2; printf 'ENV %s\n' "${CARGO_ENV[@]+"${CARGO_ENV[@]}"}"; printf 'ARG %s\n' "$@"; return 1; }
+# The keys a loader is built with come from the image tool, which is not built here.
+boot_keys() { echo /the/boot.keys; }
 cargo() { [ "$1" = metadata ] && echo '{"packages":[{"name":"boot-uefi","features":{"harness":[]}},{"name":"kernel","features":{"harness":[]}},{"name":"other","features":{}}]}'; }
 [ "${1:-}" = server ] && export IMAGE_PROFILE=server
 [ "${1:-}" = caller ] && CARGO_ENV=("RUSTFLAGS=-C foo=bar" "KEEP=me")
@@ -221,6 +223,8 @@ for mode in none caller server; do
   grep -q -- '-C link-arg=/debug:none' <<<"$rf" || bad "build_loader ($mode): no /debug:none in RUSTFLAGS: $PL"
   grep -q -- '-C link-arg=/timestamp:' <<<"$rf" || bad "build_loader ($mode): no fixed /timestamp in RUSTFLAGS: $PL"
   grep -q 'ARG boot-uefi' <<<"$PL" || bad "build_loader ($mode): cargo was not asked for boot-uefi: $PL"
+  # A loader without keys boots nothing: every build is given them.
+  grep -qx 'ENV SILICA_BOOT_KEYS=/the/boot.keys' <<<"$PL" || bad "build_loader ($mode): not built with the boot keys: $PL"
   after=$(printf '%s\n' "$PL" | sed -n 's/^BEFORE=\([0-9]*\) AFTER=\([0-9]*\).*/\1 \2/p')
   [ "${after% *}" = "${after#* }" ] && [ -n "$after" ] || bad "build_loader ($mode): the caller's CARGO_ENV changed ($after)"
   td=$(printf '%s\n' "$PL" | sed -n 's/^ENV CARGO_TARGET_DIR=//p')

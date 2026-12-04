@@ -11,6 +11,34 @@ deterministic (fixed GUIDs and volume id).
 stores it on the ESP as `SILICA/RAMDISK.IMG`. Library: `silica_image::ramdisk`
 (`Ramdisk` writes, `parse` validates and reads).
 
+## The boot signature
+
+    silica-image --boot-keys <seed file> <keys file>
+    silica-image ... --sign <seed file> [--epoch <n>] [--unsigned <ESP/PATH>=<host file>]...
+
+A loader boots only what its keys signed. `--boot-keys` writes the public
+keys of a signing seed (32 secret bytes; made from the host's random source,
+mode 0600, when the file is not there) for the loader's build
+(`SILICA_BOOT_KEYS`). `--sign` stores `SILICA/BOOT.SIG` on the ESP: the
+statement of the kernel image, the ramdisk and the command line
+(`SILICA/CMDLINE.TXT`; none is the empty one) as they are in this image, at
+`--epoch` (default 0), signed with Ed25519 and ML-DSA-87; both must verify.
+A machine that has booted epoch `n` boots nothing below `n` again: raise it
+when an image must not be gone back to. `--unsigned` puts a file on the ESP
+after signing, replacing one of the same path: how the tests build images
+whose kernel, ramdisk or command line is not the one signed. The format is
+`silica_formats::bootsig`'s (kernel repository), which is also the verifier
+the loader runs.
+
+`tools/` keeps the seed at `target/keys/boot.seed` (`SILICA_BOOT_SEED` names
+another) and builds the loader with its keys. A release's seed is the one
+secret a release has: whoever holds it decides what every machine built for
+it boots.
+
+    silica-image --read <image> <ESP/PATH> <out file>
+
+copies a file out of an image's ESP.
+
 ## Ramdisk archive format, version 2
 
 The loader hands the archive to the kernel unchanged. All integers are
