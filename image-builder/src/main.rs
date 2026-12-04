@@ -9,11 +9,76 @@
 //! `--damage-ramdisk <byte>` (for tests) flips the bits of that byte of the
 //! archive once it is built: a boot that must refuse a damaged archive is
 //! tested with it.
+//!
+//! `--sign <seed file>` adds `SILICA/BOOT.SIG`: the statement of exactly
+//! this kernel image, boot archive and command line, at `--epoch <n>`
+//! (default 0), signed with Ed25519 and ML-DSA-87 by the keys made from the
+//! seed (`silica_formats::bootsig`). A loader boots nothing without it.
+//! `--unsigned <ESP/PATH>=<host file>` (for tests) puts a file on the ESP
+//! after the signature is made, in place of the one signed if there is
+//! one: what a boot must refuse.
+//!
+//! `silica-image --read <disk image> <ESP/PATH> <host file>` copies one file
+//! of an image out: what a test compares with what a machine measured.
+//!
+//! `silica-image --boot-keys <seed file> <keys file>` writes the public
+//! keys of a seed, which a loader is built with (`SILICA_BOOT_KEYS`). A
+//! seed file that does not exist is made first, from the host's random
+//! bytes, readable by its owner alone.
 
 use std::process::ExitCode;
 
+const KERNEL: &str = "SILICA/KERNEL.ELF";
+const ARCHIVE: &str = "SILICA/RAMDISK.IMG";
+const CMDLINE: &str = "SILICA/CMDLINE.TXT";
+const SIGNATURE: &str = "SILICA/BOOT.SIG";
+const READ: &str = "--read needs <disk image> <ESP/PATH> <host file>";
+
+/// The seed in `path`.
+fn seed(path: &str) -> Result<[u8; 32], String> {
+    std::fs::read(path)
+        .map_err(|e| format!("{path}: {e}"))?
+        .try_into()
+        .map_err(|_| format!("{path}: a seed is 32 bytes"))
+}
+
+/// `--boot-keys`: the public keys of the seed in `path` into `out`; the
+/// seed made first when there is none.
+fn boot_keys(path: &str, out: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    if !std::path::Path::new(path).exists() {
+        let mut bytes = [0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .map_err(|e| format!("/dev/urandom: {e}"))?;
+        // Made whole under another name, then given its own: no reader
+        // finds half a seed, and of two makers one wins.
+        let tmp = format!("{path}.{}", std::process::id());
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(&bytes));
+        made.map_err(|e| format!("{tmp}: {e}"))?;
+        if std::fs::hard_link(&tmp, path).is_err() && !std::path::Path::new(path).exists() {
+            return Err(format!("{path}: cannot be made"));
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let keys = silica_formats::bootsig::sign::keys(&seed(path)?);
+    let tmp = format!("{out}.{}", std::process::id());
+    std::fs::write(&tmp, keys)
+        .and_then(|()| std::fs::rename(&tmp, out))
+        .map_err(|e| format!("{out}: {e}"))
+}
+
 fn run() -> Result<(), String> {
     let mut out = None;
+    let mut files = std::collections::BTreeMap::new();
+    let mut unsigned = Vec::new();
+    let (mut sign, mut epoch) = (None, 0u64);
     let mut esp_mib = 64u64;
     let mut image = silica_image::Image::new();
     let mut ramdisk = silica_image::ramdisk::Ramdisk::new();
@@ -36,6 +101,32 @@ fn run() -> Result<(), String> {
                         .ok_or("--damage-ramdisk needs a byte offset")?,
                 );
             }
+            "--read" => {
+                let (disk, path, to) = (args.next(), args.next(), args.next());
+                let (disk, path, to) = (disk.ok_or(READ)?, path.ok_or(READ)?, to.ok_or(READ)?);
+                let image = std::fs::read(&disk).map_err(|e| format!("{disk}: {e}"))?;
+                let data = silica_image::read_file(&image, &path).ok_or_else(|| format!("{disk} has no {path}"))?;
+                return std::fs::write(&to, data).map_err(|e| format!("{to}: {e}"));
+            }
+            "--boot-keys" => {
+                let (seed, keys) = (args.next(), args.next());
+                return boot_keys(
+                    &seed.ok_or("--boot-keys needs <seed file> <keys file>")?,
+                    &keys.ok_or("--boot-keys needs <keys file>")?,
+                );
+            }
+            "--sign" => sign = Some(seed(&args.next().ok_or("--sign needs a seed file")?)?),
+            "--epoch" => {
+                epoch = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--epoch needs a number")?
+            }
+            "--unsigned" => {
+                let spec = args.next().ok_or("--unsigned needs <ESP/PATH>=<file>")?;
+                let (dst, src) = spec.split_once('=').ok_or_else(|| format!("bad argument {spec}"))?;
+                unsigned.push((dst.to_owned(), std::fs::read(src).map_err(|e| format!("{src}: {e}"))?));
+            }
             "--ramdisk-entry" => {
                 let spec = args.next().ok_or("--ramdisk-entry needs <name>=<file>")?;
                 let (name, src) = spec.split_once('=').ok_or_else(|| format!("bad argument {spec}"))?;
@@ -46,7 +137,9 @@ fn run() -> Result<(), String> {
             spec => {
                 let (dst, src) = spec.split_once('=').ok_or_else(|| format!("bad argument {spec}"))?;
                 let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
-                image.add(dst, data).map_err(|e| e.to_string())?;
+                if files.insert(dst.to_owned(), data).is_some() {
+                    return Err(format!("{dst} is given twice"));
+                }
             }
         }
     }
@@ -58,7 +151,19 @@ fn run() -> Result<(), String> {
                 .get_mut(at)
                 .ok_or_else(|| format!("--damage-ramdisk {at}: the archive has {len} bytes"))? ^= 0xFF;
         }
-        image.add("SILICA/RAMDISK.IMG", archive).map_err(|e| e.to_string())?;
+        if files.insert(ARCHIVE.to_owned(), archive).is_some() {
+            return Err(format!("{ARCHIVE} is given, and entries to pack into it"));
+        }
+    }
+    if let Some(seed) = sign {
+        // A file that is not there is the empty one, to the loader too.
+        let of = |name: &str| files.get(name).map_or(&[][..], Vec::as_slice);
+        let signature = silica_formats::bootsig::sign::sign(&seed, epoch, of(KERNEL), of(ARCHIVE), of(CMDLINE));
+        files.insert(SIGNATURE.to_owned(), signature.to_vec());
+    }
+    files.extend(unsigned);
+    for (path, data) in files {
+        image.add(&path, data).map_err(|e| e.to_string())?;
     }
     let out = out.ok_or("--out is required")?;
     let disk = image.build(esp_mib).map_err(|e| e.to_string())?;

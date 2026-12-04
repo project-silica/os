@@ -74,7 +74,7 @@ evidence_init
 SYSTEM_TESTS=(remote remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm)
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm boot_secret)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart fs "
 # unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
 # two phases: the units that judge a time, one after another with nothing
@@ -401,6 +401,16 @@ suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [n
   boot_error error.no_ramdisk 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K'
   boot_error error.no_root_entry 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'other=$R'
   boot_error error.root_not_elf 'ERROR: kernel: cannot start the root task: Image(NotElf)' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'root=$L'
+  # Verified boot: only what this loader's keys signed boots. Each file
+  # replaced after signing, no signature, another signer's (each of these
+  # booted before: the loader checked nothing).
+  local good="$boot SILICA/KERNEL.ELF=\$K --ramdisk-entry root=\$R"
+  boot_error error.unsigned 'ERROR: loader: the boot volume has no boot signature of this loader'"'"'s format' $good --no-sign
+  boot_error error.other_signer 'ERROR: loader: the boot signature is not by this loader'"'"'s keys' $good --sign '$S'
+  boot_error error.kernel_replaced 'ERROR: loader: the kernel image is not the one that was signed' $good --unsigned 'SILICA/KERNEL.ELF=$R'
+  boot_error error.archive_replaced 'ERROR: loader: the boot archive is not the one that was signed' $good --unsigned 'SILICA/RAMDISK.IMG=$R'
+  boot_error error.cmdline_replaced 'ERROR: loader: the command line is not the one that was signed' $good --unsigned 'SILICA/CMDLINE.TXT=$C'
+  want error.older_epoch && unit any "$e/error.older_epoch" "${GIN[@]}" -- run_boot_rollback x86_64 $e
   # A damaged archive (one byte flipped in a program's code) runs nothing,
   # the root task included (duplicate names and the rest: the shared
   # reader's own tests, silica_formats::ramdisk and image-builder).
