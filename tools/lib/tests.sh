@@ -835,6 +835,72 @@ run_partitions_backup_gpt() {
   rm -f "$disk"
 }
 
+# run_fs <arch> <suite>: the filesystem service on a data partition
+# (spec/MILESTONES.md M5), over boots of one image with one data disk
+# (host-tools' gptdisk: one empty partition of the Silica data type).
+# 1. fscheck finds a new volume: files, frames, a long listing, renames;
+#    then what an attacker tries (names that lead out, scopes widened,
+#    rename into what it may not add to, a forged badge, frames it does not
+#    own all of, a revoked capability); then records committed one by one
+#    with fsd restarted under them, the volume checked whole after each,
+#    until the emulator is ended at a record: power lost.
+# 2. The host reads the disk: none of what was written is there to read.
+# 3. A copy of the disk in another machine (another secret): fsd says the
+#    volume is sealed to another key and writes nothing.
+# 4. The first machine again: what was left is there, every record said
+#    committed before the power went is there, the volume checks out, fills
+#    to a clean refusal and has its room back after.
+run_fs() {
+  local arch=$1 suite=$2 log img serial dir disk gptdisk text name last found why=""
+  log=$(logfile "$suite" build.fs)
+  img=$(build_system_image "$arch" "$log" "checks=fs") || { record fail "$suite" fs "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" fs "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/fs; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" fs "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" fs)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-120}" --until '^fscheck: committed 450$' >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch restart_under_load; do
+    if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
+    else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  last=$(sed -n 's/^fscheck: committed \([0-9]*\)$/\1/p' <<<"$text" | tail -n 1)
+  [ "${last:-0}" -ge 450 ] || { record fail "$suite" fs_power_cut "the first boot did not reach the record the power is cut at: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; return 1; }
+
+  # At rest: no file's bytes and no name.
+  if LC_ALL=C grep -qa -e 'what was written is what is read' -e 'file-with-a-name' -e 'fscheck' "$disk"; then
+    record fail "$suite" fs_sealed_at_rest "the data disk holds a file's bytes or a name in the clear ($disk)"
+  else record pass "$suite" fs_sealed_at_rest; fi
+
+  # Another machine.
+  cp "$disk" "$dir/taken.img"
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial.taken" --disk "$dir/taken.img" --vars "$dir/other-vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-60}" --until '^fsd: (no volume: the volume|new volume|volume mounted)' >"$serial.taken.qemu" 2>&1
+  if serial_has "$serial.taken" '^fsd: no volume: the volume on the data partition is sealed to another key; it is left as it is$' && cmp -s "$disk" "$dir/taken.img"; then
+    record pass "$suite" fs_sealed_to_machine
+  else
+    record fail "$suite" fs_sealed_to_machine "a machine with another secret did not refuse the volume and leave it alone: $(tr -d '\r' <"$serial.taken" | grep -m1 -aE '^(fsd:|ERROR|PANIC)' | cut -c1-160) (serial: $serial.taken)"
+  fi
+  rm -f "$dir/taken.img"
+
+  # The first machine, after the power cut.
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial.second" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-180}" >"$serial.second.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial.second")
+  found=$(sed -n 's/^fscheck: found \([0-9]*\) records$/\1/p' <<<"$text")
+  if [ -n "$found" ] && [ "$found" -gt "$last" ]; then record pass "$suite" fs_power_cut
+  else record fail "$suite" fs_power_cut "records 0 to $last were committed when the power was cut; the next boot found ${found:-none}: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
+  for name in kept_across_boots full_volume; do
+    if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
+    else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
+  done
+  if grep -qx 'FSCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" fs
+  else record fail "$suite" fs "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
+  rm -f "$disk"
+}
+
 # The system image has a 16 KiB GPT entry array. MDTS=1 on this NVMe
 # controller permits 8 KiB per transfer. Give it a fixed PCI slot so
 # finding the same partition on the virtio boot disk cannot pass the test.
