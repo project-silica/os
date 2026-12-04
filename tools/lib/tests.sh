@@ -2636,11 +2636,21 @@ run_rogue_tcg() {
 # for the time server and HTTP checks below (M4: "runs the same tests over
 # an e1000e interface").
 run_dhcp_e1000e() { NIC=e1000e run_dhcp "$@"; }
+# dhcp_e1000e_slow_start: the same with the driver's bring-up 3 s long (its
+# reset injected slow: `devmgr.inject=e1000e:slow_start@1`), longer than a
+# service waits for a driver's answer (`silica_rt::ipc::DRIVER_CALL_LIMIT`).
+# The network stack must still get its lease: before, it was told of the
+# interface when its driver started, asked it while it was still coming
+# up, gave up on it a second later as not keeping to its protocol, and
+# waited for a change of driver that never came (a full tier on a loaded
+# host, 2026-12-04: `http_load_e1000e`, "httpd never listened").
+run_dhcp_e1000e_slow_start() { NIC=e1000e SLOW=1 run_dhcp "$@"; }
 run_dhcp() {
-  local arch=$1 suite=$2 log img serial rc text bad="" nic=${NIC:-virtio} name=dhcp
+  local arch=$1 suite=$2 log img serial rc text bad="" nic=${NIC:-virtio} name=dhcp cmdline="checks="
   [ "$nic" = virtio ] || name=dhcp_$nic
+  [ -z "${SLOW:-}" ] || { name=${name}_slow_start; cmdline="checks= devmgr.inject=$nic:slow_start@1"; }
   log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  img=$(build_system_image "$arch" "$log" "$cmdline") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$name")
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user --nic "$nic" \
     --until '^netd: the router 10\.0\.2\.2 answers a ping in [0-9]+ us$' >"$serial.qemu" 2>&1
@@ -2650,6 +2660,7 @@ run_dhcp() {
   [ -n "$bad" ] || grep -qx 'netd: 10\.0\.2\.15/24 from DHCP server 10\.0\.2\.2, router 10\.0\.2\.2, DNS 10\.0\.2\.3, lease 86400 s' <<<"$text" ||
     bad="no lease of 10.0.2.15/24 with router 10.0.2.2 and DNS 10.0.2.3: $(grep -m1 '^netd: .* from DHCP' <<<"$text")"
   [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  [ -n "$bad" ] || [ -z "${SLOW:-}" ] || grep -q '^inject: SlowStart committed' <<<"$text" || bad="the driver's slow start was never injected"
   if [ -z "$bad" ]; then record pass "$suite" "$name"
   else record fail "$suite" "$name" "$bad (serial: $serial)"; fi
 }
