@@ -938,6 +938,57 @@ run_fs() {
   rm -f "$disk"
 }
 
+# run_hosted <arch> <suite>: programs built as programs are built for other
+# systems (spec/MILESTONES.md M5-06): hosted-std, a Rust program that
+# depends on nothing but Rust's own std, and hosted-c, a C program written
+# against silica.h, each linked with the hosted runtime (system/hosted)
+# alone. hostedcheck starts each in a sandbox of two directories on the
+# data volume, one read-only; each checks files, directories, threads,
+# locks, thread-local data, time and its options, and that nothing beyond
+# its two directories can be named (`..`, absolute paths, the read-only
+# one written); then the sandbox's writable directory is revoked while it
+# runs, and every later use of it must fail. hosted-std also holds the
+# network stack, to listen on port 7 only: it must be refused another
+# port and connecting out, and serve the line this host sends it (through
+# QEMU's user network) back in capitals.
+run_hosted() {
+  local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
+  log=$(logfile "$suite" build.hosted)
+  img=$(build_system_image "$arch" "$log" "checks=hosted") || { record fail "$suite" hosted "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" hosted "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/hosted; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" hosted "gptdisk failed"; return 1; }
+  port=$(host_ports 1) || { record fail "$suite" hosted "no free host port below the ephemeral range"; return 1; }
+  serial=$(logfile "$suite" hosted)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --net "user:$port-7" --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^hostedcheck: done$' >"$serial.qemu" 2>&1 &
+  qemu=$!
+  for i in $(seq 600); do
+    serial_has "$serial" '^hosted-std: listening on port 7$' && break
+    kill -0 $qemu 2>/dev/null || break
+    sleep 0.1
+  done
+  # The guest may not have its address yet: QEMU takes the connection and
+  # ends it when it cannot reach the guest, and the host tries again.
+  if serial_has "$serial" '^hosted-std: listening on port 7$'; then
+    for i in $(seq 100); do
+      reply=$({ exec 3<>"/dev/tcp/127.0.0.1/$port" && printf 'hello from the host\n' >&3 && timeout 10 head -n 1 <&3; } 2>/dev/null)
+      [ -n "$reply" ] && break
+      sleep 0.2
+    done
+  fi
+  wait $qemu
+  text=$(tr -d '\r\0' <"$serial")
+  if [ "$reply" = "HELLO FROM THE HOST" ]; then record pass "$suite" hosted_std_net
+  else record fail "$suite" hosted_std_net "the host sent a line to port 7 and got back '${reply}': $(grep -m1 -aE "^(ERROR|PANIC|hosted-std: (FAILED|listening))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
+  for name in std c; do
+    if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
+    else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
+  done
+  rm -rf "$dir"
+}
+
 # run_volumes <arch> <suite>: the volumes service (M5-03) on volumes other
 # systems' tools made: a disk (host-tools' gptdisk) whose partitions hold a
 # FAT32 volume (mkfs.fat, filled with mtools), an exFAT volume (mkfs.exfat),

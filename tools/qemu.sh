@@ -1,3 +1,9 @@
+    # The network, through QEMU's user network only (no IOMMU here).
+    case "$net" in
+      "") ;;
+      user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "${nicdev/,iommu_platform=on/}") ;;
+      *) die "--net: an aarch64 machine has the user network only, not $net" ;;
+    esac
 #!/usr/bin/env bash
 # Headless QEMU boot (component A04).
 #   qemu.sh --image <disk.img> [--arch x86_64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
@@ -240,6 +246,13 @@ case "$arch" in
     # Test images report their status through semihosting, from the kernel
     # (EL1) or the root task (EL0).
     extra=(-semihosting-config enable=on,target=native,userspace=on,chardev=con)
+    [ -z "$disk2" ] || extra+=(-drive "format=raw,file=$disk2,if=none,id=disk2" -device virtio-blk-pci,drive=disk2)
+    # The network: QEMU's user network (no IOMMU here).
+    case "$net" in
+      "") ;;
+      user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "${nicdev/,iommu_platform=on/}") ;;
+      *) die "--net: an aarch64 machine has the user network only, not $net" ;;
+    esac
     disk=(-device virtio-blk-pci,drive=boot) ;;
   *) die "unsupported architecture $arch" ;;
 esac

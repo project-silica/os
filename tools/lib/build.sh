@@ -100,6 +100,66 @@ build_root() { # the root task the kernel starts: the in-OS test program until t
   echo "$out/root.elf"
 }
 
+# build_hosted <arch> <log> <out>: the hosted runtime (system/hosted) and the
+# programs built on it. The runtime is one object, $out/silica.o, with
+# silica.h beside it: what a Rust program built against Rust's own std
+# (the <arch>-silica-hosted target, std's Hermit PAL) or a C program links
+# with, and nothing else. It is the staticlib linked into one relocatable
+# object whose only global symbols are the ABI (sys_*, silica_*, _start and
+# the C library functions compilers call): the runtime's own copy of core
+# and alloc stays inside it, so it never meets the program's std. Then the
+# test programs: $out/hosted-std.elf (system/hosted/programs/hosted-std, a
+# Rust program with no dependency but std) and $out/hosted-c.elf (a C
+# program, built with clang, which targets every architecture). Neither
+# is a boot service's file, so neither is in a server image.
+build_hosted() {
+  local arch=$1 log=$2 out=$3 k s vend bin lib sysroot host cc=${SILICA_CC:-clang} t
+  local -a march=()
+  k=$(checkout_of kernel); s=$(checkout_of system)
+  [ -d "$s/hosted" ] || return 0
+  vend=$(merged_vendor system) || return 1
+  cargo_piece system "$log.hosted" silica-hosted build --release -p silica-hosted --lib --target "$k/targets/$arch-silica-user.json" \
+    -Zjson-target-spec "${BUILD_STD_USER[@]}" --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
+  sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
+  bin=$sysroot/lib/rustlib/$host/bin
+  lib=$(target_of system)/$arch-silica-user/release/libsilica_hosted.a
+  t=$out/.hosted.$BASHPID; mkdir -p "$t" || return 1
+  "$bin/rust-lld" -flavor gnu -r --whole-archive "$lib" -o "$t/whole.o" >>"$log" 2>&1 || return 1
+  LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bin/rust-objcopy" -w \
+    --keep-global-symbol='sys_*' --keep-global-symbol='silica_*' --keep-global-symbol=_start \
+    --keep-global-symbol=memcpy --keep-global-symbol=memmove --keep-global-symbol=memset \
+    --keep-global-symbol=memcmp --keep-global-symbol=bcmp --keep-global-symbol=strlen \
+    "$t/whole.o" "$t/silica.o" >>"$log" 2>&1 || return 1
+  if ! cmp -s "$t/silica.o" "$out/silica.o"; then put "$t/silica.o" "$out/silica.o" || return 1; fi
+  put "$s/hosted/include/silica.h" "$out/silica.h" || return 1
+  local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
+  case $arch in
+    x86_64) march=(-march=x86-64-v3) ;;
+    aarch64) march=(-march=armv8-a); link+=(--fix-cortex-a53-843419) ;;
+  esac
+  command -v "$cc" >/dev/null || { echo "error: no C compiler ($cc): install clang, or name one in SILICA_CC" >>"$log"; return 1; }
+  "$cc" --target="$arch-unknown-none-elf" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+    -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
+  "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
+  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "RUSTFLAGS=-C link-arg=$out/silica.o" "CARGO_TARGET_DIR=$(target_of system)-hosted")
+  local built; built=$(target_of system)-hosted/$arch-silica-hosted/release/hosted-std
+  # Cargo does not know the runtime it links with: a program older than
+  # the runtime is linked again (its package cleaned; std stays built).
+  if [ "$out/silica.o" -nt "$built" ]; then
+    cargo_run system "$log.hosted" clean --release -p hosted-std --manifest-path hosted/programs/hosted-std/Cargo.toml \
+      --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec || { cat "$log.hosted" >>"$log"; return 1; }
+  fi
+  # The std program is built by Cargo as anyone's would be: its own
+  # workspace, std built from the toolchain's source (-Zbuild-std), the
+  # runtime given to the linker.
+  cargo_run system "$log.hosted" build --release --manifest-path hosted/programs/hosted-std/Cargo.toml \
+    --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec -Zbuild-std=std,panic_abort \
+    --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
+  strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
+  strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
+  rm -rf "$t"
+}
+
 # build_system <arch> <log>: the system repository's programs for the user
 # target. Prints the directory holding one <name>.elf (stripped) per program,
 # with <name>.debug.elf beside it. The root task is init.elf.
@@ -121,6 +181,7 @@ build_system() {
     strip_debug "$built" "$out/$n.elf" "$log" || return 1
     put "$built" "$out/$n.debug.elf" || return 1
   done
+  build_hosted "$arch" "$log" "$out" || return 1
   # The drivers list the device manager reads: "<match> <program>" for each
   # match a package declares ([package.metadata.silica] drivers), its program
   # being the package's binary, then "config=<offset>:<bytes>:<value>,..." when
