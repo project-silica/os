@@ -318,7 +318,7 @@ build_system_image_locked() {
     printf '%s\n' "$cmdline" >"$out/SYSTEM-CMDLINE.TXT" || return 1
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
   fi
-  "$t" --out "$out/$n" "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  "$t" --out "$out/$n" --sign-dev "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
@@ -398,7 +398,7 @@ build_image() {
     extra=("SILICA/CMDLINE.TXT=$(dirname "$out")/CMDLINE.TXT")
   fi
   [ -n "${PIECES_ONCE:-}" ] || { cp "$t" "$(dirname "$out")/silica-image" || return 1; t=$(dirname "$out")/silica-image; }
-  "$t" --out "$out" "$lp=$l" "SILICA/KERNEL.ELF=$k" \
+  "$t" --out "$out" --sign-dev "$lp=$l" "SILICA/KERNEL.ELF=$k" \
     "${root[@]+"${root[@]}"}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   echo "$out"
 }

@@ -19,6 +19,9 @@ fn run() -> Result<(), String> {
     let mut ramdisk = silica_image::ramdisk::Ramdisk::new();
     let mut packed = false;
     let mut damage: Option<usize> = None;
+    let mut sign_dev = false;
+    let mut damage_sig = false;
+    let mut kernel_bytes: Vec<u8> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -36,6 +39,8 @@ fn run() -> Result<(), String> {
                         .ok_or("--damage-ramdisk needs a byte offset")?,
                 );
             }
+            "--sign-dev" => sign_dev = true,
+            "--damage-sig" => damage_sig = true,
             "--ramdisk-entry" => {
                 let spec = args.next().ok_or("--ramdisk-entry needs <name>=<file>")?;
                 let (name, src) = spec.split_once('=').ok_or_else(|| format!("bad argument {spec}"))?;
@@ -46,10 +51,14 @@ fn run() -> Result<(), String> {
             spec => {
                 let (dst, src) = spec.split_once('=').ok_or_else(|| format!("bad argument {spec}"))?;
                 let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+                if dst.eq_ignore_ascii_case("SILICA/KERNEL.ELF") {
+                    kernel_bytes = data.clone();
+                }
                 image.add(dst, data).map_err(|e| e.to_string())?;
             }
         }
     }
+    let mut archive_bytes: Vec<u8> = Vec::new();
     if packed {
         let mut archive = ramdisk.build();
         if let Some(at) = damage {
@@ -58,7 +67,16 @@ fn run() -> Result<(), String> {
                 .get_mut(at)
                 .ok_or_else(|| format!("--damage-ramdisk {at}: the archive has {len} bytes"))? ^= 0xFF;
         }
+        archive_bytes = archive.clone();
         image.add("SILICA/RAMDISK.IMG", archive).map_err(|e| e.to_string())?;
+    }
+    if sign_dev {
+        let mut sig =
+            silica_formats::boot_sig::sign(&silica_formats::boot_sig::DEV_SEED, &kernel_bytes, &archive_bytes);
+        if damage_sig {
+            sig[80] ^= 0x01;
+        }
+        image.add("SILICA/BOOT.SIG", sig.to_vec()).map_err(|e| e.to_string())?;
     }
     let out = out.ok_or("--out is required")?;
     let disk = image.build(esp_mib).map_err(|e| e.to_string())?;

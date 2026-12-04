@@ -405,6 +405,7 @@ suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [n
   # the root task included (duplicate names and the rest: the shared
   # reader's own tests, silica_formats::ramdisk and image-builder).
   boot_error error.archive_damaged 'ERROR: kernel: no root task: the boot archive is refused: its checksum does not match: it is damaged' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'root=$R' --damage-ramdisk 100
+  boot_error error.boot_sig_invalid 'ERROR: loader: boot signature invalid' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'root=$R' --sign-dev --damage-sig
 }
 
 # suite_arch_entry <arch>: the loader and kernel entry on their own: the
