@@ -18,6 +18,22 @@
 //! after the signature is made, in place of the one signed if there is
 //! one: what a boot must refuse.
 //!
+//! `--installed` makes an installed disk instead (`silica_formats::slots`):
+//! the ESP holds the loader alone, and the kernel image, the boot archive,
+//! the command line and the signature go into system slot 0, beside an
+//! empty slot 1 and a boot state with slot 0 active, laid out as the
+//! installer lays out a disk (`silica_formats::slots::Plan`). Each slot is
+//! `--slot-mib <n>` MiB (default: twice the system, rounded up to a MiB,
+//! so an update of the same size and more fits); the data partition,
+//! empty, `--data-mib <n>` MiB (at least, and by default, 64).
+//! `--slot-out <file>` also writes slot 0's image there (what an update
+//! to this system carries); `--second-slot <slot image>` puts one in slot
+//! 1, and `--trial` puts slot 1 on trial (a disk an update was just
+//! written to).
+//!
+//! `silica-image --slot <signature> <kernel> <archive> <cmdline> <out>`
+//! writes the slot image of those four files: what an update carries.
+//!
 //! `silica-image --read <disk image> <ESP/PATH> <host file>` copies one file
 //! of an image out: what a test compares with what a machine measured.
 //!
@@ -84,6 +100,12 @@ fn run() -> Result<(), String> {
     let mut ramdisk = silica_image::ramdisk::Ramdisk::new();
     let mut packed = false;
     let mut damage: Option<usize> = None;
+    let (mut installed, mut slot_mib, mut data_mib) = (false, None, 0u64);
+    let (mut second, mut trial, mut slot_out) = (None, false, None);
+    let number = |v: Option<String>, what: &str| {
+        v.and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| format!("{what} needs a number"))
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -100,6 +122,28 @@ fn run() -> Result<(), String> {
                         .and_then(|v| v.parse().ok())
                         .ok_or("--damage-ramdisk needs a byte offset")?,
                 );
+            }
+            "--installed" => installed = true,
+            "--slot-mib" => slot_mib = Some(number(args.next(), "--slot-mib")?),
+            "--data-mib" => data_mib = number(args.next(), "--data-mib")?,
+            "--second-slot" => {
+                let p = args.next().ok_or("--second-slot needs a slot image")?;
+                second = Some(std::fs::read(&p).map_err(|e| format!("{p}: {e}"))?);
+            }
+            "--trial" => trial = true,
+            "--slot-out" => slot_out = Some(args.next().ok_or("--slot-out needs a file")?),
+            "--slot" => {
+                let mut read = || -> Result<Vec<u8>, String> {
+                    let p = args
+                        .next()
+                        .ok_or("--slot needs <signature> <kernel> <archive> <cmdline> <out>")?;
+                    std::fs::read(&p).map_err(|e| format!("{p}: {e}"))
+                };
+                let (sig, kernel, archive, cmdline) = (read()?, read()?, read()?, read()?);
+                let to = args.next().ok_or("--slot needs <out>")?;
+                let slot =
+                    silica_image::slot_image(&sig, &kernel, &archive, &cmdline).ok_or("those four make no slot")?;
+                return std::fs::write(&to, slot).map_err(|e| format!("{to}: {e}"));
             }
             "--read" => {
                 let (disk, path, to) = (args.next(), args.next(), args.next());
@@ -162,11 +206,39 @@ fn run() -> Result<(), String> {
         files.insert(SIGNATURE.to_owned(), signature.to_vec());
     }
     files.extend(unsigned);
+    // An installed disk's system is in its slot, not on its ESP.
+    let slot = if installed {
+        let mut take = |name: &str| files.remove(name).unwrap_or_default();
+        let (kernel, archive, cmdline, sig) = (take(KERNEL), take(ARCHIVE), take(CMDLINE), take(SIGNATURE));
+        Some(
+            silica_image::slot_image(&sig, &kernel, &archive, &cmdline)
+                .ok_or("the system makes no slot (no signature, or no kernel)")?,
+        )
+    } else {
+        None
+    };
     for (path, data) in files {
         image.add(&path, data).map_err(|e| e.to_string())?;
     }
     let out = out.ok_or("--out is required")?;
-    let disk = image.build(esp_mib).map_err(|e| e.to_string())?;
+    if let (Some(s), Some(to)) = (&slot, &slot_out) {
+        std::fs::write(to, s).map_err(|e| format!("{to}: {e}"))?;
+    }
+    let disk = match &slot {
+        Some(s) => {
+            let mib = slot_mib.unwrap_or_else(|| (2 * s.len() as u64).div_ceil(1 << 20));
+            let d = silica_image::Installed {
+                slot: s,
+                slot_mib: mib,
+                data_mib,
+                second: second.as_deref(),
+                trial,
+            };
+            image.build_installed(esp_mib, &d)
+        }
+        None => image.build(esp_mib),
+    }
+    .map_err(|e| e.to_string())?;
     std::fs::write(&out, disk).map_err(|e| format!("{out}: {e}"))?;
     // What the image's files take, beside it: the size the system has on a
     // disk, which size.sh measures (the partition is padded to FAT32's least).

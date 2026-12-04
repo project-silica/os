@@ -59,6 +59,8 @@ pub enum Error {
     TooLarge,
     /// The partition is too small to be FAT32.
     TooSmall,
+    /// The system does not fit in a slot.
+    SlotTooSmall,
 }
 
 impl fmt::Display for Error {
@@ -68,6 +70,7 @@ impl fmt::Display for Error {
             Error::Conflict(n) => write!(f, "path used twice: {n}"),
             Error::TooLarge => write!(f, "files do not fit in the ESP"),
             Error::TooSmall => write!(f, "ESP too small for FAT32"),
+            Error::SlotTooSmall => write!(f, "the system does not fit in a slot"),
         }
     }
 }
@@ -208,6 +211,105 @@ impl Image {
         let esp_off = ESP_START as usize * SECTOR;
         let esp_len = l.esp_sectors as usize * SECTOR;
         write_fat(&mut disk[esp_off..esp_off + esp_len], &l, &self.root)?;
+        Ok(disk)
+    }
+}
+
+/// The GPT type of the data volume's partition (`fsd`'s `DATA`).
+pub const DATA_TYPE: [u8; 16] = silica_formats::slots::DATA_GUID;
+
+/// The slot image of one system: its header and pieces where
+/// `silica_formats::slots::Layout` puts them.
+pub fn slot_image(signature: &[u8], kernel: &[u8], archive: &[u8], cmdline: &[u8]) -> Option<Vec<u8>> {
+    use silica_formats::slots::Layout;
+    let l = Layout::new(
+        signature.len() as u64,
+        kernel.len() as u64,
+        archive.len() as u64,
+        cmdline.len() as u64,
+    )?;
+    let mut slot = vec![0u8; l.total as usize];
+    slot[..silica_formats::slots::HEADER].copy_from_slice(&l.header());
+    for ((at, n), bytes) in [l.signature, l.kernel, l.archive, l.cmdline]
+        .into_iter()
+        .zip([signature, kernel, archive, cmdline])
+    {
+        slot[at as usize..(at + n) as usize].copy_from_slice(bytes);
+    }
+    Some(slot)
+}
+
+/// What an installed disk holds besides its loader.
+pub struct Installed<'a> {
+    /// The system in slot 0.
+    pub slot: &'a [u8],
+    /// Each slot's bytes, in MiB.
+    pub slot_mib: u64,
+    /// The data partition's bytes, in MiB (at least `slots::MIN_DATA`).
+    pub data_mib: u64,
+    /// What slot 1 holds (none: nothing), and whether it is on trial.
+    pub second: Option<&'a [u8]>,
+    pub trial: bool,
+}
+
+impl Image {
+    /// An installed disk (`silica_formats::slots`), laid out as
+    /// `slots::Plan` lays out every one, the installer's too: this image's
+    /// files on the ESP (the loader alone), a boot state with slot 0
+    /// active (and slot 1 on trial, with `trial`), the systems in their
+    /// slots, and a data partition that never held a volume.
+    pub fn build_installed(&self, esp_mib: u64, d: &Installed<'_>) -> Result<Vec<u8>, Error> {
+        use silica_formats::{gpt, slots};
+        let l = Layout::new(esp_mib)?;
+        let slot_bytes = d.slot_mib << 20;
+        if d.slot.len() as u64 > slot_bytes || d.second.is_some_and(|s| s.len() as u64 > slot_bytes) {
+            return Err(Error::SlotTooSmall);
+        }
+        let block = SECTOR as u64;
+        let disk_sectors = slots::Plan::disk_blocks(block, l.esp_sectors, slot_bytes, d.data_mib << 20);
+        let p = slots::Plan::new(block, disk_sectors, l.esp_sectors, slot_bytes).ok_or(Error::SlotTooSmall)?;
+        debug_assert_eq!(p.esp.0, ESP_START);
+        let id = |n: u8| guid(0x5111_CA00, 0x0002, 0x4000, [0x80, 0, 0, 0, 0, 0, 0, n]);
+        let part = |kind, n, (first, last): (u64, u64), name| gpt::Part {
+            kind,
+            id: id(n),
+            first,
+            last,
+            name,
+        };
+        let parts = [
+            part(gpt::ESP, 2, p.esp, "EFI System"),
+            part(slots::STATE_GUID, 3, p.state, "Silica boot state"),
+            part(slots::SLOT_GUID, 4, p.slots[0], "Silica system A"),
+            part(slots::SLOT_GUID, 5, p.slots[1], "Silica system B"),
+            part(DATA_TYPE, 6, p.data, "Silica data"),
+        ];
+        let mut disk = vec![0u8; disk_sectors as usize * SECTOR];
+        let mut entries = [0u8; gpt::TABLE];
+        gpt::write_entries(&parts, &mut entries);
+        let s = SECTOR;
+        gpt::write_protective_mbr(&mut disk[..s], disk_sectors);
+        gpt::write_header(&mut disk[s..2 * s], disk_sectors, &DISK_GUID, &entries, false);
+        disk[2 * s..2 * s + gpt::TABLE].copy_from_slice(&entries);
+        let backup = (disk_sectors - 1 - gpt::table_blocks(SECTOR)) as usize * s;
+        disk[backup..backup + gpt::TABLE].copy_from_slice(&entries);
+        let last = (disk_sectors - 1) as usize * s;
+        gpt::write_header(&mut disk[last..], disk_sectors, &DISK_GUID, &entries, true);
+        let esp_off = ESP_START as usize * s;
+        write_fat(&mut disk[esp_off..esp_off + l.esp_sectors as usize * s], &l, &self.root)?;
+        for (slot, bytes) in [Some(d.slot), d.second].into_iter().enumerate() {
+            if let Some(b) = bytes {
+                let at = p.slots[slot].0 as usize * s;
+                disk[at..at + b.len()].copy_from_slice(b);
+            }
+        }
+        let state = if d.trial {
+            slots::State::FIRST.try_other()
+        } else {
+            slots::State::FIRST
+        };
+        let at = p.state.0 as usize * s + slots::COPIES[0] as usize;
+        disk[at..at + slots::STATE].copy_from_slice(&state.encode());
         Ok(disk)
     }
 }

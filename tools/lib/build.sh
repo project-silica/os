@@ -148,6 +148,7 @@ build_system() {
       + (if $s.ends then ["ends"] else [] end)
       + (if $s.logs then ["logs=\($s.logs)"] else [] end)
       + (if $s.sets_time then ["sets_time"] else [] end)
+      + (if $s.up then ["up"] else [] end)
       + (if $s.secrets then ["secrets"] else [] end)
       + (if ($s.files // []) != [] then ["files=\($s.files | join(","))"] else [] end)
       + (if ($s.controls // []) != [] then ["controls=\($s.controls | join(","))"] else [] end)
@@ -335,7 +336,7 @@ build_system_image_locked() {
   # declared with `files=` is given them (the remote service's keys).
   for f in ${SYSTEM_FILES:-}; do entries+=(--ramdisk-entry "$f"); done
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$server" ] && n=server.img
-  tag=$(printf '%s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$server" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$server" "${SYSTEM_IMAGE_ARGS:-}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -343,7 +344,10 @@ build_system_image_locked() {
     printf '%s\n' "$cmdline" >"$out/SYSTEM-CMDLINE.TXT" || return 1
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
   fi
-  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  # $SYSTEM_IMAGE_ARGS: words for the image tool (`--installed`: an
+  # installed disk, the system in a slot).
+  # shellcheck disable=SC2086
+  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.

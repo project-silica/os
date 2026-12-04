@@ -150,6 +150,23 @@ impl Transport<NoCap> for Channel {
     }
 }
 
+/// A channel whose calls name a frame (`silica.system.Slots`' `write`):
+/// no capability goes to another machine, and the machine's remote service
+/// makes the frame of what the owner sent (`send_program`) just before.
+pub struct SentFrames(pub Channel);
+
+impl Transport<NoCap> for SentFrames {
+    fn call(
+        &mut self,
+        message: &mut [u8],
+        len: usize,
+        _caps: CapList<NoCap>,
+        reply_caps: &mut CapList<NoCap>,
+    ) -> Result<usize, TransportError> {
+        self.0.call(message, len, CapList::new(), reply_caps)
+    }
+}
+
 /// A program's bytes in one `send` call (`silica.remote.Session`).
 pub const PIECE: usize = 3900;
 /// Bytes of `send` calls a client keeps unanswered (`silica.remote.Session`

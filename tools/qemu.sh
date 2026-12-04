@@ -317,6 +317,11 @@ command -v setpriv >/dev/null || die "setpriv (util-linux) is needed: the guest 
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
   -drive "format=raw,file=$image,if=none,id=boot,snapshot=on,aio=io_uring" "${disk[@]}" "${vga[@]}" "${extra[@]}" "${devices[@]+"${devices[@]}"}" ) 2>"$RUN/qemu.out" &
 pid=$!
+# Stopped from outside (a test that saw what it waited for): the emulator
+# goes first, and this script exits only once it is gone, so its disks'
+# locks are free for the next run (the kernel's kill at this script's exit
+# came after it, and the next emulator found a disk still locked).
+trap 'kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 143' TERM INT
 
 # Each virtual processor on its own host processor; of --emulator, the
 # first takes the disk's I/O thread, the second the network's (vhost-net's
