@@ -938,6 +938,120 @@ run_fs() {
   rm -f "$disk"
 }
 
+# run_volumes <arch> <suite>: the volumes service (M5-03) on volumes other
+# systems' tools made: a disk (host-tools' gptdisk) whose partitions hold a
+# FAT32 volume (mkfs.fat, filled with mtools), an exFAT volume (mkfs.exfat),
+# an ext4 volume (mke2fs -d), a FAT volume whose tables were overwritten, a
+# megabyte of noise, and two small FAT volumes whose names tell the harness
+# build of volfs to fault and to act as a reader taken over; and an NVMe
+# disk that is an ISO 9660 image (xorriso). volcheck reads and writes them
+# as a client and tries what an attacker would (system/volcheck); then the
+# other systems' own tools read what Silica wrote: fsck.fat and fsck.exfat
+# find nothing wrong, and mtools reads back the file byte for byte.
+run_volumes() {
+  local arch=$1 suite=$2 log img serial dir disk gptdisk text name t f at why="" PATH=$PATH:/usr/sbin:/sbin
+  log=$(logfile "$suite" build.volumes)
+  for t in mkfs.fat fsck.fat mcopy mtype mkfs.exfat fsck.exfat mke2fs xorriso perl; do
+    command -v "$t" >/dev/null || { record fail "$suite" volumes "needs $t to make and check other systems' volumes (./tools/init.sh says what to install)"; return 1; }
+  done
+  img=$(build_system_image "$arch" "$log" "checks=volumes") || { record fail "$suite" volumes "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" volumes "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/volumes; rm -rf "$dir"; mkdir -p "$dir/tree/dir/inner" "$dir/small"
+  printf 'what another system wrote\n' >"$dir/tree/hello.txt"
+  printf 'long\n' >"$dir/tree/A long name for a file, with spaces.text"
+  perl -e 'print pack("C*", map { (($_ * 31) ^ ($_ >> 8)) & 255 } 0 .. 299999)' >"$dir/tree/dir/inner/pattern.bin"
+  perl -e 'print pack("C*", map { (($_ * 13) ^ ($_ >> 7)) & 255 } 0 .. 199999)' >"$dir/written.bin"
+  cp "$dir/tree/hello.txt" "$dir/small/hello.txt"
+  (
+    set -e
+    truncate -s 40M "$dir/fat.img"; mkfs.fat -F 32 -n OTHER "$dir/fat.img"; mcopy -s -i "$dir/fat.img" "$dir/tree"/* ::
+    truncate -s 16M "$dir/exfat.img"; mkfs.exfat "$dir/exfat.img"
+    truncate -s 16M "$dir/ext.img"; mke2fs -q -F -t ext4 -d "$dir/tree" "$dir/ext.img"
+    xorriso -as mkisofs -quiet -R -J -o "$dir/disc.iso" "$dir/tree"
+    for name in torn fault rogue; do
+      truncate -s 8M "$dir/$name.img"; mkfs.fat "$dir/$name.img"; mcopy -s -i "$dir/$name.img" "$dir/tree"/* ::
+    done
+    echo fault >"$dir/small/harness.fault"; mcopy -i "$dir/fault.img" "$dir/small/harness.fault" ::
+    mv "$dir/small/harness.fault" "$dir/small/harness.rogue"; mcopy -i "$dir/rogue.img" "$dir/small/harness.rogue" ::
+    # The torn volume: both tables' first 8 KiB say cluster 3 over and
+    # over, so every chain that enters them runs for ever.
+    perl -e 'open my $f, "+<", $ARGV[0] or die; binmode $f; read $f, my $b, 512; my ($res, $fats, $size) = (unpack("v", substr($b, 14, 2)), unpack("C", substr($b, 16, 1)), unpack("v", substr($b, 22, 2)));
+      for my $n (0 .. $fats - 1) { seek $f, ($res + $n * $size) * 512 + 4, 0; print $f pack("v", 3) x 4094; }' "$dir/torn.img"
+    perl -e 'my $x = 88172645463325252; my $o = ""; for (1 .. 131072) { $x ^= ($x << 13) & 0xFFFFFFFFFFFFFFFF; $x ^= $x >> 7; $x ^= ($x << 17) & 0xFFFFFFFFFFFFFFFF; $o .= pack("Q<", $x); } print $o' >"$dir/noise.img"
+  ) >>"$log" 2>&1 || { record fail "$suite" volumes "the other systems' tools did not make the volumes: $(tail -n 1 "$log" | cut -c1-140) (log: $log)"; return 1; }
+  disk=$dir/disk.img
+  "$gptdisk" "$disk" parts "fat=$dir/fat.img" "exfat=$dir/exfat.img" "ext=$dir/ext.img" "torn=$dir/torn.img" "noise=$dir/noise.img" "fault=$dir/fault.img" "rogue=$dir/rogue.img" \
+    || { record fail "$suite" volumes "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" volumes)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --nvme "$dir/disc.iso" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-180}" >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in fat_read fat_write exfat_read exfat_write ext_read no_room close_revokes iso_read scopes hostile_media fault_contained reader_confined; do
+    if grep -qx "TEST volumes.$name PASS" <<<"$text"; then record pass "$suite" "volumes_$name"
+    else record fail "$suite" "volumes_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  # What Silica wrote, read by the systems whose formats these are. The
+  # partitions follow one another from sector 34, each as long as its file.
+  at=$((34 * 512))
+  for f in fat exfat; do
+    tail -c +$((at + 1)) "$disk" | head -c "$(stat -c %s "$dir/$f.img")" >"$dir/$f.after"
+    at=$((at + $(stat -c %s "$dir/$f.img")))
+  done
+  if ! fsck.fat -n "$dir/fat.after" >"$dir/fsck.fat.log" 2>&1; then why="fsck.fat finds the FAT volume damaged: $(grep -m1 -v '^fsck' "$dir/fsck.fat.log" | cut -c1-120)"
+  elif ! mcopy -i "$dir/fat.after" "::silica/written by silica.bin" "$dir/read.bin" 2>>"$log" || ! cmp -s "$dir/read.bin" "$dir/written.bin"; then why="mtools does not read back what was written to the FAT volume"
+  elif [ "$(mtype -i "$dir/fat.after" ::renamed.txt 2>/dev/null)" != "what another system wrote" ] || mtype -i "$dir/fat.after" ::hello.txt >/dev/null 2>&1; then why="mtools does not find the rename on the FAT volume"
+  elif ! fsck.exfat -n "$dir/exfat.after" >"$dir/fsck.exfat.log" 2>&1; then why="fsck.exfat finds the exFAT volume damaged: $(tail -n 2 "$dir/fsck.exfat.log" | head -n 1 | cut -c1-120)"; fi
+  if [ -z "$why" ]; then record pass "$suite" volumes_other_systems_read
+  else record fail "$suite" volumes_other_systems_read "$why (in $dir)"; fi
+  if grep -qx 'VOLCHECK OK' <<<"$text" && ! grep -q '^ERROR: vol' <<<"$text" && [ -z "$why" ]; then record pass "$suite" volumes; rm -rf "$dir"
+  else record fail "$suite" volumes "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+}
+
+# run_pkg <arch> <suite>: the package store (M5-03) with two bundles made
+# and signed on the host (host-tools' pkgmake), on a data disk over two
+# boots. The machine is given one signer's keys (pkg.keys in its boot
+# archive); pkgcheck is given the bundles' manifests and signatures and a
+# signature by a signer the machine does not know. The first boot takes
+# the bundles in as a client and as an attacker would try to
+# (system/pkgcheck), removes one and collects; the second finds the other
+# whole.
+run_pkg() {
+  local arch=$1 suite=$2 log img again pkgmake gptdisk dir disk serial text name files
+  log=$(logfile "$suite" build.pkg)
+  pkgmake=$(host_tool pkgmake "$log") && gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" pkg "the host tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/pkg; rm -rf "$dir"; mkdir -p "$dir/one/bin" "$dir/one/share/doc" "$dir/two/bin"
+  perl -e 'print pack("C*", map { (($_ * 31) ^ ($_ >> 8)) & 255 } 0 .. 149999)' >"$dir/one/bin/tool"
+  : >"$dir/one/empty"; printf "a bundle's file\n" >"$dir/one/share/doc/readme.txt"
+  printf 'shared\n' >"$dir/one/share/same-a"; printf 'shared\n' >"$dir/one/share/same-b"
+  cp "$dir/one/bin/tool" "$dir/two/bin/tool"; printf 'second\n' >"$dir/two/notes"
+  head -c 32 /dev/urandom >"$dir/seed"; head -c 32 /dev/urandom >"$dir/other.seed"
+  { "$pkgmake" keys "$dir/seed" "$dir/pkg.keys" && "$pkgmake" bundle "$dir/seed" demo-1 "$dir/one" "$dir/pkg.m1" "$dir/pkg.s1" \
+    && "$pkgmake" bundle "$dir/seed" demo-2 "$dir/two" "$dir/pkg.m2" "$dir/pkg.s2" && "$pkgmake" bundle "$dir/other.seed" demo-1 "$dir/one" "$dir/pkg.mx" "$dir/pkg.sx"; } >>"$log" 2>&1 \
+    || { record fail "$suite" pkg "pkgmake failed: $(grep -m1 '^ERROR' "$log") (log: $log)"; return 1; }
+  files="pkg.keys=$dir/pkg.keys pkg.m1=$dir/pkg.m1 pkg.s1=$dir/pkg.s1 pkg.m2=$dir/pkg.m2 pkg.s2=$dir/pkg.s2 pkg.sx=$dir/pkg.sx"
+  img=$(SYSTEM_FILES=$files build_system_image "$arch" "$log" "checks=pkg") && cp "$img" "$dir/first.img" && img=$dir/first.img \
+    && again=$(SYSTEM_FILES=$files build_system_image "$arch" "$log" "checks=pkg pkgcheck.again=1") \
+    || { record fail "$suite" pkg "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" pkg "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" pkg)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-180}" >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in unsigned_refused import read immutable scopes shared_files remove_collect; do
+    if grep -qx "TEST pkg.$name PASS" <<<"$text"; then record pass "$suite" "pkg_$name"
+    else record fail "$suite" "pkg_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  grep -qx 'PKGCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text" || { record fail "$suite" pkg "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; return 1; }
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$again" --serial "$serial.second" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-120}" >"$serial.second.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial.second")
+  if grep -qx "TEST pkg.kept_across_boots PASS" <<<"$text"; then record pass "$suite" pkg_kept_across_boots
+  else record fail "$suite" pkg_kept_across_boots "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
+  if grep -qx 'PKGCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" pkg; rm -rf "$dir"
+  else record fail "$suite" pkg "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
+}
+
 # The TPM (M5-01), on a machine that has one (swtpm):
 # 1. tpmcheck, as a client and as an attacker (system/tpmcheck).
 # 2. The quote it printed, checked here as a verifier far from the machine

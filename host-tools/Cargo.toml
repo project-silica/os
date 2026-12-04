@@ -11,6 +11,10 @@ name = "gptdisk"
 path = "src/gptdisk.rs"
 
 [[bin]]
+name = "pkgmake"
+path = "src/pkgmake.rs"
+
+[[bin]]
 name = "httpload"
 path = "src/httpload.rs"
 
@@ -56,6 +60,8 @@ silica-remote = { path = "../../system/remote/proto" }
 silica-protocols = { path = "../../system/protocols" }
 silica-idl-rt = { path = "../../idl/rt" }
 silica-idlc = { path = "../../idl/idlc" }
+silica-pkg = { path = "../../system/storage/pkg" }
+silica-formats = { path = "../../kernel/formats", features = ["sign"] }
 
 [lints]
 workspace = true

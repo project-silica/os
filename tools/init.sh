@@ -9,8 +9,13 @@ fail=0
 need() { echo "ERROR: init: $1 (fix: $2)"; fail=1; }
 later() { echo "SKIP: init: $1 (needed from M$2; fix: $3)"; }
 
-for t in git jq cargo rustup sha256sum size nm socat setpriv swtpm openssl; do
+for t in git jq cargo rustup sha256sum size nm socat setpriv swtpm openssl perl; do
   command -v "$t" >/dev/null 2>&1 || need "$t is not installed" "install $t"
+done
+# What other systems make and check their volumes with (the volumes test):
+# some distributions keep them where only root's PATH looks.
+for t in mkfs.fat:dosfstools fsck.fat:dosfstools mcopy:mtools mkfs.exfat:exfatprogs fsck.exfat:exfatprogs mke2fs:e2fsprogs xorriso:xorriso; do
+  PATH=$PATH:/usr/sbin:/sbin command -v "${t%%:*}" >/dev/null 2>&1 || need "${t%%:*} is not installed" "install ${t##*:}"
 done
 tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$WS/kernel/rust-toolchain.toml" 2>/dev/null)
 if [ -z "$tc" ]; then
