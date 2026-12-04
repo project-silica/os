@@ -4,11 +4,14 @@
 //!
 //!   `gptdisk <out> <partitions>`
 //!   `gptdisk <out> data <MiB>`
+//!   `gptdisk <out> parts <name>=<file>...`
 //!
 //! Each partition is 64 blocks of 512 bytes, of the Linux data type, named
 //! `part<n>` (n from 1). With `data`, the disk has one partition of that
 //! many MiB of the Silica data type, all zeros: what the filesystem service
-//! makes its volume on. Both headers and both entry arrays are written,
+//! makes its volume on. With `parts`, one partition for each file, named
+//! `<name>`, holding the file's bytes (a volume another system's tools
+//! made, for the volumes service). Both headers and both entry arrays are written,
 //! with their CRC32s, as the UEFI specification lays them out; the disk is
 //! exactly as large as they need. Exit 0, or 1 with one `ERROR:` line.
 
@@ -56,8 +59,16 @@ fn disk(partitions: usize) -> Vec<u8> {
 
 /// A disk of `partitions` partitions of type `kind`, `sectors` each.
 fn disk_of(partitions: usize, kind: &[u8; 16], sectors: u64) -> Vec<u8> {
+    let parts: Vec<(String, u64)> = (0..partitions).map(|n| (format!("part{}", n + 1), sectors)).collect();
+    disk_with(&parts, kind).0
+}
+
+/// A disk of the partitions `parts` (name and sectors each) of type
+/// `kind`, and the byte each partition starts at.
+fn disk_with(parts: &[(String, u64)], kind: &[u8; 16]) -> (Vec<u8>, Vec<usize>) {
+    let partitions = parts.len();
     let first_usable = 2 + ENTRY_SECTORS as u64;
-    let last_usable = first_usable + partitions as u64 * sectors - 1;
+    let last_usable = first_usable + parts.iter().map(|p| p.1).sum::<u64>() - 1;
     let last = last_usable + ENTRY_SECTORS as u64 + 1;
     let mut d = vec![0u8; (last as usize + 1) * SECTOR];
     // Protective MBR: one partition of type 0xEE over the disk.
@@ -66,19 +77,22 @@ fn disk_of(partitions: usize, kind: &[u8; 16], sectors: u64) -> Vec<u8> {
     put(&mut d, 446 + 12, &u32::try_from(last).unwrap_or(u32::MAX).to_le_bytes());
     put(&mut d, 510, &[0x55, 0xAA]);
     let mut entries = vec![0u8; ENTRIES * ENTRY_BYTES];
+    let (mut start, mut starts) = (first_usable, Vec::new());
     for n in 0..partitions {
+        let (name, sectors) = (&parts[n].0, parts[n].1);
         let e = &mut entries[n * ENTRY_BYTES..(n + 1) * ENTRY_BYTES];
         put(e, 0, kind);
         // A unique partition GUID: its number in the last bytes.
         let mut guid = [0x5Au8; 16];
         guid[12..].copy_from_slice(&(n as u32 + 1).to_le_bytes());
         put(e, 16, &guid);
-        let start = first_usable + n as u64 * sectors;
         put(e, 32, &start.to_le_bytes());
         put(e, 40, &(start + sectors - 1).to_le_bytes());
-        for (i, c) in format!("part{}", n + 1).encode_utf16().enumerate() {
+        for (i, c) in name.encode_utf16().take(36).enumerate() {
             put(e, 56 + 2 * i, &c.to_le_bytes());
         }
+        starts.push(start as usize * SECTOR);
+        start += sectors;
     }
     let entries_crc = crc32(&entries);
     let header = |my: u64, alt: u64, table: u64| {
@@ -104,11 +118,41 @@ fn disk_of(partitions: usize, kind: &[u8; 16], sectors: u64) -> Vec<u8> {
     put(&mut d, 2 * SECTOR, &entries);
     put(&mut d, backup_table as usize * SECTOR, &entries);
     put(&mut d, last as usize * SECTOR, &header(last, 1, backup_table));
-    d
+    (d, starts)
+}
+
+/// A disk with one partition for each `<name>=<file>`, holding the file.
+fn disk_holding(specs: &[String]) -> Result<Vec<u8>, String> {
+    let mut held = Vec::new();
+    for spec in specs {
+        let (name, file) = spec.split_once('=').ok_or("parts: <name>=<file>")?;
+        let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+        if bytes.is_empty() {
+            return Err(format!("{file}: empty"));
+        }
+        held.push((name.to_string(), bytes));
+    }
+    if held.is_empty() || held.len() > ENTRIES {
+        return Err("parts: 1 to 128 of them".into());
+    }
+    let parts: Vec<(String, u64)> = held
+        .iter()
+        .map(|(n, b)| (n.clone(), b.len().div_ceil(SECTOR) as u64))
+        .collect();
+    let (mut d, starts) = disk_with(&parts, &LINUX_DATA);
+    for ((_, bytes), at) in held.iter().zip(starts) {
+        put(&mut d, at, bytes);
+    }
+    Ok(d)
 }
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [out, kind, specs @ ..] = args.as_slice()
+        && kind == "parts"
+    {
+        return std::fs::write(out, disk_holding(specs)?).map_err(|e| format!("{out}: {e}"));
+    }
     if let [out, kind, mib] = args.as_slice() {
         if kind != "data" {
             return Err("usage: gptdisk <out> <partitions> | gptdisk <out> data <MiB>".into());
@@ -159,5 +203,27 @@ mod tests {
         assert_eq!(&d[last * SECTOR..last * SECTOR + 8], b"EFI PART");
         let backup = &d[(last - ENTRY_SECTORS) * SECTOR..last * SECTOR];
         assert_eq!(backup, entries);
+    }
+
+    /// Partitions of different sizes follow one another, each named, and
+    /// the table still checks out.
+    #[test]
+    fn partitions_of_their_own_sizes() {
+        let parts = [
+            ("fat".to_string(), 100),
+            ("a name longer than the thirty-six units an entry holds".to_string(), 7),
+        ];
+        let (d, starts) = disk_with(&parts, &LINUX_DATA);
+        let first = 2 + ENTRY_SECTORS;
+        assert_eq!(starts, [first * SECTOR, (first + 100) * SECTOR]);
+        let e = &d[2 * SECTOR + ENTRY_BYTES..2 * SECTOR + 2 * ENTRY_BYTES];
+        assert_eq!(e[32..40], (first as u64 + 100).to_le_bytes());
+        assert_eq!(e[40..48], (first as u64 + 106).to_le_bytes());
+        assert_eq!(e[56..58], [b'a', 0]);
+        assert_eq!(e[56 + 70..56 + 72], [b'n', 0]);
+        let h = &d[SECTOR..2 * SECTOR];
+        assert_eq!(h[48..56], (first as u64 + 106).to_le_bytes());
+        assert_eq!(crc32(&d[2 * SECTOR..first * SECTOR]).to_le_bytes(), h[88..92]);
+        assert_eq!(d.len(), (first + 107 + ENTRY_SECTORS + 1) * SECTOR);
     }
 }

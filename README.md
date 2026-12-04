@@ -7,7 +7,7 @@ Integration repository: component pins (`manifest.toml`), disk image builder, ho
 | Crate | Role |
 | --- | --- |
 | `image-builder` | `silica-image` deterministic GPT + FAT32 ESP + Ramdisk v2 builder (see `image-builder/README.md`). |
-| `host-tools` | Rust host utilities (`silica` unified agentic CLI, `silica-remote`, `gptdisk`, `httpload`, `sntpd`, `screen`, `remoteprobe`, `tcpinterop`, `tcpbench`, `nethostile`). |
+| `host-tools` | Rust host utilities (`silica` unified agentic CLI, `silica-remote`, `gptdisk`, `pkgmake`, `httpload`, `sntpd`, `screen`, `remoteprobe`, `tcpinterop`, `tcpbench`, `nethostile`). |
 
 ## Key Tools (`tools/`)
 

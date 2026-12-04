@@ -14,12 +14,21 @@ name = "silica-formats"
 version = "0.0.0"
 
 [[package]]
+name = "silica-fs"
+version = "0.0.0"
+dependencies = [
+ "silica-crypto",
+]
+
+[[package]]
 name = "silica-host"
 version = "0.0.0"
 dependencies = [
  "silica-crypto",
+ "silica-formats",
  "silica-idl-rt",
  "silica-idlc",
+ "silica-pkg",
  "silica-protocols",
  "silica-remote",
 ]
@@ -37,6 +46,14 @@ name = "silica-image"
 version = "0.0.0"
 dependencies = [
  "silica-formats",
+]
+
+[[package]]
+name = "silica-pkg"
+version = "0.0.0"
+dependencies = [
+ "silica-formats",
+ "silica-fs",
 ]
 
 [[package]]

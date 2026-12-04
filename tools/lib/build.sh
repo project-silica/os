@@ -167,8 +167,13 @@ build_system() {
   # hostile driver, so none of them can be started on it (the 2026-11-24
   # audit: every image shipped them, startable through the service manager).
   grep -E '(^| )start=boot( |$)' "$out/services.list" >"$out/services.server.list" || return 1
+  # A program one of those services is given as a file (`files=`: the
+  # volumes service starts volfs for each volume) is part of it too.
   { jq -r '.packages[] | select(.metadata.silica.drivers) | .targets[] | select(.kind[] == "bin") | .name' <<<"$meta"
-    sed -E 's/^.* program=([^ ]+).*$/\1/' "$out/services.server.list"; } | LC_ALL=C sort -u >"$out/server.programs" || return 1
+    sed -E 's/^.* program=([^ ]+).*$/\1/' "$out/services.server.list"
+    for n in $(sed -nE 's/^.* files=([^ ]+).*$/\1/p' "$out/services.server.list" | tr ',' ' '); do
+      if [ -f "$out/$n.elf" ]; then echo "$n"; fi
+    done; } | LC_ALL=C sort -u >"$out/server.programs" || return 1
   echo "$out"
 }
 
