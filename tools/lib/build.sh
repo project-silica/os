@@ -100,6 +100,88 @@ build_root() { # the root task the kernel starts: the in-OS test program until t
   echo "$out/root.elf"
 }
 
+# build_wasi_programs <log> <out>: the WebAssembly test programs of the
+# WASI host (system/wasi/programs/*.c, each built by clang for wasm32 with
+# nothing but wasi.h, linked by rust-lld): $out/wasi-<name>.wasm, the boot
+# archive's file wasi-<name>. The same bytes for every architecture; none
+# is in a server image.
+build_wasi_programs() {
+  local log=$1 out=$2 s sysroot host bin cc=${SILICA_CC:-clang} t c n
+  s=$(checkout_of system)
+  [ -d "$s/wasi/programs" ] || return 0
+  sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
+  bin=$sysroot/lib/rustlib/$host/bin
+  command -v "$cc" >/dev/null || { echo "error: no C compiler ($cc): install clang, or name one in SILICA_CC" >>"$log"; return 1; }
+  t=$out/.wasi.$BASHPID; mkdir -p "$t" || return 1
+  for c in "$s"/wasi/programs/*.c; do
+    n=$(basename "$c" .c)
+    "$cc" --target=wasm32 -O2 -fno-builtin -nostdlib -Wall -Wextra -Werror -I "$s/wasi/programs" -c "$c" -o "$t/$n.o" >>"$log" 2>&1 || return 1
+    "$bin/rust-lld" -flavor wasm --no-entry --export-dynamic -o "$t/wasi-$n.wasm" "$t/$n.o" >>"$log" 2>&1 || return 1
+    cmp -s "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || put "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || return 1
+  done
+  rm -rf "$t"
+}
+
+# build_hosted <arch> <log> <out>: the hosted runtime (system/hosted) and the
+# programs built on it. The runtime is one object, $out/silica.o, with
+# silica.h beside it: what a Rust program built against Rust's own std
+# (the <arch>-silica-hosted target, std's Hermit PAL) or a C program links
+# with, and nothing else. It is the staticlib linked into one relocatable
+# object whose only global symbols are the ABI (sys_*, silica_*, _start and
+# the C library functions compilers call): the runtime's own copy of core
+# and alloc stays inside it, so it never meets the program's std. Then the
+# test programs: $out/hosted-std.elf (system/hosted/programs/hosted-std, a
+# Rust program with no dependency but std) and $out/hosted-c.elf (a C
+# program, built with clang, which targets every architecture). Neither
+# is a boot service's file, so neither is in a server image.
+build_hosted() {
+  local arch=$1 log=$2 out=$3 k s vend bin lib sysroot host cc=${SILICA_CC:-clang} t
+  local -a march=()
+  k=$(checkout_of kernel); s=$(checkout_of system)
+  [ -d "$s/hosted" ] || return 0
+  vend=$(merged_vendor system) || return 1
+  cargo_piece system "$log.hosted" silica-hosted build --release -p silica-hosted --lib --target "$k/targets/$arch-silica-user.json" \
+    -Zjson-target-spec "${BUILD_STD_USER[@]}" --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
+  sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
+  bin=$sysroot/lib/rustlib/$host/bin
+  lib=$(target_of system)/$arch-silica-user/release/libsilica_hosted.a
+  t=$out/.hosted.$BASHPID; mkdir -p "$t" || return 1
+  "$bin/rust-lld" -flavor gnu -r --whole-archive "$lib" -o "$t/whole.o" >>"$log" 2>&1 || return 1
+  LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bin/rust-objcopy" -w \
+    --keep-global-symbol='sys_*' --keep-global-symbol='silica_*' --keep-global-symbol=_start \
+    --keep-global-symbol=memcpy --keep-global-symbol=memmove --keep-global-symbol=memset \
+    --keep-global-symbol=memcmp --keep-global-symbol=bcmp --keep-global-symbol=strlen \
+    "$t/whole.o" "$t/silica.o" >>"$log" 2>&1 || return 1
+  if ! cmp -s "$t/silica.o" "$out/silica.o"; then put "$t/silica.o" "$out/silica.o" || return 1; fi
+  put "$s/hosted/include/silica.h" "$out/silica.h" || return 1
+  local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
+  case $arch in
+    x86_64) march=(-march=x86-64-v3) ;;
+    aarch64) march=(-march=armv8-a); link+=(--fix-cortex-a53-843419) ;;
+  esac
+  command -v "$cc" >/dev/null || { echo "error: no C compiler ($cc): install clang, or name one in SILICA_CC" >>"$log"; return 1; }
+  "$cc" --target="$arch-unknown-none-elf" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+    -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
+  "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
+  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "RUSTFLAGS=-C link-arg=$out/silica.o" "CARGO_TARGET_DIR=$(target_of system)-hosted")
+  local built; built=$(target_of system)-hosted/$arch-silica-hosted/release/hosted-std
+  # Cargo does not know the runtime it links with: a program older than
+  # the runtime is linked again (its package cleaned; std stays built).
+  if [ "$out/silica.o" -nt "$built" ]; then
+    cargo_run system "$log.hosted" clean --release -p hosted-std --manifest-path hosted/programs/hosted-std/Cargo.toml \
+      --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec || { cat "$log.hosted" >>"$log"; return 1; }
+  fi
+  # The std program is built by Cargo as anyone's would be: its own
+  # workspace, std built from the toolchain's source (-Zbuild-std), the
+  # runtime given to the linker.
+  cargo_run system "$log.hosted" build --release --manifest-path hosted/programs/hosted-std/Cargo.toml \
+    --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec -Zbuild-std=std,panic_abort \
+    --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
+  strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
+  strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
+  rm -rf "$t"
+}
+
 # build_system <arch> <log>: the system repository's programs for the user
 # target. Prints the directory holding one <name>.elf (stripped) per program,
 # with <name>.debug.elf beside it. The root task is init.elf.
@@ -121,6 +203,8 @@ build_system() {
     strip_debug "$built" "$out/$n.elf" "$log" || return 1
     put "$built" "$out/$n.debug.elf" || return 1
   done
+  build_hosted "$arch" "$log" "$out" || return 1
+  build_wasi_programs "$log" "$out" || return 1
   # The drivers list the device manager reads: "<match> <program>" for each
   # match a package declares ([package.metadata.silica] drivers), its program
   # being the package's binary, then "config=<offset>:<bytes>:<value>,..." when
@@ -148,6 +232,7 @@ build_system() {
       + (if $s.ends then ["ends"] else [] end)
       + (if $s.logs then ["logs=\($s.logs)"] else [] end)
       + (if $s.sets_time then ["sets_time"] else [] end)
+      + (if $s.up then ["up"] else [] end)
       + (if $s.secrets then ["secrets"] else [] end)
       + (if ($s.files // []) != [] then ["files=\($s.files | join(","))"] else [] end)
       + (if ($s.controls // []) != [] then ["controls=\($s.controls | join(","))"] else [] end)
@@ -259,6 +344,7 @@ run_pieces() {
       sys=$(build_system "$arch" "$log.system") || failed "$log.system"
       mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$d/system/" || failed "$log"
       for f in "$sys"/*.elf; do case "$f" in *.debug.elf) ;; *) cp "$f" "$d/system/" || failed "$log" ;; esac; done
+      for f in "$sys"/*.wasm; do [ ! -f "$f" ] || cp "$f" "$d/system/" || failed "$log"; done
     elif [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
       # A kernel checkout with a user target spec has a root task to pack.
       r=$(build_root "$arch" "$log.root") || failed "$log.root"
@@ -315,6 +401,13 @@ build_system_image_locked() {
     [ -n "$server" ] && ! grep -qx "$n" "$sys/server.programs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
+  # WebAssembly programs (build_wasi_programs): files, not services; never
+  # in a server image.
+  if [ -z "$server" ]; then
+    for f in "$sys"/*.wasm; do
+      [ -f "$f" ] && entries+=(--ramdisk-entry "$(basename "$f" .wasm)=$f")
+    done
+  fi
   # Which program drives a device is the archive's drivers list to say and
   # nothing else's (the device manager takes the first line that names a
   # device). An image built to put another program in a driver's place (a
@@ -335,7 +428,7 @@ build_system_image_locked() {
   # declared with `files=` is given them (the remote service's keys).
   for f in ${SYSTEM_FILES:-}; do entries+=(--ramdisk-entry "$f"); done
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$server" ] && n=server.img
-  tag=$(printf '%s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$server" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$server" "${SYSTEM_IMAGE_ARGS:-}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -343,7 +436,10 @@ build_system_image_locked() {
     printf '%s\n' "$cmdline" >"$out/SYSTEM-CMDLINE.TXT" || return 1
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
   fi
-  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  # $SYSTEM_IMAGE_ARGS: words for the image tool (`--installed`: an
+  # installed disk, the system in a slot).
+  # shellcheck disable=SC2086
+  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
@@ -366,7 +462,34 @@ build_server_image() {
   [ -z "$words" ] || { echo "$img"; return 0; }
   out=$(art_dir "$arch")
   [ "$img" = "$out/server.img" ] || { put "$img" "$out/server.img" && put "$img.entries" "$out/server.img.entries" && put "$img.files" "$out/server.img.files" && put "$img.programs" "$out/server.img.programs" && put "$img.services" "$out/server.img.services" && put "$img.packed" "$out/server.img.packed"; } || return 1
+  core_text "$out/server.img" "$out/core-text.bin" || return 1
   echo "$out/server.img"
+}
+
+# core_text <image> <out file>: the code a machine started from the server
+# <image> holds resident before any device is found (spec/INVARIANTS.md
+# section 2, "kernel + core servers resident text"): the executable
+# segments of the kernel, of init and of every program a service that
+# starts at boot runs (its own, and the programs it is given as files,
+# as the volumes service is volfs), in that order. A driver is not in it:
+# which drivers run is the machine's hardware to say, and each is
+# measured on its own. size.sh measures the file's length.
+core_text() {
+  local img=$1 dst=$2 f n off size flags
+  local -A core=([init]=1)
+  for n in $(sed -E 's/^.* program=([^ ]+).*$/\1/' "$img.services") \
+    $(sed -nE 's/^.* files=([^ ]+).*$/\1/p' "$img.services" | tr ',' ' '); do core[$n]=1; done
+  : >"$dst.new.$BASHPID" || return 1
+  while read -r f; do
+    n=$(basename "$f"); n=${n%.elf}
+    case $n in kernel.stripped) ;; *) [ -n "${core[$n]:-}" ] || continue ;; esac
+    # LOAD <offset> <vaddr> <paddr> <filesz> <memsz> <flags...>: the
+    # segments that execute, as the file holds them.
+    while read -r off size; do
+      dd if="$f" of="$dst.new.$BASHPID" oflag=append conv=notrunc iflag=skip_bytes,count_bytes skip="$off" count="$size" bs=64K status=none || return 1
+    done < <(readelf -lW "$f" | awk '$1 == "LOAD" && / E / { print strtonum($2), strtonum($5) }')
+  done < <(sed -n '2,$p' "$img.packed")
+  mv "$dst.new.$BASHPID" "$dst"
 }
 
 # system_program <arch> <name> <log>: the path of the system repository's

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Profile of one kernel path (spec/TESTING.md section 4.1).
-#   profile.sh [--bench <name>] [--kvm] [--system] [--times <n>] [--per <n>] [--top <n>] [--lines]
+#   profile.sh [--bench <name>] [--kvm] [--system|--fs] [--times <n>] [--per <n>] [--top <n>] [--lines]
 #              [--kernel <dir>] [--count] [--out <dir>] [--image <disk image>]
 #
 # Builds the x86_64 image whose root task runs "bench=<name>[:<times>]"
@@ -29,6 +29,12 @@
 # bench.sh's), so a block read's cycles are seen: the kernel's by function,
 # and user mode as one figure, `<user>` (programs share one address layout,
 # so an address names no program).
+# --fs (implies --kvm): the filesystem benchmark (fsbench, on a blank
+# 256 MiB disk) instead, sampled through 3000000 opens and reads of one page
+# (its option profile=1; --fs-meta: 1000000 files created, renamed and
+# removed, profile=meta): the kernel, the filesystem service and the
+# benchmark each by function (the benchmark is linked apart, at 0x40000000,
+# so its addresses name it).
 # --kernel profiles another checkout of the kernel repository (an older
 # commit, to compare one path before and after a change).
 # --count (instructions only): print just "COUNT <n>", every kernel
@@ -43,11 +49,13 @@
 # Exit 0, or 2 on a setup error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-mode=ipc per=22000 top=40 lines=0 kvm=0 times="" count=0 out=$OUTBASE/profile image="" system=0
+fsprof=1 mode=ipc per=22000 top=40 lines=0 kvm=0 times="" count=0 out=$OUTBASE/profile image="" system=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bench) mode=$2; shift 2 ;;
     --system) system=1; kvm=1; shift ;;
+    --fs) system=2; kvm=1; shift ;;
+    --fs-meta) system=2; kvm=1; fsprof=meta; shift ;;
     --kvm) kvm=1; shift ;;
     --times) times=$2; shift 2 ;;
     --per) per=$2; shift 2 ;;
@@ -72,7 +80,13 @@ if [ $kvm = 1 ]; then
   command -v perf >/dev/null || die "perf is not installed"
   [ -w /dev/kvm ] || die "KVM is not available"
   sudo -n true 2>/dev/null || die "--kvm needs passwordless sudo for perf (guest samples are privileged)"
-  if [ $system = 1 ]; then
+  if [ $system = 2 ]; then
+    img=$(build_system_image x86_64 "$out/build.log" "checks=fsbench off=netd bench fsbench.profile=$fsprof") || die "image build failed (log: $out/build.log)"
+    gptdisk=$(host_tool gptdisk "$out/build.log") || die "no gptdisk"
+    rm -f "$out/fs.disk"; "$gptdisk" "$out/fs.disk" data 256 >/dev/null
+    cpu=$(fastest_cpus 2)
+    "$TOOLS/qemu.sh" --image "$img" --serial "$out/serial" --timeout 600 --smp 2 ${cpu:+--pin "$cpu"} --disk "$out/fs.disk" >"$out/qemu.log" 2>&1 &
+  elif [ $system = 1 ]; then
     # The system image's block check alone, its disk as bench.sh's (no
     # event indices), on two processors: the driver's and the client's.
     img=$(build_system_image x86_64 "$out/build.log" "checks=block off=netd bench") || die "image build failed (log: $out/build.log)"
@@ -93,7 +107,14 @@ if [ $kvm = 1 ]; then
     sleep 0.05
   done
   [ -n "$pid" ] || { wait "$q"; die "QEMU did not start (log: $out/qemu.log)"; }
-  if [ $system = 1 ]; then
+  if [ $system = 2 ]; then
+    until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+    sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
+    p=$!
+    until serial_has "$out/serial" "fsbench: profile end"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+    sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+    wait "$q"
+  elif [ $system = 1 ]; then
     # Only the depth-1 reads: from the check before them to their result.
     until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
     sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
@@ -110,8 +131,23 @@ if [ $kvm = 1 ]; then
   # one: programs share their layout, so an address names no program.
   sudo -n perf script -f -i "$out/perf.data" -D 2>/dev/null |
     sed -n 's/.*PERF_RECORD_SAMPLE(IP, 0x[0-9a-f]*): [0-9/]*: 0x\([0-9a-f]*\) period.*/\1 1/p' |
-    awk -v sys=$system '/^ffff/ { print; next } sys { u++ } END { if (u) print "user", u }' >"$out/counts"
+    awk -v sys=$system '/^ffff/ { print; next } sys == 2 { print "u" $1, 1; next } sys { u++ } END { if (u) print "user", u }' >"$out/counts"
   user=$(awk '$1 == "user" { print $2 }' "$out/counts"); sed -i '/^user /d' "$out/counts"
+  # --fs: user mode by function too. The benchmark is linked at 0x40000000
+  # and every other program at 0x400000; while it runs, the filesystem
+  # service is the only other program at work.
+  if [ $system = 2 ]; then
+    for p in fsd fsbench; do
+      nm -n -C --defined-only "$(art_dir x86_64)/system/$p.elf" | awk -v p=$p '$2 ~ /^[tTwW]$/ { a = $1; $1 = ""; $2 = ""; sub(/^  /, ""); gsub(/ /, "_"); print a "\t" p ":" $0 }'
+    done | sort >"$out/usyms"
+    grep '^u' "$out/counts" | cut -c2- | awk -F'\t' 'NR == FNR { a[n] = strtonum("0x" $1); f[n++] = $2; next }
+      { x = strtonum("0x" $1); lo = 0; hi = n - 1; r = "user:??"
+        while (lo <= hi) { m = int((lo + hi) / 2); if (a[m] <= x) { r = f[m]; lo = m + 1 } else hi = m - 1 }
+        u[r]++ } END { for (r in u) print u[r], r }' "$out/usyms" - >"$out/ufuncs"
+    # By address too, for a closer look (addr2line against the ELF).
+    grep '^u' "$out/counts" | cut -c2- | cut -d' ' -f1 | sort | uniq -c | sort -rn >"$out/uaddrs"
+    sed -i '/^u/d' "$out/counts"
+  fi
   sudo -n rm -f "$out/perf.data"
 else
   command -v pkg-config >/dev/null && pkg-config --exists glib-2.0 && [ -f /usr/include/qemu-plugin.h ] || die "the QEMU plugin header or glib is missing"
@@ -177,7 +213,7 @@ else
       gsub(/ /, "_", r); print r }' "$out/syms" - >"$out/funcs"
 fi
 if [ $kvm = 1 ]; then
-  { paste -d' ' "$out/linked" "$out/funcs"; [ -z "${user:-}" ] || echo "- $user <user>"; } | awk '{ c[$3] += $2; t += $2 } END { for (f in c) if (c[f] * 1000 >= t) printf "%.1f %s\n", 100 * c[f] / t, f; printf "TOTAL %d\n", t > "/dev/stderr" }' 2>"$out/total" |
+  { paste -d' ' "$out/linked" "$out/funcs"; [ -z "${user:-}" ] || echo "- $user <user>"; [ ! -s "$out/ufuncs" ] || awk '{ print "-", $1, $2 }' "$out/ufuncs"; } | awk '{ c[$3] += $2; t += $2 } END { for (f in c) if (c[f] * 1000 >= t) printf "%.1f %s\n", 100 * c[f] / t, f; printf "TOTAL %d\n", t > "/dev/stderr" }' 2>"$out/total" |
     sort -rn | head -n "$top"
 else
   paste -d' ' "$out/linked" "$out/funcs" | awk -v p="$per" '{ c[$3] += $2 } END { for (f in c) { t += c[f]; if (c[f] >= p) printf "%d %s\n", c[f] / p, f } ; printf "TOTAL %d\n", t / p > "/dev/stderr" }' 2>"$out/total" |

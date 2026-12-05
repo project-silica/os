@@ -110,6 +110,12 @@ pub struct Channel {
 }
 
 impl Transport<NoCap> for Channel {
+    type Message = silica_idl_rt::Inline;
+
+    fn message() -> silica_idl_rt::Inline {
+        silica_idl_rt::Inline::new()
+    }
+
     fn call(
         &mut self,
         message: &mut [u8],
@@ -120,6 +126,10 @@ impl Transport<NoCap> for Channel {
         if !caps.is_empty() {
             // A capability cannot be sent to another machine.
             return Err(TransportError::Revoked);
+        }
+        if len > MAX_MESSAGE {
+            // Longer than a session carries (`silica_remote::MAX_MESSAGE`).
+            return Err(TransportError::TooLarge);
         }
         let mut c = self.conn.borrow_mut();
         let mut plain = vec![0u8; 1 + len + TAG];
@@ -147,6 +157,29 @@ impl Transport<NoCap> for Channel {
             Status::PeerGone => Err(TransportError::PeerGone),
             Status::Revoked | Status::NoChannel => Err(TransportError::Revoked),
         }
+    }
+}
+
+/// A channel whose calls name a frame (`silica.system.Slots`' `write`):
+/// no capability goes to another machine, and the machine's remote service
+/// makes the frame of what the owner sent (`send_program`) just before.
+pub struct SentFrames(pub Channel);
+
+impl Transport<NoCap> for SentFrames {
+    type Message = silica_idl_rt::Inline;
+
+    fn message() -> silica_idl_rt::Inline {
+        silica_idl_rt::Inline::new()
+    }
+
+    fn call(
+        &mut self,
+        message: &mut [u8],
+        len: usize,
+        _caps: CapList<NoCap>,
+        reply_caps: &mut CapList<NoCap>,
+    ) -> Result<usize, TransportError> {
+        self.0.call(message, len, CapList::new(), reply_caps)
     }
 }
 

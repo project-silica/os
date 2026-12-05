@@ -13,6 +13,11 @@
 //!   start|stop|restart <service>
 //!   update <service> <program> run the service on a new program (an ELF file)
 //!   revert <service>          back to the program the machine booted with
+//!   system                    the system as it is installed: its two slots
+//!   update-system <slot image> a new system (`silica-image --slot`) into the
+//!                             slot that does not run, on trial from the next
+//!                             boot: kept if it comes up, else the one before
+//!   revert-system             the system before the last update, on trial
 //!   shutdown | reboot
 //! ```
 //!
@@ -34,23 +39,29 @@ use std::time::Duration;
 
 #[path = "remote_session.rs"]
 mod wire;
-use wire::{Channel, Conn, NoCap, fail, printable, random, read_key};
+use wire::{Channel, Conn, NoCap, SentFrames, fail, printable, random, read_key};
 
 use silica_crypto::noise::Keypair;
 use silica_idl_rt::{CallError, TransportError};
 use silica_protocols::log::reader;
 use silica_protocols::remote::session;
 use silica_protocols::system::manager;
+use silica_protocols::system::slots;
 
 fn usage() -> ! {
     eprintln!(
         "usage: silica-remote keygen <key file> | public <key file> | hash <program> |\n       \
          silica-remote -i <key file> -m <machine key> <host>[:<port>] <command>...\n       \
          commands: services | describe <s> | log <s> | logs | memory | start <s> | stop <s> |\n       \
-         restart <s> | update <s> <program> | revert <s> | shutdown | reboot"
+         restart <s> | update <s> <program> | revert <s> | system | update-system <slot image> |
+       
+         revert-system | shutdown | reboot"
     );
     exit(2)
 }
+
+/// The bytes of a new system sent before each `write` of them.
+const CHUNK: usize = 1 << 20;
 
 fn text(key: &[u8; 32]) -> String {
     String::from_utf8_lossy(&silica_remote::key_text(key)).into_owned()
@@ -260,6 +271,52 @@ fn main() {
                 program.len(),
                 hex(&want)
             );
+        }
+        ["system"] => {
+            let mut s = slots::Client::<Channel, NoCap>::from(channel(on(slots::NAME)));
+            let r = or_fail("system", s.status());
+            for (i, slot) in r.slots.iter().enumerate() {
+                let mut what = Vec::new();
+                if i == usize::from(r.running) {
+                    what.push("runs".to_string());
+                }
+                if i == usize::from(r.active) {
+                    what.push("active".to_string());
+                } else if r.trial {
+                    what.push(format!("on trial, {} boots left", r.tries));
+                }
+                match slot.system {
+                    true => println!(
+                        "slot {i}: epoch {}, {} of {} MiB {}",
+                        slot.epoch,
+                        slot.bytes >> 20,
+                        slot.size >> 20,
+                        what.join(", ")
+                    ),
+                    false => println!("slot {i}: no system, {} MiB {}", slot.size >> 20, what.join(", ")),
+                }
+            }
+        }
+        ["update-system", path] => {
+            let image = std::fs::read(path).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+            let mut s = slots::Client::<Channel, NoCap>::from(channel(on(slots::NAME)));
+            or_fail("update-system", s.begin(image.len() as u64));
+            let mut w = slots::Client::<SentFrames, NoCap>::from(SentFrames(channel(on(slots::NAME))));
+            for (k, chunk) in image.chunks(CHUNK).enumerate() {
+                or_fail("send", wire::send_program(&conn, chunk));
+                or_fail("update-system", w.write((k * CHUNK) as u64, NoCap, chunk.len() as u32));
+            }
+            let r = or_fail("update-system", s.commit());
+            println!(
+                "the new system ({} bytes, epoch {}) is on trial from the next boot: kept if it comes up, else the system before boots again",
+                image.len(),
+                r.epoch
+            );
+        }
+        ["revert-system"] => {
+            let mut s = slots::Client::<Channel, NoCap>::from(channel(on(slots::NAME)));
+            or_fail("revert-system", s.revert());
+            println!("the system before is on trial from the next boot");
         }
         ["shutdown"] | ["reboot"] => match mgr.shutdown(command[0] == "reboot") {
             // Answered once accepted; the machine then goes down (and the

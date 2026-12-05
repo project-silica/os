@@ -860,7 +860,6 @@ run_partitions_backup_gpt() {
   dd if=/dev/zero of="$disk" bs=1 count=4 seek=$((512 + 16)) conv=notrunc status=none || { record fail "$suite" "$name" "cannot damage the disk"; return 1; }
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --hotplug "$disk" \
     --on '^devmgr: 00:02\.0 takes devices while the system runs$=device_add virtio-blk-pci,id=hotdisk,bus=hp0,drive=hot,disable-legacy=on,iommu_platform=on' \
-    --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --type '^devmgr: 01:00\.0 1af4:1042 class 01\.00\.00 arrived: virtio-blk$=trace\n' \
     --until '^partitions: disk 0x100: [0-9]+ partitions$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
   if grep -q '^partitions: disk 0x100: its GPT header.s checksum is wrong; its backup GPT is used$' <<<"$text" \
@@ -936,6 +935,95 @@ run_fs() {
   if grep -qx 'FSCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" fs
   else record fail "$suite" fs "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
   rm -f "$disk"
+}
+
+# run_hosted <arch> <suite>: programs built as programs are built for other
+# systems (spec/MILESTONES.md M5-06): hosted-std, a Rust program that
+# depends on nothing but Rust's own std, and hosted-c, a C program written
+# against silica.h, each linked with the hosted runtime (system/hosted)
+# alone. hostedcheck starts each in a sandbox of two directories on the
+# data volume, one read-only; each checks files, directories, threads,
+# locks, thread-local data, time and its options, and that nothing beyond
+# its two directories can be named (`..`, absolute paths, the read-only
+# one written); then the sandbox's writable directory is revoked while it
+# runs, and every later use of it must fail. hosted-std also holds the
+# network stack, to listen on port 7 only: it must be refused another
+# port and connecting out, and serve the line this host sends it (through
+# QEMU's user network) back in capitals.
+run_hosted() {
+  local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
+  log=$(logfile "$suite" build.hosted)
+  img=$(build_system_image "$arch" "$log" "checks=hosted") || { record fail "$suite" hosted "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" hosted "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/hosted; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" hosted "gptdisk failed"; return 1; }
+  port=$(host_ports 1) || { record fail "$suite" hosted "no free host port below the ephemeral range"; return 1; }
+  serial=$(logfile "$suite" hosted)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --net "user:$port-7" --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^hostedcheck: done$' >"$serial.qemu" 2>&1 &
+  qemu=$!
+  for i in $(seq 600); do
+    serial_has "$serial" '^hosted-std: listening on port 7$' && break
+    kill -0 $qemu 2>/dev/null || break
+    sleep 0.1
+  done
+  # The guest may not have its address yet: QEMU takes the connection and
+  # ends it when it cannot reach the guest, and the host tries again.
+  if serial_has "$serial" '^hosted-std: listening on port 7$'; then
+    for i in $(seq 100); do
+      reply=$({ exec 3<>"/dev/tcp/127.0.0.1/$port" && printf 'hello from the host\n' >&3 && timeout 10 head -n 1 <&3; } 2>/dev/null)
+      [ -n "$reply" ] && break
+      sleep 0.2
+    done
+  fi
+  wait $qemu
+  text=$(tr -d '\r\0' <"$serial")
+  if [ "$reply" = "HELLO FROM THE HOST" ]; then record pass "$suite" hosted_std_net
+  else record fail "$suite" hosted_std_net "the host sent a line to port 7 and got back '${reply}': $(grep -m1 -aE "^(ERROR|PANIC|hosted-std: (FAILED|listening))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
+  for name in std c; do
+    if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
+    else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
+  done
+  rm -rf "$dir"
+}
+
+# run_wasi <arch> <suite>: WebAssembly programs on the WASI host
+# (spec/MILESTONES.md M5-07): wasicheck starts system/wasi with each module
+# and nothing but what it grants. wasi-files, in a sandbox of two
+# directories on the data volume (one read-only), checks what it reaches
+# through WASI 0.2's interfaces (files, directories, streams, time,
+# randomness) and that nothing above or beside its directories can be
+# named (`..`, absolute paths, the read-only one changed); then its
+# writable directory is revoked while it runs, and every later use must
+# fail as `access`. wasi-hog takes all the memory it may (32 pages) and
+# then recurses without end: refused, then trapped. wasi-forge names a
+# handle it was never given: trapped.
+run_wasi() {
+  local arch=$1 suite=$2 log img gptdisk dir disk serial text name want
+  log=$(logfile "$suite" build.wasi)
+  img=$(build_system_image "$arch" "$log" "checks=wasi") || { record fail "$suite" wasi "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" wasi "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/wasi; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" wasi "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" wasi)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^wasicheck: done$' >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in files hog forge; do
+    case $name in
+      files) want='^wasi-files: work was taken away: access' ;;
+      hog) want='^wasi: wasi-hog: trapped: ' ;;
+      forge) want='^wasi: wasi-forge: trapped: .*a handle that names nothing' ;;
+    esac
+    if grep -qx "TEST wasi.$name PASS" <<<"$text" && grep -qE "$want" <<<"$text" && { [ $name != hog ] || grep -q '^wasi-hog: memory stops at 32 pages' <<<"$text"; }; then
+      record pass "$suite" "wasi_$name"
+    else
+      record fail "$suite" "wasi_$name" "$(grep -m1 -aE "^(ERROR|PANIC|wasi-$name: FAILED|wasi: wasi-$name)" <<<"$text" | cut -c1-200) (serial: $serial)"
+    fi
+  done
+  rm -rf "$dir"
 }
 
 # run_volumes <arch> <suite>: the volumes service (M5-03) on volumes other
@@ -2626,6 +2714,187 @@ run_rogue() {
 run_rogue_tcg() {
   local SILICA_NO_KVM=1; export SILICA_NO_KVM
   rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0'
+}
+
+# run_installed <arch> <suite>: an installed disk (`silica-image
+# --installed`: the loader alone on its ESP, the system in slot 0 of two, a
+# boot state, an empty data partition) boots alone, without its files on
+# any volume: the loader reads the state and boots slot 0 as its signature
+# says, the slots service finds the disk the loader names when the system
+# comes up, and the data partition gets its volume.
+run_installed() {
+  local arch=$1 suite=$2 log img serial text bad="" name=installed
+  log=$(logfile "$suite" "build.$name")
+  img=$(SYSTEM_IMAGE_ARGS="--installed" build_system_image "$arch" "$log" "checks=") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" "$name")
+  boot_until "$serial" 60 '^slots: the system came up on slot 0' '^fsd: volume mounted' -- --arch "$arch" --image "$img" --smp 2 \
+    || bad="the system never came up with its volume: $(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|fsd: |loader: |slots: )' | cut -c1-140)"
+  text=$(tr -d '\r' <"$serial")
+  [ -n "$bad" ] || grep -qx 'loader: booting slot 0' <<<"$text" || bad="the loader did not say it boots slot 0"
+  [ -n "$bad" ] || grep -qE '^slots: slot 0 of disk 0x[0-9a-f]+ runs, of epoch 0$' <<<"$text" || bad="the slots service did not find the disk booted from"
+  [ -n "$bad" ] || grep -q '^init: the system is up' <<<"$text" || bad="init did not say the system came up"
+  [ -n "$bad" ] || grep -q '^fsd: new volume on partition' <<<"$text" || bad="the data partition was not given a volume"
+  [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  if [ -z "$bad" ]; then record pass "$suite" "$name"
+  else record fail "$suite" "$name" "$bad (serial: $serial)"; fi
+}
+
+# boot_until <serial> <seconds> <regex>... -- <qemu.sh arguments>: boot the
+# machine and stop it once every regex has a line on the serial console, or
+# after <seconds>, or when it stops by itself. Status 0 when every one was
+# seen.
+boot_until() {
+  local serial=$1 secs=$2 qemu k r all; shift 2
+  local want=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do want+=("$1"); shift; done
+  shift
+  "$TOOLS/qemu.sh" --serial "$serial" --timeout "$((secs + 30))" "$@" >"$serial.qemu" 2>&1 &
+  qemu=$!
+  for k in $(seq $((secs * 10))); do
+    all=1
+    for r in "${want[@]}"; do serial_has "$serial" -E "$r" || { all=0; break; }; done
+    [ $all = 1 ] && break
+    kill -0 $qemu 2>/dev/null || break
+    sleep 0.1
+  done
+  kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
+  [ $all = 1 ]
+}
+
+# run_install <arch> <suite>: the shell's `install` makes a blank disk an
+# installed disk of the running system (`silica.system.Slots`' `install`:
+# the loader's partition and the running slot copied, a boot state, an
+# empty data partition, the table last), and that disk then boots alone:
+# slot 0, and a new volume on its data partition. Refused first: the disk
+# the system runs from, and, once installed, the same disk again without
+# `erase` (it holds something now).
+run_install() {
+  local arch=$1 suite=$2 name=install log img serial dir blank text bad=""
+  log=$(logfile "$suite" build.$name)
+  img=$(SYSTEM_IMAGE_ARGS="--installed" build_system_image "$arch" "$log" "checks=") || { record fail "$suite" $name "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/$name; rm -rf "$dir"; mkdir -p "$dir"
+  blank=$dir/blank.img; truncate -s 1G "$blank" || { record fail "$suite" $name "cannot make a blank disk"; return 1; }
+  serial=$(logfile "$suite" $name)
+  boot_until "$serial" 120 '^install: disk 0x10 is not there, is this system' -- --arch "$arch" --image "$img" --smp 2 --disk "$blank" --no-exit-device \
+    --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on \
+    --type '^slots: the system came up on slot 0=install\n' \
+    --type '^install <disk> \[erase\]: the disks are=install 0x8\n' \
+    --type '^install: disk 0x8 is not there=install 0x10\n' \
+    --type '^install: disk 0x10 is an installed disk=install 0x10\n' \
+    || bad="the install did not go as typed: $(tr -d '\r' <"$serial" | grep -aE '^(ERROR|install|slots: )' | tail -1 | cut -c1-140)"
+  text=$(tr -d '\r\0' <"$serial")
+  [ -n "$bad" ] || grep -q '^install: disk 0x10 is an installed disk of this system' <<<"$text" || bad="disk 0x10 was not installed"
+  [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  if [ -z "$bad" ]; then
+    serial=$(logfile "$suite" $name.boot)
+    boot_until "$serial" 60 '^slots: the system came up on slot 0' '^fsd: volume mounted' -- --arch "$arch" --image "$blank" --smp 2 \
+      || bad="the installed disk did not boot alone into its system and volume: $(tr -d '\r' <"$serial" | grep -aE '^(ERROR|loader: |slots: |fsd: )' | tail -1 | cut -c1-140)"
+    text=$(tr -d '\r\0' <"$serial")
+    [ -n "$bad" ] || grep -qx 'loader: booting slot 0' <<<"$text" || bad="the installed disk's loader did not boot slot 0"
+    [ -n "$bad" ] || grep -q '^fsd: new volume on partition' <<<"$text" || bad="the installed disk's data partition was not given a volume"
+    [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  fi
+  if [ -z "$bad" ]; then record pass "$suite" $name
+  else record fail "$suite" $name "$bad (serial: $serial)"; fi
+}
+
+# run_installed_rollback <arch> <suite>: a slot on trial that never becomes
+# the system gives the machine back the one before, with nobody watching
+# and no clock read. installed_corrupt_trial: the slot on trial is damaged
+# on the disk (a byte of its kernel image), as after the update was written:
+# the loader refuses it once and boots slot 0, which says the trial is over.
+# installed_never_up: the slot on trial verifies, but never comes up (its
+# command line keeps the slots service from ending the trial, `slots.never_up`,
+# and resets the machine after its checks): booted on trial for its boots
+# (`silica_formats::slots::TRIES`), then given up on, and slot 0 boots.
+run_installed_rollback() {
+  local arch=$1 suite=$2 log dir img serial text bad name
+  log=$(logfile "$suite" build.installed_rollback)
+  dir=${UNIT_DIR:-$RUN}/installed_rollback; rm -rf "$dir"; mkdir -p "$dir"
+  if ! SYSTEM_IMAGE_ARGS="--installed --slot-out $dir/never.slot" build_system_image "$arch" "$log" "checks=programs halt=reboot slots.never_up" >/dev/null; then
+    record fail "$suite" installed_corrupt_trial "image build failed: $(first_error "$log") (log: $log)"
+    record fail "$suite" installed_never_up "image build failed (log: $log)"
+    return 1
+  fi
+  cp "$dir/never.slot" "$dir/damaged.slot" && printf '\377' | dd of="$dir/damaged.slot" bs=1 seek=20000 conv=notrunc status=none
+  for name in installed_corrupt_trial installed_never_up; do
+    bad=""
+    local second=$dir/never.slot; [ $name = installed_corrupt_trial ] && second=$dir/damaged.slot
+    img=$(SYSTEM_IMAGE_ARGS="--installed --second-slot $second --trial" build_system_image "$arch" "$log" "checks=") \
+      || { record fail "$suite" $name "image build failed: $(first_error "$log") (log: $log)"; continue; }
+    serial=$(logfile "$suite" $name)
+    boot_until "$serial" 120 '^slots: the system came up on slot 0' -- --arch "$arch" --image "$img" --smp 2 --reboot --no-exit-device \
+      || bad="slot 0 never came up: $(tr -d '\r' <"$serial" | grep -aE '^(ERROR|loader: |slots: )' | tail -1 | cut -c1-140)"
+    text=$(tr -d '\r\0' <"$serial")
+    if [ $name = installed_corrupt_trial ]; then
+      [ -n "$bad" ] || grep -qx 'loader: booting slot 1 (on trial)' <<<"$text" || bad="the loader did not try slot 1"
+      [ -n "$bad" ] || grep -qx 'ERROR: loader: slot 1 is refused: the kernel image is not the one that was signed' <<<"$text" || bad="the loader did not refuse the damaged slot: $(grep -m1 'slot 1' <<<"$text")"
+      [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$(grep -v '^ERROR: loader: slot 1 is refused' <<<"$text")" || bad="$(grep -v '^ERROR: loader: slot 1 is refused' <<<"$text" | grep -m1 '^ERROR' | cut -c1-140)"
+    else
+      [ -n "$bad" ] || [ "$(grep -cx 'loader: booting slot 1 (on trial)' <<<"$text")" = 2 ] || bad="slot 1 was not booted on trial twice: $(grep -cx 'loader: booting slot 1 (on trial)' <<<"$text") times"
+      [ -n "$bad" ] || grep -qx 'loader: slot 1 never said its system came up: its trial is over' <<<"$text" || bad="the loader did not give up on slot 1"
+      [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+    fi
+    [ -n "$bad" ] || [ "$(grep -cx 'loader: booting slot 0' <<<"$text")" = 1 ] || bad="slot 0 was not booted once, after the trial"
+    if [ -z "$bad" ]; then record pass "$suite" $name
+    else record fail "$suite" $name "$bad (serial: $serial)"; fi
+  done
+}
+
+# run_system_update <arch> <suite>: a new system, sent by an owner from
+# another machine (`silica-remote update-system`), is written into the slot
+# that does not run, booted on trial, and kept when it comes up; the one
+# before is put back the same way (`revert-system`). Refused: a slot image
+# changed after it was signed (a byte of its kernel image), and an owner
+# whose line does not give `system`.
+run_system_update() {
+  local arch=$1 suite=$2 name=system_update log dir rmt owner watcher img serial port qemu machine out why="" k
+  log=$(logfile "$suite" build.$name)
+  rmt=$(host_tool silica-remote "$log") || { record fail "$suite" $name "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/$name; rm -rf "$dir"; mkdir -p "$dir"
+  owner=$("$rmt" keygen "$dir/owner.key") && watcher=$("$rmt" keygen "$dir/watcher.key") || { record fail "$suite" $name "silica-remote keygen failed"; return 1; }
+  printf '%s owner observe+power+system\n%s watcher observe\n' "$owner" "$watcher" >"$dir/owners"
+  # The new system: this one with another command line.
+  SYSTEM_FILES="remote.owners=$dir/owners" SYSTEM_IMAGE_ARGS="--installed --slot-out $dir/new.slot" build_system_image "$arch" "$log" "checks= slots.new" >/dev/null \
+    && img=$(SYSTEM_FILES="remote.owners=$dir/owners" SYSTEM_IMAGE_ARGS="--installed" build_system_image "$arch" "$log" "checks=") \
+    || { record fail "$suite" $name "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  cp "$dir/new.slot" "$dir/changed.slot" && printf '\377' | dd of="$dir/changed.slot" bs=1 seek=20000 conv=notrunc status=none
+  serial=$(logfile "$suite" $name)
+  port=$(host_ports 1) || { record fail "$suite" $name "no free host port below the ephemeral range"; return 1; }
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-300}" \
+    --net "user:$port-22" --reboot --no-exit-device >"$serial.qemu" 2>&1 &
+  qemu=$!
+  until_seen() { local k; for k in $(seq 600); do [ "$(tr -d "\r" 2>/dev/null <"$serial" | grep -acE "$1")" -ge "${2:-1}" ] && return 0; kill -0 $qemu 2>/dev/null || return 1; sleep 0.1; done; return 1; }
+  step() { [ -n "$why" ] || why=$1; }
+  R() { "$rmt" -i "$dir/$1.key" -m "$machine" "127.0.0.1:$port" "${@:2}" 2>&1; }
+  until_seen '^remote: listening on port 22' || step "the remote service never listened"
+  machine=$(tr -d '\r' <"$serial" | sed -n 's/^remote: listening on port 22 .*this machine.s key is \([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
+  [ -n "$machine" ] || step "the remote service did not say this machine's key"
+  if [ -z "$why" ]; then
+    until_seen '^slots: the system came up on slot 0' || step "slot 0 never came up"
+    out=$(R owner system); printf '%s\n' "$out" >"$dir/system.1"
+    grep -qE '^slot 0: epoch 0, .* runs, active$' <<<"$out" && grep -qE '^slot 1: no system' <<<"$out" || step "system did not show slot 0 running and slot 1 empty: $(tr '\n' '|' <<<"$out")"
+    out=$(R watcher update-system "$dir/new.slot") && step "an owner without system sent a new system: $out"
+    out=$(R owner update-system "$dir/changed.slot") && step "a slot image changed after it was signed was taken: $out"
+    grep -q 'Unsigned' <<<"$out" || step "a changed slot image was not refused as unsigned: $out"
+    out=$(R owner update-system "$dir/new.slot") || step "update-system failed: $out"
+    out=$(R owner system); printf '%s\n' "$out" >"$dir/system.2"
+    grep -qE '^slot 1: epoch 0, .* on trial, 2 boots left$' <<<"$out" || step "system did not show slot 1 on trial: $(tr '\n' '|' <<<"$out")"
+    R owner reboot >/dev/null
+    until_seen '^loader: booting slot 1 \(on trial\)' || step "the loader did not boot slot 1 on trial"
+    until_seen '^slots: the system came up: slot 1 is the system from now on' || step "slot 1 did not become the system"
+    until_seen '^remote: listening on port 22' 2 || step "the remote service did not listen after the reboot"
+    out=$(R owner system); printf '%s\n' "$out" >"$dir/system.3"
+    grep -qE '^slot 1: epoch 0, .* runs, active$' <<<"$out" || step "system did not show slot 1 running: $(tr '\n' '|' <<<"$out")"
+    out=$(R owner revert-system) || step "revert-system failed: $out"
+    R owner reboot >/dev/null
+    until_seen '^loader: booting slot 0 \(on trial\)' || step "the loader did not boot slot 0 on trial"
+    until_seen '^slots: the system came up: slot 0 is the system from now on' || step "slot 0 did not become the system again"
+  fi
+  kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
+  [ -n "$why" ] || ! tr -d '\r' <"$serial" | grep -aq '^ERROR' || why="$(tr -d '\r' <"$serial" | grep -am1 '^ERROR' | cut -c1-140)"
+  if [ -z "$why" ]; then record pass "$suite" $name
+  else record fail "$suite" $name "$why (serial: $serial)"; fi
 }
 
 # run_dhcp <arch> <suite>: the server's first step (M4). The system boots

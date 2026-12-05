@@ -19,11 +19,12 @@ ARG RUST_COMPONENTS=rust-src,miri,clippy,rustfmt,llvm-tools
 # qemu-system-*, ovmf and
 # qemu-efi-aarch64: the emulators and their UEFI firmware. mtools: the FAT
 # images. acl, libglib2.0-dev, pkg-config: CI host checks and TCG plugin build.
+# clang: C programs on the hosted runtime (system/hosted), for both machines.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        acl build-essential ca-certificates git jq libglib2.0-dev mtools ovmf \
        pkg-config qemu-efi-aarch64 qemu-system-arm qemu-system-x86 \
-       rustup socat \
+       rustup socat clang \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rustup toolchain install "$RUST_CHANNEL" --profile minimal --component "$RUST_COMPONENTS" \
