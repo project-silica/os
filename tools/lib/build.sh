@@ -100,6 +100,28 @@ build_root() { # the root task the kernel starts: the in-OS test program until t
   echo "$out/root.elf"
 }
 
+# build_wasi_programs <log> <out>: the WebAssembly test programs of the
+# WASI host (system/wasi/programs/*.c, each built by clang for wasm32 with
+# nothing but wasi.h, linked by rust-lld): $out/wasi-<name>.wasm, the boot
+# archive's file wasi-<name>. The same bytes for every architecture; none
+# is in a server image.
+build_wasi_programs() {
+  local log=$1 out=$2 s sysroot host bin cc=${SILICA_CC:-clang} t c n
+  s=$(checkout_of system)
+  [ -d "$s/wasi/programs" ] || return 0
+  sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
+  bin=$sysroot/lib/rustlib/$host/bin
+  command -v "$cc" >/dev/null || { echo "error: no C compiler ($cc): install clang, or name one in SILICA_CC" >>"$log"; return 1; }
+  t=$out/.wasi.$BASHPID; mkdir -p "$t" || return 1
+  for c in "$s"/wasi/programs/*.c; do
+    n=$(basename "$c" .c)
+    "$cc" --target=wasm32 -O2 -fno-builtin -nostdlib -Wall -Wextra -Werror -I "$s/wasi/programs" -c "$c" -o "$t/$n.o" >>"$log" 2>&1 || return 1
+    "$bin/rust-lld" -flavor wasm --no-entry --export-dynamic -o "$t/wasi-$n.wasm" "$t/$n.o" >>"$log" 2>&1 || return 1
+    cmp -s "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || put "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || return 1
+  done
+  rm -rf "$t"
+}
+
 # build_hosted <arch> <log> <out>: the hosted runtime (system/hosted) and the
 # programs built on it. The runtime is one object, $out/silica.o, with
 # silica.h beside it: what a Rust program built against Rust's own std
@@ -182,6 +204,7 @@ build_system() {
     put "$built" "$out/$n.debug.elf" || return 1
   done
   build_hosted "$arch" "$log" "$out" || return 1
+  build_wasi_programs "$log" "$out" || return 1
   # The drivers list the device manager reads: "<match> <program>" for each
   # match a package declares ([package.metadata.silica] drivers), its program
   # being the package's binary, then "config=<offset>:<bytes>:<value>,..." when
@@ -321,6 +344,7 @@ run_pieces() {
       sys=$(build_system "$arch" "$log.system") || failed "$log.system"
       mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$d/system/" || failed "$log"
       for f in "$sys"/*.elf; do case "$f" in *.debug.elf) ;; *) cp "$f" "$d/system/" || failed "$log" ;; esac; done
+      for f in "$sys"/*.wasm; do [ ! -f "$f" ] || cp "$f" "$d/system/" || failed "$log"; done
     elif [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
       # A kernel checkout with a user target spec has a root task to pack.
       r=$(build_root "$arch" "$log.root") || failed "$log.root"
@@ -377,6 +401,13 @@ build_system_image_locked() {
     [ -n "$server" ] && ! grep -qx "$n" "$sys/server.programs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
+  # WebAssembly programs (build_wasi_programs): files, not services; never
+  # in a server image.
+  if [ -z "$server" ]; then
+    for f in "$sys"/*.wasm; do
+      [ -f "$f" ] && entries+=(--ramdisk-entry "$(basename "$f" .wasm)=$f")
+    done
+  fi
   # Which program drives a device is the archive's drivers list to say and
   # nothing else's (the device manager takes the first line that names a
   # device). An image built to put another program in a driver's place (a

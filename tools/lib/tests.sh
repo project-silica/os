@@ -989,6 +989,44 @@ run_hosted() {
   rm -rf "$dir"
 }
 
+# run_wasi <arch> <suite>: WebAssembly programs on the WASI host
+# (spec/MILESTONES.md M5-07): wasicheck starts system/wasi with each module
+# and nothing but what it grants. wasi-files, in a sandbox of two
+# directories on the data volume (one read-only), checks what it reaches
+# through WASI 0.2's interfaces (files, directories, streams, time,
+# randomness) and that nothing above or beside its directories can be
+# named (`..`, absolute paths, the read-only one changed); then its
+# writable directory is revoked while it runs, and every later use must
+# fail as `access`. wasi-hog takes all the memory it may (32 pages) and
+# then recurses without end: refused, then trapped. wasi-forge names a
+# handle it was never given: trapped.
+run_wasi() {
+  local arch=$1 suite=$2 log img gptdisk dir disk serial text name want
+  log=$(logfile "$suite" build.wasi)
+  img=$(build_system_image "$arch" "$log" "checks=wasi") || { record fail "$suite" wasi "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" wasi "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/wasi; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" wasi "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" wasi)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^wasicheck: done$' >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in files hog forge; do
+    case $name in
+      files) want='^wasi-files: work was taken away: access' ;;
+      hog) want='^wasi: wasi-hog: trapped: ' ;;
+      forge) want='^wasi: wasi-forge: trapped: .*a handle that names nothing' ;;
+    esac
+    if grep -qx "TEST wasi.$name PASS" <<<"$text" && grep -qE "$want" <<<"$text" && { [ $name != hog ] || grep -q '^wasi-hog: memory stops at 32 pages' <<<"$text"; }; then
+      record pass "$suite" "wasi_$name"
+    else
+      record fail "$suite" "wasi_$name" "$(grep -m1 -aE "^(ERROR|PANIC|wasi-$name: FAILED|wasi: wasi-$name)" <<<"$text" | cut -c1-200) (serial: $serial)"
+    fi
+  done
+  rm -rf "$dir"
+}
+
 # run_volumes <arch> <suite>: the volumes service (M5-03) on volumes other
 # systems' tools made: a disk (host-tools' gptdisk) whose partitions hold a
 # FAT32 volume (mkfs.fat, filled with mtools), an exFAT volume (mkfs.exfat),
