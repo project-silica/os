@@ -275,9 +275,12 @@ held() { ev_unit 0 "$@"; }
 held_bg() { ev_unit 1 "$@"; }
 # SILICA_SHARD=<k>/<n>: this run is job k of n that run one tier between
 # them (a hosted runner's job has 5 minutes; a tier's guests on one of its 4
-# processors took some 210 s, 2026-11-26). The guests are dealt to the jobs
-# in turn, in the order they are declared (the same in every job); the rest
-# (lint, host tests, builds, budgets) run in the first.
+# processors took some 210 s, 2026-11-26). The rest (lint, host tests,
+# builds, budgets) run in the first, so the guests are dealt, in the order
+# they are declared (the same in every job), round a cycle of 2n-1 places:
+# the first job takes one place, every other job two. Dealt evenly (before
+# 2026-12-05), the first job of system's three ran out of its 215 s on main
+# with the others done in some 160.
 SHARD_K=1 SHARD_N=1 SHARD_SEEN=0
 if [ -n "${SILICA_SHARD:-}" ]; then
   SHARD_K=${SILICA_SHARD%/*} SHARD_N=${SILICA_SHARD#*/}
@@ -289,7 +292,8 @@ in_shard() {
     inos.*/manifest) [ "$SHARD_K" = 1 ] ;;
     inos.*/* | system.*/* | systest.*/* | entry.*/*)
       SHARD_SEEN=$((SHARD_SEEN + 1))
-      [ $(((SHARD_SEEN - 1) % SHARD_N + 1)) = "$SHARD_K" ] ;;
+      local p=$(((SHARD_SEEN - 1) % (2 * SHARD_N - 1)))
+      [ $((p < SHARD_N - 1 ? p + 2 : p == SHARD_N - 1 ? 1 : p - SHARD_N + 2)) = "$SHARD_K" ] ;;
     *) [ "$SHARD_K" = 1 ] ;;
   esac
 }
