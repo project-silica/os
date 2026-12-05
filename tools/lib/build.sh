@@ -462,7 +462,34 @@ build_server_image() {
   [ -z "$words" ] || { echo "$img"; return 0; }
   out=$(art_dir "$arch")
   [ "$img" = "$out/server.img" ] || { put "$img" "$out/server.img" && put "$img.entries" "$out/server.img.entries" && put "$img.files" "$out/server.img.files" && put "$img.programs" "$out/server.img.programs" && put "$img.services" "$out/server.img.services" && put "$img.packed" "$out/server.img.packed"; } || return 1
+  core_text "$out/server.img" "$out/core-text.bin" || return 1
   echo "$out/server.img"
+}
+
+# core_text <image> <out file>: the code a machine started from the server
+# <image> holds resident before any device is found (spec/INVARIANTS.md
+# section 2, "kernel + core servers resident text"): the executable
+# segments of the kernel, of init and of every program a service that
+# starts at boot runs (its own, and the programs it is given as files,
+# as the volumes service is volfs), in that order. A driver is not in it:
+# which drivers run is the machine's hardware to say, and each is
+# measured on its own. size.sh measures the file's length.
+core_text() {
+  local img=$1 dst=$2 f n off size flags
+  local -A core=([init]=1)
+  for n in $(sed -E 's/^.* program=([^ ]+).*$/\1/' "$img.services") \
+    $(sed -nE 's/^.* files=([^ ]+).*$/\1/p' "$img.services" | tr ',' ' '); do core[$n]=1; done
+  : >"$dst.new.$BASHPID" || return 1
+  while read -r f; do
+    n=$(basename "$f"); n=${n%.elf}
+    case $n in kernel.stripped) ;; *) [ -n "${core[$n]:-}" ] || continue ;; esac
+    # LOAD <offset> <vaddr> <paddr> <filesz> <memsz> <flags...>: the
+    # segments that execute, as the file holds them.
+    while read -r off size; do
+      dd if="$f" of="$dst.new.$BASHPID" oflag=append conv=notrunc iflag=skip_bytes,count_bytes skip="$off" count="$size" bs=64K status=none || return 1
+    done < <(readelf -lW "$f" | awk '$1 == "LOAD" && / E / { print strtonum($2), strtonum($5) }')
+  done < <(sed -n '2,$p' "$img.packed")
+  mv "$dst.new.$BASHPID" "$dst"
 }
 
 # system_program <arch> <name> <log>: the path of the system repository's

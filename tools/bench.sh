@@ -140,7 +140,10 @@ sched_latency_max ns lower le 1 3 40
 http_p50 ns lower le 1 4
 http_p99 ns lower le 1 4
 tcp_cpu_gb ms lower le 1 4
-boot_server ms lower win 1 4'
+boot_server ms lower win 1 4
+fs_open_read_close ns lower max 2000 5
+fs_write4k_sync_p99 ns lower none 0 5
+fs_metadata_ops ops/s higher min 400000 5'
 
 runs=5 out="" update=0 compare="" sweep="" only="" relinux=0 aa=0 steps=0 now=0
 # How much better than Linux's locked number Silica's target is, in percent.
@@ -184,8 +187,9 @@ wanted() {
 # own boots and its own inputs, and is measured when those changed: the
 # instruction counts (the kernel's source, emulated), the devices (the
 # system image, on the machines with and without an IOMMU), the kernel
-# paths (the benchmark image).
-group_of() { case "$1" in insns_*) echo counts ;; blk_*|net_*|spawn|spawn_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
+# paths (the benchmark image), the filesystem (the system image with fsbench,
+# on a data disk of its own, new each boot).
+group_of() { case "$1" in insns_*) echo counts ;; fs_*) echo fs ;; blk_*|net_*|spawn|spawn_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
 accel=tcg; [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=kvm
 SMP=${SILICA_BENCH_SMP:-8} MEM=${SILICA_BENCH_MEM:-512}
 
@@ -341,7 +345,8 @@ watch_end() { # sets host_other
 # <system>), and its boot time and the firmware's when <keep> is "all" (the
 # default). <machine>:
 # "iommu" (the default) or "plain". <keep> "blk" keeps only the device
-# metrics (blk_, net_), "confined" keeps them as *_confined.
+# metrics (blk_, net_), "confined" keeps them as *_confined, "fs" the
+# filesystem's (fs_). $bootdisk, if set, is the machine's data disk.
 boot() {
   local sys=$1 img=$2 i=$3 vals=${4:-$1} machine=${5:-iommu} keep=${6:-all} ser=$RUN/$1.$3.serial st=$RUN/$1.$3.stamp qlog=$LOGS/bench/$1.$3.log rc t0 t1
   local -a margs=()
@@ -352,7 +357,7 @@ boot() {
   if [ "$keep" != all ] && [ "$net_ok" = no ]; then margs+=(--net user); fi
   # $SILICA_BENCH_MACHINE: further qemu.sh arguments, the same for every boot.
   "$TOOLS/qemu.sh" --image "$img" --serial "$ser" --stamp "$st" --timeout "${SILICA_BENCH_TIMEOUT:-300}" \
-    --smp "$SMP" --mem "$MEM" ${pin:+--pin "$pin"} ${pin:+${emu:+--emulator "$emu"}} --disk-props "$disk_props" "${margs[@]+"${margs[@]}"}" "${netargs[@]+"${netargs[@]}"}" ${SILICA_BENCH_MACHINE:-} >"$qlog" 2>&1
+    --smp "$SMP" --mem "$MEM" ${pin:+--pin "$pin"} ${pin:+${emu:+--emulator "$emu"}} --disk-props "$disk_props" "${margs[@]+"${margs[@]}"}" "${netargs[@]+"${netargs[@]}"}" ${bootdisk:+--disk "$bootdisk"} ${SILICA_BENCH_MACHINE:-} >"$qlog" 2>&1
   rc=$?
   if [ $rc = 2 ]; then err "$sys: qemu.sh setup error: $(head -c 200 "$qlog" | tr '\n' ' ')"; quit 2; fi
   if ! serial_has "$ser" -x 'BENCH DONE'; then
@@ -362,6 +367,7 @@ boot() {
   tr -d '\r' <"$ser" | awk -v k="$keep" '$1 == "BENCH" && NF == 4 && $3 ~ /^[0-9]+([.][0-9]+)?$/ {
       if (k == "blk" && $2 !~ /^(blk_|net_|spawn($|_))/) next
       if (k == "confined" && $2 !~ /^(blk_|net_)/) next
+      if (k == "fs" && $2 !~ /^fs_/) next
       print (k == "confined" ? $2 "_confined" : $2), $3, $4 }' >>"$RUN/$vals.values"
   [ "$keep" = all ] || return 0
   # Boot time, by the host's clock: from the firmware starting the boot
@@ -494,13 +500,13 @@ IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.
 # boots it) is one of its inputs.
 if [ -z "$compare$sweep" ]; then
   stubbed=${SILICA_BENCH_IMG:+1}
-  need_kernel=0 need_io=0 need_counts=0 need_server=0
+  need_kernel=0 need_io=0 need_counts=0 need_server=0 need_fs=0
   while read -r name _; do
     wanted "$name" || continue
     eval "need_$(group_of "$name")=1"
   done <<<"$METRICS"
-  [ -z "$stubbed" ] || { need_io=0; need_server=0; }   # the tool's own test has no system image
-  [ $((need_kernel + need_io + need_counts + need_server)) -gt 0 ] || die "--only $only names no metric"
+  [ -z "$stubbed" ] || { need_io=0; need_server=0; need_fs=0; }   # the tool's own test has no system image
+  [ $((need_kernel + need_io + need_counts + need_server + need_fs)) -gt 0 ] || die "--only $only names no metric"
   # The build-time constants set in the environment (SILICA_TUNE_*) are an
   # input of every group: a tuned kernel's results once stood in, read
   # back, for the untuned kernel's (2026-11-24).
@@ -509,13 +515,15 @@ if [ -z "$compare$sweep" ]; then
     "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)")
   IN_KERNEL=(repo+:kernel crate:os:silica-image "${MACHINE[@]}" "runs:$runs" "file:${SILICA_BENCH_IMG:-}")
   IN_IO=(repo+:system repo+:kernel path:os:bench/net crate:os:silica-image "${MACHINE[@]}" "runs:$runs")
-  do_linux=0 do_kernel=0 do_io=0 do_counts=0 do_server=0
+  do_linux=0 do_kernel=0 do_io=0 do_counts=0 do_server=0 do_fs=0
   # The baseline image is built for the owner's --linux alone.
   do_linux=$relinux
   kept bench.kernel "${IN_KERNEL[@]}" || do_kernel=$need_kernel; f_kernel=$EV_FILE k_kernel=$EV_KEY t_kernel=$EV_TEXT
   kept bench.io "${IN_IO[@]}" || do_io=$need_io; f_io=$EV_FILE k_io=$EV_KEY t_io=$EV_TEXT
   IN_SERVER=(repo+:system repo+:kernel crate:os:silica-image crate:os:silica-host fn:boot_server "${MACHINE[@]}" "runs:$runs")
   kept bench.server "${IN_SERVER[@]}" || do_server=$need_server; f_server=$EV_FILE k_server=$EV_KEY t_server=$EV_TEXT
+  IN_FS=(repo+:system repo+:kernel crate:os:silica-image crate:os:silica-host "${MACHINE[@]}" "runs:$runs")
+  kept bench.fs "${IN_FS[@]}" || do_fs=$need_fs; f_fs=$EV_FILE k_fs=$EV_KEY t_fs=$EV_TEXT
   kept bench.counts "${IN_COUNTS[@]}" "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)" || do_counts=$need_counts; f_counts=$EV_FILE k_counts=$EV_KEY t_counts=$EV_TEXT
 
   silica="" silica_sys="" linux=""
@@ -538,6 +546,15 @@ if [ -z "$compare$sweep" ]; then
       || { err "cannot build the Silica server image (log: $log)"; quit 2; }
     tcpbench=$(host_tool tcpbench "$log") || { err "cannot build tcpbench (log: $log)"; quit 2; }
   fi
+  if [ $do_fs = 1 ]; then
+    # The filesystem benchmarks: fsbench (system/fsbench) on a data disk
+    # made new for each boot, Silica's by host-tools' gptdisk (one empty
+    # partition of the data type).
+    log=$LOGS/bench/build.silica-fs.log
+    silica_fs=$(build_system_image x86_64 "$log" "checks=fsbench off=netd bench") && [ -f "$silica_fs" ] \
+      || { err "cannot build the Silica filesystem image (log: $log)"; quit 2; }
+    gptdisk=$(host_tool gptdisk "$log") || { err "cannot build gptdisk (log: $log)"; quit 2; }
+  fi
   if [ $do_linux = 1 ] && [ $need_server = 1 ]; then
     log=$LOGS/bench/build.linux-server.log
     linux_srv=$(build_linux "$log" server) || { err "cannot build the Linux server image (log: $log)"; quit 2; }
@@ -554,7 +571,7 @@ if [ -z "$compare$sweep" ]; then
   fi
   # The counts first: they are not timings, and use every processor.
   [ $do_counts = 0 ] || { count_start silica; wait; count_finish silica "$RUN/counts.values" || quit 1; keep bench.counts "$k_counts" "$t_counts" "$RUN/counts.values"; }
-  if [ $((do_kernel + do_io + do_linux + do_server)) -gt 0 ]; then
+  if [ $((do_kernel + do_io + do_linux + do_server + do_fs)) -gt 0 ]; then
     hold_host
     [ -n "$stubbed" ] || net_up || echo "bench: no network benchmarks (the tap and the host's echo need passwordless sudo and a spare processor)"
     watch_start
@@ -566,6 +583,10 @@ if [ -z "$compare$sweep" ]; then
         boot silica-system-confined "$silica_sys" "$i" io iommu confined
       fi
       [ $do_server = 0 ] || boot_server silica-server "$silica_srv" "$i" server
+      if [ $do_fs = 1 ]; then
+        rm -f "$RUN/fs.disk" && "$gptdisk" "$RUN/fs.disk" data 256 >/dev/null || { err "gptdisk failed"; quit 2; }
+        bootdisk=$RUN/fs.disk boot silica-fs "$silica_fs" "$i" fs plain fs
+      fi
       if [ $do_linux = 1 ]; then
         [ -n "$stubbed" ] || boot linux-confined "$linux" "$i" linuxnow iommu confined
         boot linux "$linux" "$i" linuxnow plain
@@ -574,14 +595,15 @@ if [ -z "$compare$sweep" ]; then
     done
     watch_end
     echo "bench: other programs kept $host_other of the host's processors busy during the timed boots"
-    for part in kernel io server; do [ ! -s "$RUN/$part.values" ] || echo "host_other $host_other cpus" >>"$RUN/$part.values"; done
+    for part in kernel io server fs; do [ ! -s "$RUN/$part.values" ] || echo "host_other $host_other cpus" >>"$RUN/$part.values"; done
     [ $do_kernel = 0 ] || keep bench.kernel "$k_kernel" "$t_kernel" "$RUN/kernel.values"
     [ $do_io = 0 ] || keep bench.io "$k_io" "$t_io" "$RUN/io.values"
     [ $do_server = 0 ] || keep bench.server "$k_server" "$t_server" "$RUN/server.values"
+    [ $do_fs = 0 ] || keep bench.fs "$k_fs" "$t_fs" "$RUN/fs.values"
   fi
   # What was not measured is read back; the run says which, and from when.
   : >"$RUN/silica.values"; note=""
-  for part in kernel io counts server; do
+  for part in kernel io counts server fs; do
     eval "f=\$f_$part do=\$do_$part need=\$need_$part"
     [ "$need" = 1 ] || continue
     [ "$do" = 1 ] || { [ -f "$f" ] && grep -v '^#' "$f" >"$RUN/$part.values" && note="$note $part ($(kept_at "$f"))"; }
