@@ -860,6 +860,7 @@ run_partitions_backup_gpt() {
   dd if=/dev/zero of="$disk" bs=1 count=4 seek=$((512 + 16)) conv=notrunc status=none || { record fail "$suite" "$name" "cannot damage the disk"; return 1; }
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --hotplug "$disk" \
     --on '^devmgr: 00:02\.0 takes devices while the system runs$=device_add virtio-blk-pci,id=hotdisk,bus=hp0,drive=hot,disable-legacy=on,iommu_platform=on' \
+    --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --type '^devmgr: 01:00\.0 1af4:1042 class 01\.00\.00 arrived: virtio-blk$=trace\n' \
     --until '^partitions: disk 0x100: [0-9]+ partitions$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
   if grep -q '^partitions: disk 0x100: its GPT header.s checksum is wrong; its backup GPT is used$' <<<"$text" \
