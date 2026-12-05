@@ -333,7 +333,7 @@ ev_run() {
   UNIT_DIR=$part.d RES=$part "$@"
   rc=$?
   cat "$part" >>"$RES"
-  printf 'ran\t%s\t%s\n' "$unit" "$((SECONDS - t0))" >>"$RUN/units.tsv"
+  printf 'ran\t%s\t%s\t%s\n' "$unit" "$((SECONDS - t0))" "$t0" >>"$RUN/units.tsv"
   if [ -s "$part" ] && ! grep -q $'^fail\t' "$part"; then
     mkdir -p "$dir" && tmp=$(mktemp "$dir/.new.XXXXXX") && {
       printf '# unit %s\n# at %s\n# run %s\n# workshop %s\n# seconds %s\n' "$unit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${RUN##*/}" "$WS" "$((SECONDS - t0))"

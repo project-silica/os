@@ -2448,6 +2448,33 @@ run_rogue_end() {
   if [ -z "$why" ]; then record pass "$suite" rogue_end; else record fail "$suite" rogue_end "$why (serial: $serial)"; fi
 }
 
+# run_rogue_service_end <arch> <suite>: a service that keeps faulting once
+# it is asked to end does not hold the service manager past its time for a
+# service's end, nor the machine's shutdown with it. endhog is started from
+# the console; once it waits, the power button is pressed: the service
+# manager asks every service to end, endhog reads a page a peer took back,
+# a new one each time, for ever (each fault answered with a page of
+# zeros), and the service manager must end it where it stands after its
+# time (END_WAIT: "did not end within ... ended where it stands") and turn
+# the machine off. Before, each answered fault was a message waiting, which
+# the kernel gives even after a wait's deadline, so the wait never reached
+# its deadline and the machine never turned off.
+run_rogue_service_end() {
+  local arch=$1 suite=$2 log img serial rc why=""
+  log=$(logfile "$suite" build.rogue_service_end)
+  img=$(build_system_image "$arch" "$log" "checks=") ||
+    { record fail "$suite" rogue_service_end "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" rogue_service_end)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" \
+    --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --type '^init: the system is up=start endhog\n' --on '^endhog: waiting to be asked to end$=system_powerdown' >"$serial.qemu" 2>&1
+  rc=$?
+  if ! serial_has "$serial" '^endhog: asked to end; reading pages'; then why="endhog was never asked to end"
+  elif [ $rc != 0 ] || ! serial_has "$serial" '^init: shutting down'; then why="the machine did not turn off in order (exit status $rc)"
+  elif ! serial_has "$serial" -E '^init: endhog did not end within [0-9]+ s; it is ended where it stands$'; then why="the service manager did not end the faulting service on its time"
+  fi
+  if [ -z "$why" ]; then record pass "$suite" rogue_service_end; else record fail "$suite" rogue_service_end "$why (serial: $serial)"; fi
+}
+
 # run_server_image <arch> <suite>: the minimal server image (build_server_image)
 # holds what a server runs and nothing that tests it (the 2026-11-24 audit:
 # every image carried the checks, the test programs and a hostile driver,
