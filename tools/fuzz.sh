@@ -80,7 +80,9 @@ discover() {
       for f in "$fd"/fuzz_targets/*.rs; do
         [ -f "$f" ] || continue
         name=$(basename "$f" .rs)
-        grep -qE "^name[[:space:]]*=[[:space:]]*\"$name\"" "$m" || continue
+        if grep -qE '^\[\[bin\]\]' "$m"; then
+          grep -qE "^name[[:space:]]*=[[:space:]]*\"$name\"" "$m" || continue
+        fi
         if [ "$crate" = . ]; then id="$r::$name"; else id="$r/$crate::$name"; fi
         printf '%s\t%s\t%s\t%s\n' "$id" "$r" "$fd" "$name"
       done
@@ -136,8 +138,10 @@ make_wrapper() { # make_wrapper <repo>: sets W to the wrapper path (once per rep
     write_cargo_patch "$r" >/dev/null; patch=$cache/cargo-patch.toml
     vend=$(merged_vendor "$r")
     printf '#!/bin/sh\nexec cargo --config "%s" --config '\''source.vendored-sources.directory="%s"'\'' "$@"\n' \
-      "$patch" "$vend" >"$cache/fuzz-cargo.sh"
-    chmod +x "$cache/fuzz-cargo.sh"; WRAPPER[$r]=$cache/fuzz-cargo.sh
+      "$patch" "$vend" >"$cache/fuzz-cargo.sh.$$"
+    chmod +x "$cache/fuzz-cargo.sh.$$"
+    mv -f "$cache/fuzz-cargo.sh.$$" "$cache/fuzz-cargo.sh"
+    WRAPPER[$r]=$cache/fuzz-cargo.sh
   fi
   W=${WRAPPER[$r]}
 }

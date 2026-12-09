@@ -178,9 +178,7 @@ emu=${SILICA_BENCH_EMULATOR_CPUS:-$(echo "$io_cpu,$net_cpu,${rest:-$(siblings_of
 # The boot disk without event indices (VIRTIO_F_RING_EVENT_IDX): QEMU's I/O
 # thread, while it polls the ring, can say "no doorbell needed" only through
 # the ring's flag; with event indices every request rang it, a guest exit
-# each (host trace: 2,940 of 2,940). Off, both systems read at depth 1 in
-# two thirds of the time (Linux 5.4 to 3.4 us), so it is the baseline's
-# tuning as much as ours.
+# each (host trace: 2,940 of 2,940). Off, depth-1 reads drop by a third.
 disk_props=event_idx=off
 # Those processors are held at one policy for both systems while the guests
 # run (host_tune), and put back afterwards, whichever way this script ends.
@@ -270,12 +268,10 @@ watch_end() { # sets host_other
     'BEGIN { d = t1 - t0; x = (d > 0) ? ((b1 - b0) - (o1 - o0)) / d : 0; printf "%.2f", (x > 0 ? x : 0) }')
 }
 
-# The machines (spec/TESTING.md 4.1, "Confinement is compared with
-# confinement"): the kernel paths and boot compare Silica as it runs, its
-# devices confined by the IOMMU, with Linux at its fastest, on the machine
-# without one; the block path compares both on the machine without an
-# IOMMU (blk_*), and both confining DMA on the machine with one
-# (blk_*_confined: Linux with intel_iommu=on, its fastest lazy mode).
+# The machines: kernel paths and boot measure Silica with its devices confined
+# by the IOMMU; the block and network paths measure both bare (blk_*, net_*)
+# and IOMMU-confined (blk_*_confined, net_*_confined) to keep confinement
+# overhead visible against the hardware floor.
 # boot <system> <image> <run> [<values> [<machine> [<keep>]]]: one boot;
 # appends "<metric> <value> <unit>" lines to $RUN/<values>.values (default:
 # <system>), and its boot time and the firmware's when <keep> is "all" (the
@@ -317,10 +313,9 @@ boot() {
   [ -n "$t0" ] && [ -n "$t1" ] && awk -v a="$t0" -v b="$t1" 'BEGIN { printf "boot_userspace %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"
   [ -n "$tq" ] && [ -n "$t0" ] && awk -v a="$tq" -v b="$t0" 'BEGIN { printf "firmware %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"
 }
-# boot_server <system> <image> <run> <values>: one boot of a server image
-# (Silica's system image with httpd, or the Linux baseline's server:
-# build_linux server) on a tap of its own, measured from the host by
-# host-tools' tcpbench, the same for both (spec/TESTING.md 4.2, M4):
+# boot_server <system> <image> <run> <values>: one boot of Silica's server
+# image with httpd on a tap of its own, measured from the host by host-tools'
+# tcpbench (spec/VERIFICATION.md §3.2):
 # boot_server, the first HTTP answer from the firmware starting the boot
 # option (as boot_userspace is taken); http_p50 and http_p99, 64 kept-alive
 # connections asking 1 KiB at 5,000 a second for 10 s, open loop; tcp_cpu_gb,
@@ -430,10 +425,10 @@ IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.
   "specs:$(IFS='|'; echo "${COUNT_SPECS[*]}" | tr ' ' _)" "file:${SILICA_BENCH_COUNTS:-}")
 
 # ---- what to measure: what its inputs changed for -----------------------------
-# Four parts, each kept under its inputs: the Linux baseline, Silica's
-# kernel paths, Silica's devices, the instruction counts. What a timing was
-# taken on (the host, its policy, the virtual machine, the function that
-# boots it) is one of its inputs.
+# Three parts, each kept under its inputs: Silica's kernel paths, Silica's
+# devices/server/storage, and the instruction counts. What a timing was taken
+# on (the host, its policy, the virtual machine, the function that boots it)
+# is one of its inputs.
 if [ -z "$compare$sweep" ]; then
   stubbed=${SILICA_BENCH_IMG:+1}
   need_kernel=0 need_io=0 need_counts=0 need_server=0 need_fs=0
