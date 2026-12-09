@@ -76,6 +76,40 @@ SYSTEM_TESTS=(remote boot_secret rogue_service_end remote_rogue ntp rogue_end se
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
   recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart fs "
+# Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
+# pre-merge.yml on pull_request events only; push to main always runs all).
+if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
+  _sdir=$(checkout_of system)
+  if git -C "$_sdir" cat-file -e "$SILICA_CHANGED_BASE" 2>/dev/null; then
+    _scoped=() _all=0
+    while IFS= read -r _p; do
+      [ -n "$_p" ] || continue
+      case "$_p" in
+        *.md|LICENSE*) ;;
+        storage/fs/*|storage/fsd/*|storage/fskey/*|storage/fs-serve/*|fscheck/*|fsbench/*) _scoped+=(fs installed install system_update) ;;
+        storage/partitions/*|partcheck/*) _scoped+=(partitions partitions_peers partitions_full_table partitions_delegator partitions_backup_gpt partitions_small_transfer) ;;
+        storage/volumes/*|storage/volfs/*|storage/interop/*|volcheck/*) _scoped+=(volumes) ;;
+        pkgstore/*|pkgcheck/*) _scoped+=(pkg) ;;
+        slots/*) _scoped+=(installed installed_rollback system_update install) ;;
+        drivers/nvme/*) _scoped+=(nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
+        drivers/ahci/*) _scoped+=(ahci) ;;
+        drivers/tpm2/*|tpmcheck/*) _scoped+=(tpm) ;;
+        drivers/e1000e/*) _scoped+=(net_e1000e dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e) ;;
+        netd/*|net/*|inet/*|httpd/*|netcheck/*|netfault/*|tcphog/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
+        remote/*|remote-rogue/*|crypto/*) _scoped+=(remote remote_rogue boot_secret secrets) ;;
+        wasi/*|wasm/*|wasicheck/*) _scoped+=(wasi) ;;
+        hosted/*|hostedcheck/*) _scoped+=(hosted) ;;
+        console/*|shell/*|drivers/fbdisplay/*|drivers/virtio-input/*|drivers/virtio-console/*) _scoped+=(console console_port typeahead) ;;
+        entropy/*|drivers/virtio-rng/*|entropycheck/*) _scoped+=(entropy entropy_broken_device) ;;
+        *) _all=1; break ;;
+      esac
+    done < <(git -C "$_sdir" diff --name-only "$SILICA_CHANGED_BASE" HEAD)
+    if [ "$_all" = 0 ] && [ "${#_scoped[@]}" -gt 0 ]; then
+      mapfile -t SYSTEM_TESTS < <(printf '%s\n' "${_scoped[@]}" | awk '!seen[$0]++')
+      echo "test: impact-scoped PR guests (${#SYSTEM_TESTS[@]}): ${SYSTEM_TESTS[*]}"
+    fi
+  fi
+fi
 # unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
 # two phases: the units that judge a time, one after another with nothing
 # beside them; then all the others at once.

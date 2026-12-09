@@ -568,19 +568,22 @@ stat() {
 if [ -n "$compare$sweep" ]; then
   labels=() vdirs=() vtunes=() legend=()
   add_variant() { labels+=("$1"); vdirs+=("$2"); vtunes+=("${3:-}"); }
-  here=$(checkout_of kernel)
+  cmp_repo=kernel
+  if [[ "$compare" == system:* ]]; then cmp_repo=system; compare=${compare#system:}; fi
+  here=$(checkout_of "$cmp_repo")
   if [ -n "$compare" ]; then
     slot=0
     for ref in ${compare//,/ }; do
+      ref=${ref#system:}
       if [ -d "$ref" ]; then
-        d=$(realdir "$ref"); [ -f "$d/Cargo.toml" ] || die "--compare: $ref is not a kernel checkout"
-        add_variant "$(basename "$(dirname "$d")")" "$d"; legend+=("${labels[-1]} is the kernel in $d")
+        d=$(realdir "$ref"); [ -f "$d/Cargo.toml" ] || die "--compare: $ref is not a $cmp_repo checkout"
+        add_variant "$(basename "$(dirname "$d")")" "$d"; legend+=("${labels[-1]} is $cmp_repo in $d")
         continue
       fi
-      case "$ref" in *..*) revs=$(git -C "$here" rev-list --reverse "$ref" 2>/dev/null) || die "--compare: the kernel repository has no range $ref" ;;
-        *) revs=$(git -C "$here" rev-parse --verify --quiet "$ref^{commit}") || die "--compare: the kernel repository has no commit $ref" ;; esac
+      case "$ref" in *..*) revs=$(git -C "$here" rev-list --reverse "$ref" 2>/dev/null) || die "--compare: $cmp_repo has no range $ref" ;;
+        *) revs=$(git -C "$here" rev-parse --verify --quiet "$ref^{commit}") || die "--compare: $cmp_repo has no commit $ref" ;; esac
       for rev in $revs; do
-        slot=$((slot + 1)); d=$OUTBASE/bench-variants/$slot/kernel
+        slot=$((slot + 1)); d=$OUTBASE/bench-variants/$slot/$cmp_repo
         if [ -d "$d" ]; then git -C "$d" checkout -q --detach "$rev"
         else mkdir -p "$(dirname "$d")" && git -C "$here" worktree add -q --detach "$d" "$rev"; fi || die "--compare: cannot check out $rev in $d"
         add_variant "${rev:0:7}" "$d"; legend+=("$(git -C "$here" log -1 --format='%h %s' "$rev" | cut -c1-110)")
@@ -591,30 +594,30 @@ if [ -n "$compare$sweep" ]; then
     for v in $(echo "${sweep#*=}" | tr , ' '); do add_variant "${sweep%%=*}-$v" "" "${sweep%%=*}=$v"; done
   fi
   [ $aa = 0 ] || { add_variant again "${vdirs[0]}" "${vtunes[0]}"; legend+=("again is ${labels[0]} measured a second time (what the instrument shows when nothing changed)"); }
-  # select <n>: the kernel of variant n becomes the one the build functions
-  # and the evidence keys see; deselect puts the working tree back.
-  tree_here=${TREE[kernel]:-} objects_here=${EV_OBJECTS[kernel]:-}
+  # select <n>: variant n becomes the checkout the build functions and
+  # evidence keys see; deselect puts the working tree back.
+  tree_here=${TREE[$cmp_repo]:-} objects_here=${EV_OBJECTS[$cmp_repo]:-}
   select_variant() {
     deselect_variant
     if [ -n "${vdirs[$1]}" ]; then
-      SRC[kernel]=${vdirs[$1]}
-      EV_OBJECTS[kernel]=$(git -C "${vdirs[$1]}" rev-parse --path-format=absolute --git-path objects)
-      TREE[kernel]=$(tree_now kernel)
+      SRC[$cmp_repo]=${vdirs[$1]}
+      EV_OBJECTS[$cmp_repo]=$(git -C "${vdirs[$1]}" rev-parse --path-format=absolute --git-path objects)
+      TREE[$cmp_repo]=$(tree_now "$cmp_repo")
     fi
     [ -z "${vtunes[$1]}" ] || export "SILICA_TUNE_${vtunes[$1]}"
   }
   deselect_variant() {
     local n
-    unset 'SRC[kernel]' 'EV_MEMO[repo+:kernel]' 'EV_MEMO[repo:kernel]'; EV_KEYS=()
-    TREE[kernel]=$tree_here; EV_OBJECTS[kernel]=$objects_here
+    unset "SRC[$cmp_repo]" "EV_MEMO[repo+:$cmp_repo]" "EV_MEMO[repo:$cmp_repo]"; EV_KEYS=()
+    TREE[$cmp_repo]=$tree_here; EV_OBJECTS[$cmp_repo]=$objects_here
     for n in "${vtunes[@]}"; do [ -z "$n" ] || unset "SILICA_TUNE_${n%%=*}"; done
   }
-  want_counts=0 want_timings=0 want_io=0
+  want_counts=0 want_timings=0 want_io=0 want_fs=0
   while read -r name _; do
     wanted "$name" || continue
-    case "$name" in insns_*) want_counts=1 ;; blk_*|net_*) want_io=1 ;; *) want_timings=1 ;; esac
+    case "$name" in insns_*) want_counts=1 ;; blk_*|net_*) want_io=1 ;; fs_*) want_fs=1 ;; *) want_timings=1 ;; esac
   done <<<"$METRICS"
-  [ $((want_counts + want_timings + want_io)) -gt 0 ] || die "--only $only names no metric to measure"
+  [ $((want_counts + want_timings + want_io + want_fs)) -gt 0 ] || die "--only $only names no metric to measure"
   # The counts: every variant not counted before, all at once.
   if [ $want_counts = 1 ]; then
     counting=() ckey=() ctext=()
@@ -674,6 +677,26 @@ if [ -n "$compare$sweep" ]; then
         v=${labels[$(((i - 1 + j) % ${#labels[@]}))]}
         boot "$v-system" "$RUN/$v.system.img" "$i" "$v" plain blk
         boot "$v-confined" "$RUN/$v.system.img" "$i" "$v" iommu confined
+      done
+    done
+  fi
+  if [ $want_fs = 1 ]; then
+    gptdisk=$(host_tool gptdisk "$LOGS/bench/build.gptdisk.log") || { err "cannot build gptdisk"; exit 2; }
+    for n in "${!labels[@]}"; do
+      v=${labels[$n]}; select_variant "$n"
+      ( img=$(UNIT_DIR=$RUN/v.$v.fs build_system_image x86_64 "$LOGS/bench/build.$v.fs.log" "checks=fsbench off=netd bench") && cp "$img" "$RUN/$v.fs.img" ) &
+      [ -n "${vdirs[$n]}" ] || wait
+    done
+    deselect_variant
+    wait
+    for v in "${labels[@]}"; do [ -f "$RUN/$v.fs.img" ] || { err "cannot build the fs image of $v (log: $LOGS/bench/build.$v.fs.log)"; exit 2; }; done
+    hold_host
+    [ $tuned = no ] && echo "bench: host not held still, so differences of a few percent mean nothing"
+    for ((i = 1; i <= runs; i++)); do
+      for ((j = 0; j < ${#labels[@]}; j++)); do
+        v=${labels[$(((i - 1 + j) % ${#labels[@]}))]}
+        rm -f "$RUN/fs.$v.disk" && "$gptdisk" "$RUN/fs.$v.disk" data 256 >/dev/null || { err "gptdisk failed"; exit 2; }
+        bootdisk=$RUN/fs.$v.disk boot "$v-fs" "$RUN/$v.fs.img" "$i" "$v" plain fs
       done
     done
   fi

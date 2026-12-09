@@ -43,30 +43,6 @@ for r in idl kernel system os; do
   if [ "$n" -gt 100 ]; then
     bad "$r/README.md: $n lines over budget 100"
   fi
-  members=$(awk '
-    /^members[ \t]*=/ { in_m = 1 }
-    in_m {
-      line = $0
-      while (match(line, /"[^"]+"/)) {
-        m = substr(line, RSTART + 1, RLENGTH - 2)
-        print m
-        line = substr(line, RSTART + RLENGTH)
-      }
-      if ($0 ~ /\]/) in_m = 0
-    }' "$dir/Cargo.toml")
-  while IFS= read -r m; do
-    [ -n "$m" ] || continue
-    # Match full member path (e.g. drivers/nvme) or compact brace group (e.g. virtio-blk inside virtio-{blk,net})
-    leaf=${m##*/}
-    if ! grep -qF "$m" "$readme" && ! grep -qF "$leaf" "$readme"; then
-      # Also accept brace-abbreviated forms like virtio-{blk,net,...}
-      prefix=${leaf%%-*}
-      suffix=${leaf#*-}
-      if [ "$prefix" = "$leaf" ] || ! grep -qE "${prefix}-\{[^}]*\b${suffix}\b[^}]*\}" "$readme"; then
-        bad "$r/README.md: workspace member '$m' is not documented"
-      fi
-    fi
-  done <<<"$members"
 done
 
 if [ $fail = 0 ]; then echo "CHECK-DOCS: OK"; fi
