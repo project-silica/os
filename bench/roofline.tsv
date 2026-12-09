@@ -1,0 +1,20 @@
+# Physical hardware-limit roofline targets paired with os/bench/ratchet.tsv.
+# Prevents self-ratchet complacency: ratchet.tsv blocks regressions against
+# yesterday's Silica; this file states the physical ceiling we optimize toward
+# using `tools/profile.sh --roofline` (PMU IPC, cache/branch/dTLB MPKI).
+#
+# Columns (tab-separated):
+#   metric  unit  hw_floor  current_best  primary_limit
+null_syscall	ns	45	82	syscall+sysret silicon latency (~40 ns on 5 GHz x86-64) + register save
+ipc_roundtrip	ns	180	407	2x syscall+sysret + 2x cap lookup + register switch
+ctx_switch	ns	120	220	register switch + FPU/XSAVE state + scheduler charge
+page_fault	ns	350	562	hardware exception + 4-level page-table walk + map + iretq
+blk_read4k_qd1	ns	1500	3544	single-queue virtio/NVMe doorbell + IRQ + 4 KiB DMA copy
+blk_read4k_qd32	ops/s	1000000	541745	ring submission batching + host/NVMe IOPS ceiling
+net_rtt	ns	3000	8074	2x NIC TX/RX ring + tap/wire RTT + IRQ delivery
+http_p50	ns	40000	91017	TCP/IP stack + IPC ring hops + HTTP parse/reply
+http_p99	ns	120000	342434	tail scheduling + multi-connection queue latency
+tcp_cpu_gb	ms	250	599.924	DRAM copy + checksum/segmentation offload ceiling
+fs_open_read_close	ns	1000	1947	cached B+tree lookup + IPC round trip + 4 KiB page copy
+fs_write4k_sync_p99	ns	300000	1250000	AEAD block seal + CoW superblock commit + device Op::Flush barrier
+fs_metadata_ops	ops/s	800000	490300	in-memory B+tree + IPC dispatch throughput
