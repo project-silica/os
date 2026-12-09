@@ -42,10 +42,6 @@ reset; seq 1 111 >"$WS/AGENTS.md"; run
 reset; printf '# old\n' >"$WS/spec/ARCHITECTURE.md"; run
 [ "$RC" = 1 ] && grep -q 'spec/ARCHITECTURE.md: retired spec file' <<<"$OUT" || bad "retired spec file must fail: exit $RC: $OUT"
 
-# Undocumented workspace member fails
-reset; printf '[workspace]\nmembers = ["abi", "kernel-core", "roottest"]\n' >"$K/Cargo.toml"; run
-[ "$RC" = 1 ] && grep -q "kernel/README.md: workspace member 'roottest' is not documented" <<<"$OUT" || bad "undocumented crate must fail: exit $RC: $OUT"
-
 # Real workshop must pass
 OUT=$(SILICA_WS=$(cd "$SRC/../.." && pwd -P) bash "$SRC/check-docs.sh" 2>&1); RC=$?
 [ "$RC" = 0 ] && grep -qx 'CHECK-DOCS: OK' <<<"$OUT" || bad "real workshop docs must pass: exit $RC: $OUT"

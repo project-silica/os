@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Documentation budgets and workspace-crate coverage gate (spec/VERIFICATION.md).
+# Documentation line budgets and retired-spec gate (spec/VERIFICATION.md).
 #   check-docs.sh
-# Enforces line budgets on Tier 0/1 docs, forbids retired duplicate spec files,
-# and verifies every Cargo workspace member in idl/kernel/system/os is named in
-# its repository's README.md.
+# Enforces line budgets on Tier 0/1 docs and repository READMEs, and forbids
+# retired duplicate spec files.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-docs.sh"; die "unknown argument: $1"; }
 

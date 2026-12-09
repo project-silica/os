@@ -227,8 +227,7 @@ case "$arch" in
     case "$net" in
       "") ;;
       # The network device does its DMA through the platform's translation
-      # (iommu_platform), as every real PCI device does, on both machines:
-      # Linux's AF_XDP zero-copy, its fastest raw path, needs it.
+      # (iommu_platform), as every real PCI device does.
       # (--nic e1000e: an Intel 82574 instead, its DMA through the IOMMU as
       # any PCI device's.)
       user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "$nicdev")

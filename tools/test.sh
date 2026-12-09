@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Host tests, target builds, QEMU guest tests and size checks.
-#   test.sh [--fast | --full | --deep] [--arch x86_64|all] [--repo <repo>] [--fresh] [--plan]
+#   test.sh [--fast | --full | --deep] [--arch x86_64|all] [--repo <repo>]
+#           [--only <axis>]... [--fresh] [--plan]
 #   test.sh --guest NAME [--guest NAME]...
 # A tier says what must hold; what runs is the part of it whose inputs
 # changed since it last passed (lib/evidence.sh, spec/VERIFICATION.md).
@@ -36,7 +37,7 @@
 . "$TOOLS/lib/evidence.sh"
 . "$TOOLS/lib/tests.sh"
 
-tier=fast arch_scope="" repo="" guests=()
+tier=fast arch_scope="" repo="" guests=() only=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
@@ -47,14 +48,34 @@ while [ $# -gt 0 ]; do
       case "$2" in x86_64|all) arch_scope=$2 ;; *) die "unknown --arch $2 (expected x86_64 or all)" ;; esac
       shift 2 ;;
     --repo) repo=$2; shift 2 ;;
+    --only)
+      [ $# -ge 2 ] || die "--only needs an axis (guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools)"
+      case "$2" in
+        guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools) only+=("$2") ;;
+        *) die "unknown --only $2 (expected guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools)" ;;
+      esac
+      shift 2 ;;
     --fresh) FRESH=1; shift ;;
     --plan) PLAN=1; shift ;;
     --guest) [ $# -ge 2 ] || die "--guest needs a test name"; guests+=("$2"); shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
+want_axis() {
+  [ "${#only[@]}" -eq 0 ] && return 0
+  local a
+  for a in "${only[@]}"; do
+    [ "$a" = "$1" ] && return 0
+    if [ "$a" = formal ]; then
+      case "$1" in miri|loom|kani) return 0 ;; esac
+    fi
+  done
+  return 1
+}
+explicit_only() { [ "${#only[@]}" -gt 0 ]; }
 if [ -z "$arch_scope" ]; then
-  [ "$tier" = deep ] && arch_scope=all || arch_scope=x86_64
+  if [ "$tier" = deep ] || { explicit_only && want_axis aarch64; }; then arch_scope=all
+  else arch_scope=x86_64; fi
 fi
 start=$(date +%s)
 new_run
@@ -713,37 +734,66 @@ suite_loom() {
   fi
 }
 
-# Fuzzing (--deep): every fuzz target is one result of suite fuzz, from
-# tools/fuzz.sh's own lines (it stores reproducers and coverage under
-# target/fuzz/). No targets at all adds nothing.
-suite_fuzz() { # suite_fuzz <repo>
+# Fuzzing (--deep / --only fuzz): each fuzz target is its own evidence unit
+# keyed on its fuzz directory and owning crate (not the entire repository),
+# so targets across repositories run in parallel and unrelated edits do not
+# invalidate unchanged fuzzers.
+suite_fuzz_target() { # suite_fuzz_target <id>
   [ -x "$TOOLS/fuzz.sh" ] || return 0
-  local s=fuzz log l id why rest rc n=0
-  log=$(logfile "$s" "run.$1")
-  # Ten minutes per target: every trust boundary runs 10 min clean (spec/MILESTONES.md).
-  "$TOOLS/fuzz.sh" --repo "$1" --time "${SILICA_FUZZ_TIME:-600}" >"$log" 2>&1; rc=$?
+  local id=$1 s=fuzz log l why rest rc n=0
+  log=$(logfile "$s" "$id")
+  "$TOOLS/fuzz.sh" --target "$id" --time "${SILICA_FUZZ_TIME:-600}" >"$log" 2>&1; rc=$?
   while IFS= read -r l; do
     case "$l" in
-      "fuzz: "*": ok "*) id=${l#fuzz: }; record pass "$s" "${id%%: ok *}"; n=$((n + 1)) ;;
+      "fuzz: "*": ok "*) rest=${l#fuzz: }; record pass "$s" "${rest%%: ok *}"; n=$((n + 1)) ;;
       "ERROR: fuzz: "*)
         rest=${l#ERROR: fuzz: }; id=${rest%%: *}; why=${rest#*: }
         case "$id" in *::*) ;; *) id=run; why=$rest ;; esac
         record fail "$s" "$id" "$why"; n=$((n + 1)) ;;
     esac
   done <"$log"
-  if [ $rc != 0 ] && [ $n = 0 ]; then record fail "$s" run "fuzz.sh failed (log: $log)"; fi
+  if [ $rc != 0 ] && [ $n = 0 ]; then record fail "$s" "$id" "fuzz.sh failed (log: $log)"; fi
 }
 
-# Benchmarks against Linux (--deep): every metric bench.sh prints is one result
-# of suite bench. A metric not yet reported before its milestone is a skip
-# that says so, and so is an open gap. bench.sh keeps what it measured under
-# its own inputs, so this is not a unit: an unchanged tree boots nothing.
+schedule_fuzz() {
+  [ -x "$TOOLS/fuzz.sh" ] || return 0
+  local r id cpath cdir fuzz_rel pkg slug o
+  local -a fin
+  declare -A pkg_by_dir=()
+  for r in $(all_repos); do
+    in_scope "$r" || continue
+    [ -d "$(checkout_of "$r")" ] || continue
+    if [ -f "$(checkout_of "$r")/Cargo.toml" ]; then
+      while IFS=$'\t' read -r pkg cdir _; do
+        [ -n "$pkg" ] && pkg_by_dir["$r:$cdir"]=$pkg
+      done < <(packages "$r")
+    fi
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      cpath=${id%%::*}
+      if [ "$cpath" = "$r" ]; then cdir=.; fuzz_rel=fuzz
+      else cdir=${cpath#"$r"/}; fuzz_rel=$cdir/fuzz; fi
+      fin=("${LIB[@]}" path:os:tools/fuzz.sh "path:$r:$fuzz_rel" "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT)
+      pkg=${pkg_by_dir["$r:$cdir"]:-}
+      if [ -n "$pkg" ]; then
+        fin+=("crate:$r:$pkg")
+        for o in $(repo_deps "$r"); do fin+=("repo:$o"); done
+      else
+        fin+=("repo+:$r")
+      fi
+      slug=$(printf '%s' "$id" | tr '/:' '__')
+      held_bg "fuzz.$slug" "${fin[@]}" -- suite_fuzz_target "$id"
+    done < <("$TOOLS/fuzz.sh" --list --repo "$r" 2>/dev/null)
+  done
+}
+
+# Hardware-limit + self-ratchet benchmarks (--deep / --only bench): every
+# metric bench.sh prints is one result of suite bench. bench.sh keeps what it
+# measured under its own inputs, so an unchanged tree boots nothing.
 suite_bench() {
   in_scope kernel || return 0   # the benchmarks boot the kernel
   local s=bench log l rest id rc n=0
   local -a args=()
-  # Holding nothing (a milestone's exit): Silica measured again. Linux is
-  # Hardware-limit + self-ratchet benchmarks (bench/ratchet.tsv).
   [ "$FRESH" != 1 ] || args=(--fresh)
   # Never disturb an active graphical desktop during --deep: run instruction
   # counts only (zero sudo, zero host_tune/host_shield) unless explicitly opted in.
@@ -820,48 +870,46 @@ have_aarch64=""; [ -f "$(checkout_of kernel)/targets/aarch64-silica.json" ] && h
 # guests: every guest test of the tier, for the phase that is on.
 guests() {
   local t
-  if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-    suite_inos x86_64
-    [ "$tier" != fast ] && suite_matrix
-  fi
-  # The system image: the kernel with the system repository's init as root task.
-  if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ]; then
-    for t in "${SYSTEM_TESTS[@]}"; do system_test "$t"; done
-    if [ "$tier" != fast ]; then
-      # One boot per fault and driver, so not in the fast tier; nor the
-      # services restarted forty times under load, a quiet test of seconds.
-      for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
-      system_test svcload
-      system_test http_load
-      system_test http_load_e1000e
-      # TCP against the host's Linux stack, three paths of eight cases:
-      # some 40 s, most of it 16 MiB through loss.
-      system_test interop
-      # A machine petted past its watchdog's 30 s, then one let go of
-      # until the watchdog resets it: some two minutes, all waiting.
-      system_test watchdog
-      system_test idle
-      system_test http_restart
-      unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64
-      # The same system and the same tests on aarch64 (spec/MILESTONES.md M2:
-      # "aarch64 boots to the same test"), emulated, so --arch all / --deep only.
-      if [ "$arch_scope" = all ] && [ -f "$(checkout_of kernel)/targets/aarch64-silica-user.json" ]; then
-        gin aarch64 system
-        unit any system.aarch64/system "${GIN[@]}" -- run_system aarch64 system.aarch64
-        unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
-        # The NVMe driver where the processor reorders memory (its DMA barriers).
-        unit any system.aarch64/nvme "${GIN[@]}" -- run_nvme aarch64 system.aarch64
-        # Programs built for other systems, where the thread pointer is
-        # TPIDR_EL0 and thread-local data lies above it.
-        unit any system.aarch64/hosted "${GIN[@]}" -- run_hosted aarch64 system.aarch64
-        unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
+  if want_axis guests; then
+    if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
+      suite_inos x86_64
+      [ "$tier" != fast ] && suite_matrix
+    fi
+    # The system image: the kernel with the system repository's init as root task.
+    if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ]; then
+      for t in "${SYSTEM_TESTS[@]}"; do system_test "$t"; done
+      if [ "$tier" != fast ]; then
+        # One boot per fault and driver, so not in the fast tier; nor the
+        # services restarted forty times under load, a quiet test of seconds.
+        for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
+        system_test svcload
+        system_test http_load
+        system_test http_load_e1000e
+        # TCP against the host's Linux stack, three paths of eight cases:
+        # some 40 s, most of it 16 MiB through loss.
+        system_test interop
+        # A machine petted past its watchdog's 30 s, then one let go of
+        # until the watchdog resets it: some two minutes, all waiting.
+        system_test watchdog
+        system_test idle
+        system_test http_restart
+        unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64
       fi
     fi
   fi
-  if [ "$tier" != fast ] && [ "$arch_scope" = all ]; then
-    # aarch64's in-OS tests run under --arch all / --deep whenever the kernel
-    # has the architecture, so what works stays working without slowing down
-    # x86_64-primary iteration.
+  if want_axis aarch64 && [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; }; then
+    if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ] && [ -f "$(checkout_of kernel)/targets/aarch64-silica-user.json" ]; then
+      gin aarch64 system
+      unit any system.aarch64/system "${GIN[@]}" -- run_system aarch64 system.aarch64
+      unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
+      # The NVMe driver where the processor reorders memory (its DMA barriers).
+      unit any system.aarch64/nvme "${GIN[@]}" -- run_nvme aarch64 system.aarch64
+      # Programs built for other systems, where the thread pointer is
+      # TPIDR_EL0 and thread-local data lies above it.
+      unit any system.aarch64/hosted "${GIN[@]}" -- run_hosted aarch64 system.aarch64
+      unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
+    fi
+    # aarch64's in-OS tests run under --arch all / --deep / --only aarch64.
     if { in_scope kernel || in_scope os; } && [ -n "$have_aarch64" ]; then
       gin aarch64
       unit any entry.aarch64/entry "${GIN[@]}" -- suite_arch_entry aarch64
@@ -944,7 +992,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
   INOS_QEMU=()
   wait
 else
-  if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
+  if want_axis guests && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
     held kernel.build repo+:kernel "${LIB[@]}" -- suite_builds
   fi
   # The guest tests that judge a time, with the host to themselves.
@@ -952,73 +1000,70 @@ else
   PHASE=rest
   # Then everything else at once: host lints/tests, static checks, builds,
   # Miri, loom, tool tests, and all remaining guest tests.
-  if [ "$tier" != fast ]; then
+  if [ "$tier" != fast ] || explicit_only; then
     if in_scope kernel; then
-      held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS -- suite_miri
-      held_bg kernel.loom repo+:kernel "${LIB[@]}" "ms:$ms" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
+      want_axis miri && held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS -- suite_miri
+      want_axis loom && held_bg kernel.loom repo+:kernel "${LIB[@]}" "ms:$ms" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
     fi
-    in_scope os && suite_tools together
+    want_axis tools && in_scope os && suite_tools together
   fi
-  # Each repository's lints and host tests first: one after another they are
-  # the longest thing here (some 15 s), and started after the guests had all
-  # been given their turn they ended the run that much after the last guest
-  # (--fast --fresh: 63 s, its budget 60).
-  for r in $(all_repos); do
-    in_scope "$r" || continue
-    [ -f "$(checkout_of "$r")/Cargo.toml" ] || continue
-    repo_units "$r" &
-  done
-  guests
-  if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
-    held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
-      path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
-  fi
-  if [ -z "$repo" ]; then
-    in=(); for r in $(all_repos); do in+=("repo:$r"); done
-    held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
-    while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
-    held_bg no_python "${in[@]}" -- suite_no_python
-    if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
-      held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
-    fi
-  fi
-  if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
-    ab_in=()
-    for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
-    held_bg arch_boundary "${ab_in[@]}" -- suite_arch_boundary
-  fi
-  if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-    [ "$tier" = fast ] || held_bg kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
-    in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
-  fi
-  # The hosted CI definitions test themselves (every workflow parses).
-  if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
-    for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
-  fi
-  # In --fast, kernel.build and PHASE=quiet already built the kernel and system
-  # artifacts, so size.sh can overlap with the rest of PHASE=rest.
-  if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
-  fi
-  wait
-  [ "$tier" != fast ] && in_scope os && suite_tools alone
-  # The budgets measure the kernel and the images this run built: nothing to
-  # measure when neither is in scope (--repo idl, --repo .github).
-  if [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
-  fi
-  if [ "$tier" = deep ]; then
-    # Fuzzing, a repository at a time: a target is fuzzed again when the
-    # code it reaches may have changed.
+  if want_axis guests; then
     for r in $(all_repos); do
       in_scope "$r" || continue
-      [ -d "$(checkout_of "$r")" ] || continue
-      held "fuzz.$r" "repo+:$r" "${LIB[@]}" path:os:tools/fuzz.sh "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT -- suite_fuzz "$r"
+      [ -f "$(checkout_of "$r")/Cargo.toml" ] || continue
+      repo_units "$r" &
     done
-    in_scope kernel && held_bg kernel.kani/proofs crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani
-    # The benchmarks hold the host still: nothing else runs beside them.
+  fi
+  guests
+  if want_axis guests; then
+    if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
+      held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
+        path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
+    fi
+    if [ -z "$repo" ]; then
+      in=(); for r in $(all_repos); do in+=("repo:$r"); done
+      held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
+      while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
+      held_bg no_python "${in[@]}" -- suite_no_python
+      if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
+        held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
+      fi
+    fi
+    if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
+      ab_in=()
+      for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
+      held_bg arch_boundary "${ab_in[@]}" -- suite_arch_boundary
+    fi
+    if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
+      [ "$tier" = fast ] || held_bg kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
+    fi
+    # The hosted CI definitions test themselves (every workflow parses).
+    if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
+      for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
+    fi
+    if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
+    fi
+  fi
+  if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
+    in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
+  fi
+  wait
+  if { [ "$tier" != fast ] || explicit_only; } && want_axis tools && in_scope os; then
+    suite_tools alone
+  fi
+  if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
+  fi
+  if [ "$tier" = deep ] || explicit_only; then
+    want_axis fuzz && schedule_fuzz
+    if want_axis kani && { [ "$tier" = deep ] || explicit_only; }; then
+      in_scope kernel && held_bg kernel.kani/proofs crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani
+    fi
     wait
-    suite_bench
+    if want_axis bench && { [ "$tier" = deep ] || explicit_only; }; then
+      suite_bench
+    fi
   fi
 fi
 

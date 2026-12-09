@@ -129,11 +129,16 @@ seed() { # seed <fuzz dir> <target>: one committed seed and its floor (5 edges)
 LIBF=yes mk_crate "$K" kernel-core x ok_parse crash_decode hang_loop buildfail_x
 LIBF=none mk_crate "$K" bad x plain
 LIBF=yes mk_crate "$OS" . x ok_root
-# Never targets: a vendored crate and a build directory.
-mkdir -p "$K/vendor/dep/fuzz/fuzz_targets" "$K/target/fuzz/fuzz_targets"
+# Never targets: a vendored crate, a build directory, and a helper module
+# beside explicit [[bin]] entries.
+mkdir -p "$K/vendor/dep/fuzz/fuzz_targets" "$K/target/fuzz/fuzz_targets" "$K/withbin/fuzz/fuzz_targets"
 for d in "$K/vendor/dep/fuzz" "$K/target/fuzz"; do
   printf '[dependencies]\nlibfuzzer-sys = "0.4"\n' >"$d/Cargo.toml"; echo "fn main() {}" >"$d/fuzz_targets/ghost.rs"
 done
+printf '[package]\nname = "wb-fuzz"\nversion = "0.0.0"\n[dependencies]\nlibfuzzer-sys = "0.4"\n[[bin]]\nname = "declared"\npath = "fuzz_targets/declared.rs"\n' >"$K/withbin/fuzz/Cargo.toml"
+echo "fn main() {}" >"$K/withbin/fuzz/fuzz_targets/declared.rs"
+echo "pub fn helper() {}" >"$K/withbin/fuzz/fuzz_targets/common.rs"
+seed "$K/withbin/fuzz" declared
 
 # run <args...>: fuzz.sh in the fake workshop; output in $OUT, status in $RC, seconds in $SECS.
 ENVX=()
@@ -163,8 +168,8 @@ tree() { (cd "$WS" && find kernel os -type f -printf '%p %s\n' | sort); }
 # ---- 1. discovery -------------------------------------------------------------
 run --list
 expect "list" 0 0
-want=$'kernel/bad::plain\nkernel/kernel-core::buildfail_x\nkernel/kernel-core::crash_decode\nkernel/kernel-core::hang_loop\nkernel/kernel-core::ok_parse\nos::ok_root'
-[ "$OUT" = "$want" ] || bad "list: wrong targets (vendor and target directories must be ignored): $OUT"
+want=$'kernel/bad::plain\nkernel/kernel-core::buildfail_x\nkernel/kernel-core::crash_decode\nkernel/kernel-core::hang_loop\nkernel/kernel-core::ok_parse\nkernel/withbin::declared\nos::ok_root'
+[ "$OUT" = "$want" ] || bad "list: wrong targets (vendor, target, and undeclared helpers must be ignored): $OUT"
 run --list --repo os
 [ "$OUT" = "os::ok_root" ] || bad "list --repo os: $OUT"
 

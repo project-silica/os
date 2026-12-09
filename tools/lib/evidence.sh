@@ -5,7 +5,7 @@
 # harness that runs it, the emulator and firmware it boots on. Run again on
 # the same inputs it says the same thing, and the second run buys nothing.
 # So each check (a "unit": a suite, one guest boot, one self-test, an
-# instruction count, the Linux baseline) names its inputs, and a unit that
+# instruction count, a benchmark sample) names its inputs, and a unit that
 # passed on exactly these inputs is not run: its results are read back.
 # Change a file a unit depends on and it runs; change one it does not
 # depend on and it does not.
@@ -366,7 +366,7 @@ plan_summary() {
 }
 
 # A unit whose result is a file of values (an instruction count, a
-# benchmark's samples, the Linux baseline) instead of test results:
+# benchmark's samples) instead of test results:
 #   kept <unit> <input>...   sets EV_KEY, EV_TEXT and EV_FILE (where the
 #                            values are stored); succeeds when they are
 #                            there and FRESH is not set
