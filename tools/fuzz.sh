@@ -80,6 +80,7 @@ discover() {
       for f in "$fd"/fuzz_targets/*.rs; do
         [ -f "$f" ] || continue
         name=$(basename "$f" .rs)
+        grep -qE "^name[[:space:]]*=[[:space:]]*\"$name\"" "$m" || continue
         if [ "$crate" = . ]; then id="$r::$name"; else id="$r/$crate::$name"; fi
         printf '%s\t%s\t%s\t%s\n' "$id" "$r" "$fd" "$name"
       done

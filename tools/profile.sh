@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Profile of one kernel path (spec/TESTING.md section 4.1).
-#   profile.sh [--bench <name>] [--kvm] [--system|--fs] [--times <n>] [--per <n>] [--top <n>] [--lines]
+#   profile.sh [--bench <name>] [--kvm] [--roofline] [--system|--fs|--fs-meta] [--times <n>] [--per <n>] [--top <n>] [--lines]
 #              [--kernel <dir>] [--count] [--out <dir>] [--image <disk image>]
 #
 # Builds the x86_64 image whose root task runs "bench=<name>[:<times>]"
@@ -49,7 +49,7 @@
 # Exit 0, or 2 on a setup error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-fsprof=1 mode=ipc per=22000 top=40 lines=0 kvm=0 times="" count=0 out=$OUTBASE/profile image="" system=0
+fsprof=1 mode=ipc per=22000 top=40 lines=0 kvm=0 roofline=0 times="" count=0 out=$OUTBASE/profile image="" system=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bench) mode=$2; shift 2 ;;
@@ -57,6 +57,7 @@ while [ $# -gt 0 ]; do
     --fs) system=2; kvm=1; shift ;;
     --fs-meta) system=2; kvm=1; fsprof=meta; shift ;;
     --kvm) kvm=1; shift ;;
+    --roofline) roofline=1; kvm=1; shift ;;
     --times) times=$2; shift 2 ;;
     --per) per=$2; shift 2 ;;
     --top) top=$2; shift 2 ;;
@@ -80,6 +81,38 @@ if [ $kvm = 1 ]; then
   command -v perf >/dev/null || die "perf is not installed"
   [ -w /dev/kvm ] || die "KVM is not available"
   sudo -n true 2>/dev/null || die "--kvm needs passwordless sudo for perf (guest samples are privileged)"
+  if [ $roofline = 1 ]; then
+    events="cycles:G,instructions:G,cache-misses:G,branch-misses:G,dTLB-load-misses:G"
+    if [ $system = 2 ]; then
+      until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" "fsbench: profile end"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    elif [ $system = 1 ]; then
+      until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" '^BENCH blk_read4k_qd1 '; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    else
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1
+      wait "$q"
+    fi
+    grep -a '^BENCH ' "$out/serial" | tr -d '\r' || true
+    awk -F, '
+      $1 ~ /^[0-9]+$/ { v[$3] = $1 + 0 }
+      END {
+        c = v["cycles:G"]; i = v["instructions:G"]
+        cm = v["cache-misses:G"]; bm = v["branch-misses:G"]; tm = v["dTLB-load-misses:G"]
+        printf "ROOFLINE cycles=%d instructions=%d ipc=%.2f cache_mpki=%.2f branch_mpki=%.2f dtlb_mpki=%.2f\n",
+          c, i, (c > 0 ? i / c : 0), (i > 0 ? cm * 1000 / i : 0), (i > 0 ? bm * 1000 / i : 0), (i > 0 ? tm * 1000 / i : 0)
+      }' "$out/roofline.csv"
+    sudo -n rm -f "$out/roofline.csv"
+    exit 0
+  fi
   if [ $system = 2 ]; then
     img=$(build_system_image x86_64 "$out/build.log" "checks=fsbench off=netd bench fsbench.profile=$fsprof") || die "image build failed (log: $out/build.log)"
     gptdisk=$(host_tool gptdisk "$out/build.log") || die "no gptdisk"
@@ -107,6 +140,38 @@ if [ $kvm = 1 ]; then
     sleep 0.05
   done
   [ -n "$pid" ] || { wait "$q"; die "QEMU did not start (log: $out/qemu.log)"; }
+  if [ $roofline = 1 ]; then
+    events="cycles:G,instructions:G,cache-misses:G,branch-misses:G,dTLB-load-misses:G"
+    if [ $system = 2 ]; then
+      until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" "fsbench: profile end"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    elif [ $system = 1 ]; then
+      until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" '^BENCH blk_read4k_qd1 '; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    else
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1
+      wait "$q"
+    fi
+    grep -a '^BENCH ' "$out/serial" | tr -d '\r' || true
+    awk -F, '
+      $1 ~ /^[0-9]+$/ { v[$3] = $1 + 0 }
+      END {
+        c = v["cycles:G"]; i = v["instructions:G"]
+        cm = v["cache-misses:G"]; bm = v["branch-misses:G"]; tm = v["dTLB-load-misses:G"]
+        printf "ROOFLINE cycles=%d instructions=%d ipc=%.2f cache_mpki=%.2f branch_mpki=%.2f dtlb_mpki=%.2f\n",
+          c, i, (c > 0 ? i / c : 0), (i > 0 ? cm * 1000 / i : 0), (i > 0 ? bm * 1000 / i : 0), (i > 0 ? tm * 1000 / i : 0)
+      }' "$out/roofline.csv"
+    sudo -n rm -f "$out/roofline.csv"
+    exit 0
+  fi
   if [ $system = 2 ]; then
     until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
     sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
@@ -136,6 +201,38 @@ if [ $kvm = 1 ]; then
   # --fs: user mode by function too. The benchmark is linked at 0x40000000
   # and every other program at 0x400000; while it runs, the filesystem
   # service is the only other program at work.
+  if [ $roofline = 1 ]; then
+    events="cycles:G,instructions:G,cache-misses:G,branch-misses:G,dTLB-load-misses:G"
+    if [ $system = 2 ]; then
+      until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" "fsbench: profile end"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    elif [ $system = 1 ]; then
+      until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1 &
+      p=$!
+      until serial_has "$out/serial" '^BENCH blk_read4k_qd1 '; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
+      sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
+      wait "$q"
+    else
+      sudo -n perf stat -x, -e "$events" -p "$pid" -o "$out/roofline.csv" >/dev/null 2>&1
+      wait "$q"
+    fi
+    grep -a '^BENCH ' "$out/serial" | tr -d '\r' || true
+    awk -F, '
+      $1 ~ /^[0-9]+$/ { v[$3] = $1 + 0 }
+      END {
+        c = v["cycles:G"]; i = v["instructions:G"]
+        cm = v["cache-misses:G"]; bm = v["branch-misses:G"]; tm = v["dTLB-load-misses:G"]
+        printf "ROOFLINE cycles=%d instructions=%d ipc=%.2f cache_mpki=%.2f branch_mpki=%.2f dtlb_mpki=%.2f\n",
+          c, i, (c > 0 ? i / c : 0), (i > 0 ? cm * 1000 / i : 0), (i > 0 ? bm * 1000 / i : 0), (i > 0 ? tm * 1000 / i : 0)
+      }' "$out/roofline.csv"
+    sudo -n rm -f "$out/roofline.csv"
+    exit 0
+  fi
   if [ $system = 2 ]; then
     for p in fsd fsbench; do
       nm -n -C --defined-only "$(art_dir x86_64)/system/$p.elf" | awk -v p=$p '$2 ~ /^[tTwW]$/ { a = $1; $1 = ""; $2 = ""; sub(/^  /, ""); gsub(/ /, "_"); print a "\t" p ":" $0 }'
