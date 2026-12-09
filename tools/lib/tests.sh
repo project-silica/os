@@ -2815,11 +2815,21 @@ run_install() {
   [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
   if [ -z "$bad" ]; then
     serial=$(logfile "$suite" $name.boot)
-    boot_until "$serial" 60 '^slots: the system came up on slot 0' '^fsd: volume mounted' -- --arch "$arch" --image "$blank" --smp 2 \
-      || bad="the installed disk did not boot alone into its system and volume: $(tr -d '\r' <"$serial" | grep -aE '^(ERROR|loader: |slots: |fsd: )' | tail -1 | cut -c1-140)"
+    # Leave the install medium ($img) attached alongside the newly installed disk ($blank):
+    # both carry a Silica data partition, and fsd must mount the booted disk's by GPT GUID.
+    boot_until "$serial" 60 '^slots: the system came up on slot 0' '^fsd: volume mounted' -- --arch "$arch" --image "$blank" --disk "$img" --smp 2 \
+      || bad="the installed disk did not boot with the install medium attached: $(tr -d '\r' <"$serial" | grep -aE '^(ERROR|loader: |slots: |fsd: )' | tail -1 | cut -c1-140)"
     text=$(tr -d '\r\0' <"$serial")
     [ -n "$bad" ] || grep -qx 'loader: booting slot 0' <<<"$text" || bad="the installed disk's loader did not boot slot 0"
     [ -n "$bad" ] || grep -q '^fsd: new volume on partition' <<<"$text" || bad="the installed disk's data partition was not given a volume"
+    if [ -z "$bad" ]; then
+      local booted_disk part_id
+      booted_disk=$(sed -n 's/^slots: slot 0 of disk 0x\([0-9a-f]\+\) runs.*/\1/p' <<<"$text" | head -1)
+      part_id=$(sed -n 's/^fsd: new volume on partition 0x\([0-9a-f]\+\).*/\1/p' <<<"$text" | head -1)
+      if [ -z "$booted_disk" ] || [ -z "$part_id" ] || [ $(( 0x$part_id >> 8 )) -ne $(( 0x$booted_disk )) ]; then
+        bad="fsd mounted partition 0x${part_id:-?} instead of booted disk 0x${booted_disk:-?}"
+      fi
+    fi
     [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
   fi
   if [ -z "$bad" ]; then record pass "$suite" $name
