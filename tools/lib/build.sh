@@ -466,6 +466,18 @@ build_server_image() {
   echo "$out/server.img"
 }
 
+# build_desktop_image <arch> <log> [words]: the production M6 desktop image
+# (zero `harness`, verified <= 128 MiB by tools/size.sh). Kept as desktop.img
+# in the kernel's artifacts. Prints its path.
+build_desktop_image() {
+  local arch=$1 log=$2 words=${3:-} img out
+  img=$(IMAGE_PROFILE=server build_system_image "$arch" "$log" "checks=${words:+ $words}") || return 1
+  [ -z "$words" ] || { echo "$img"; return 0; }
+  out=$(art_dir "$arch")
+  [ "$img" = "$out/desktop.img" ] || { put "$img" "$out/desktop.img" && put "$img.entries" "$out/desktop.img.entries" && put "$img.files" "$out/desktop.img.files" && put "$img.programs" "$out/desktop.img.programs" && put "$img.services" "$out/desktop.img.services" && put "$img.packed" "$out/desktop.img.packed"; } || return 1
+  echo "$out/desktop.img"
+}
+
 # core_text <image> <out file>: the code a machine started from the server
 # <image> holds resident before any device is found (spec/INVARIANTS.md
 # section 2, "kernel + core servers resident text"): the executable
