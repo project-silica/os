@@ -709,7 +709,7 @@ suite_bench() {
   local s=bench log l rest id rc n=0
   local -a args=()
   # Holding nothing (a milestone's exit): Silica measured again. Linux is
-  # locked (bench/reference.tsv) and is not booted by any tier.
+  # Hardware-limit + self-ratchet benchmarks (bench/ratchet.tsv).
   [ "$FRESH" != 1 ] || args=(--fresh)
   # Never disturb an active graphical desktop during --deep: run instruction
   # counts only (zero sudo, zero host_tune/host_shield) unless explicitly opted in.
