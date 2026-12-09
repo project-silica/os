@@ -1,160 +1,97 @@
 #!/usr/bin/env bash
-# Benchmarks against Linux (spec/TESTING.md section 4).
-#   bench.sh [--runs <n>] [--only <prefix,...>] [--fresh] [--now] [--linux] [--out <results.json>] [--update-ratchet]
+# Hardware-limit & self-ratchet benchmarks (spec/VERIFICATION.md section 3).
+#   bench.sh [--runs <n>] [--only <prefix,...>] [--fresh] [--now] [--out <results.json>] [--update-ratchet]
 #   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] [--steps] --compare <kernel>[,<kernel>...]
 #   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] --sweep NAME=value[,value...]
-# The last two put several kernels side by side instead of Silica beside
-# Linux (see "variants" below): the question "did this change, which of
-# these designs, which commit of this range, or which value of this
-# constant, made the kernel faster" asked of the machine once, for as many
-# kernels as there are candidates.
 #
-# What is measured, and what is not (spec/TESTING.md 4.1, "Linux is locked"
-# and "Measured once"):
-# - Silica is compared with Linux's final numbers in bench/reference.tsv
-#   (Linux at its best over the clean sessions that were run), and its
-#   target on every metric is MARGIN percent better than that. Every boot
-#   of a run is Silica's; a metric with no number there is held by its
-#   ratchet. --linux is the owner's instrument for a decision about that
-#   file.
-# - The instruction counts are a function of the kernel's source: counted
-#   when it changed, all eight boots at once.
-# - Silica's timings come in three groups with their own boots: the kernel
-#   paths (the benchmark image: the kernel repository) and the devices
-#   (blk_*, net_*: the system image, plain and confined: the kernel and the
-#   system), and the server (http_*, tcp_*, boot_server: the system image's
-#   httpd on a tap, measured from the host by host-tools' tcpbench, the
-#   Linux baseline's server likewise: boot_server below). A group whose
-#   sources did not change is not booted: its results
-#   are kept under its inputs (lib/evidence.sh) and read back.
-# - --only blk,net (prefixes of metric names) measures and judges those
-#   metrics alone, booting only the images that report them.
-# So a run after a change to a driver boots the system image ten times and
-# nothing else; a run of an unchanged tree boots nothing and prints the
-# results it has. --fresh measures Silica's groups again whatever is kept.
-# The timed boots take the machine over (turbo off, eight processors busy,
-# a real-time echo on a ninth): with someone at its desktop they are not
-# started unless --now says to.
+# Silica measures itself against the physical limits of the hardware given to
+# it and against its own best (bench/ratchet.tsv), never against Linux.
 #
-# Builds the Silica benchmark image (the kernel's root task run with "bench"
-# on its command line) and boots it --runs times (default 5) on pinned host
-# processors (with --linux, the Linux baseline image as well: tools/lib/linux.sh,
-# from the pinned source in bench/linux, alternately, Silica first). A guest prints
-#     BENCH <metric> <number> <unit>     one line per metric, then
-#     BENCH DONE
-# and the host stamps the firmware's "BdsDxe: starting" and "BENCH MARK
-# userspace" for the boot time (the operating system's part of it). A metric's
-# value is the median over the runs; its noise is the median absolute
-# deviation; the noise of a ratio to Linux combines both systems' deviations.
+# - Instruction counts (insns_*) are a function of the kernel's source: counted
+#   when it changed, host-independent.
+# - Timed measurements come in four groups with their own boots: kernel paths,
+#   devices (blk_*, net_*, spawn*), server (http_*, tcp_*, boot_server), and
+#   filesystem (fs_*). A group whose inputs did not change is read back from
+#   evidence (lib/evidence.sh); --fresh measures again.
+# - --only <prefix,...> measures and judges those metrics alone.
+# - Timed boots are skipped when an active desktop session is present unless
+#   --now is passed.
 #
-# Each metric below has a gate against Linux and the milestone it applies
-# from (the MILESTONE file in the workshop root). Every metric with a Linux
-# equivalent has a target MARGIN percent better than Linux's locked number
-# (a ratio to it of at most 1 - MARGIN/100; a metric whose own limit is
-# stricter keeps that): the margin is wider than Linux moves from one
-# session to the next on this host, so a result at its target is ahead of
-# Linux without Linux being booted to say so. A gate fails when the ratio
-# is above its limit by more than the noise of Silica's runs. Before its
-# milestone a missing value is a SKIP line, from it an ERROR; a measured
-# result that misses its gate or its ratchet is an ERROR at every milestone.
-# Every metric is also a ratchet: bench/ratchet.tsv keeps the best ratio to
-# Linux (or the best value where Linux has no equivalent), and a result
-# worse than that by more than three times the noise is an ERROR.
-# --update-ratchet records improvements in that file, to be committed with
-# the change that earned them. Timings are gated only under KVM; under TCG
-# they are printed and recorded.
+# Each metric below has a hardware-limit gate (min/max, or none for pure
+# self-ratchet) and the milestone it applies from (MILESTONE in the workshop
+# root). Every metric is also held by bench/ratchet.tsv (Silica's own best
+# value per metric, host-aware for timings and "-" for instruction counts and
+# scaling factors): a regression worse than its best by more than noise +
+# repeat tolerance is an ERROR. --update-ratchet records improvements.
 #
-# Open gaps (bench/open.tsv): a shortfall that is known and not yet closed,
-# one line "<metric> <linux|ratchet> <bound> <host> <why>" (tabs), added by
-# a commit that says why and never by this tool. While a metric is no worse
-# than its bound the miss is an OPEN line, not an ERROR, so the run's
-# status says whether anything got worse, and the debt stays in view: every
-# run lists it. Worse than the bound is an ERROR again. A milestone is not
-# declared over an open gap: with SILICA_MILESTONE set (how the next
-# milestone's gates are checked) a gap of a metric due by then is an ERROR.
-# --update-ratchet tightens a bound that improved and drops a gap that closed.
+# Open gaps (bench/open.tsv): "<metric> <ratchet|limit> <bound> <host> <why>".
+# While no worse than its bound a miss is OPEN, not ERROR; with
+# SILICA_MILESTONE set, no milestone is declared over an open gap due by then.
 #
-# Output: one line per metric, one ERROR: bench::<metric>: line per failure,
-# one OPEN: bench: <metric>: line per open gap,
-# a "behind Linux" line naming every metric still slower than Linux (a
-# scaling factor, unit x, is not one: its throughputs are; the
-# system is not finished while there is one), last line
-# RESULT: pass=<n> fail=<n> skipped=<n> time=<s>.
-# Exit: 0 pass, 1 a gate failed, 2 usage or setup error, 3 Linux baseline unavailable.
+# Exit: 0 pass, 1 a gate failed, 2 usage or setup error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 . "$TOOLS/lib/evidence.sh"
-. "$TOOLS/lib/linux.sh"
 start=$SECONDS
 export LC_ALL=C
 
 # name unit better gate limit from-milestone [repeat]
 #   repeat: how far, in percent of its best, a timing may sit from one session
-#   to the next on a host held still (default 1). The two timer metrics are
-#   how promptly the host wakes a virtual processor more than anything Silica
-#   does: three sessions of one kernel read 830, 937 and 995 ns (median) and
-#   7.4, 9.9 and 8.4 us (p99), so their ratchets allow 25% and 40%; the gate
-#   against Linux, measured in the same session, is what holds them.
-#   gate: win  ours/linux strictly below limit     le   ours/linux at most limit
-#         min  ours at least limit (no Linux value needed)
-#         max  ours at most limit                  none ratchet only
-#   A new metric with a number in bench/reference.tsv takes win or le; one
-#   without takes none, min or max, and its ratchet holds it from its first
-#   measurement.
-METRICS='ipc_roundtrip ns lower win 0.5 2
-ctx_switch ns lower le 1 2
-boot_userspace ms lower win 1 2
-timer_overshoot_p99 ns lower le 1 2 40
-ipc_pairs1 ops/s higher le 1 2
-ipc_pairs8 ops/s higher le 1 2
+#   to the next on a host held still (default 1).
+#   gate: min  ours at least limit
+#         max  ours at most limit
+#         none ratchet only (held by Silica's own best in bench/ratchet.tsv)
+METRICS='ipc_roundtrip ns lower none 0 2
+ctx_switch ns lower none 0 2
+boot_userspace ms lower none 0 2
+timer_overshoot_p99 ns lower none 0 2 40
+ipc_pairs1 ops/s higher none 0 2
+ipc_pairs8 ops/s higher none 0 2
 ipc_scaling x higher min 7 2
-ipc_cross_pairs1 ops/s higher le 1 2
-ipc_cross_pairs4 ops/s higher le 1 2
+ipc_cross_pairs1 ops/s higher none 0 2
+ipc_cross_pairs4 ops/s higher none 0 2
 ipc_cross_scaling x higher min 3.5 2
-page_fault ns lower le 1 2
-null_syscall ns lower le 1 2
-ipc_roundtrip_p99 ns lower le 1 2
-ctx_switch_p99 ns lower le 1 2
-timer_overshoot ns lower le 1 2 25
+page_fault ns lower none 0 2
+null_syscall ns lower none 0 2
+ipc_roundtrip_p99 ns lower none 0 2
+ctx_switch_p99 ns lower none 0 2
+timer_overshoot ns lower none 0 2 25
 insns_null_syscall insns lower none 0 2
 insns_ipc_roundtrip insns lower none 0 2
 insns_ctx_switch insns lower none 0 2
 insns_page_fault insns lower none 0 2
 insns_notify_roundtrip insns lower none 0 2
-blk_read4k_qd1 ns lower le 1 3
-blk_read4k_qd1_p99 ns lower le 1 3
-blk_read4k_qd32 ops/s higher le 1 3
-blk_read4k_qd1_confined ns lower le 1 3
-blk_read4k_qd1_p99_confined ns lower le 1 3
-blk_read4k_qd32_confined ops/s higher le 1 3
-net_rtt ns lower le 1 3
-net_rtt_p99 ns lower le 1 3
-net_tx frames/s higher le 1 3
-net_rtt_confined ns lower le 1 3
-net_rtt_p99_confined ns lower le 1 3
-net_tx_confined frames/s higher le 1 3
-spawn ns lower win 1 3
-spawn_p99 ns lower le 1 3
-sched_latency_p999 ns lower le 1 3 40
-sched_latency_max ns lower le 1 3 40
-http_p50 ns lower le 1 4
-http_p99 ns lower le 1 4
-tcp_cpu_gb ms lower le 1 4
-boot_server ms lower win 1 4
+blk_read4k_qd1 ns lower none 0 3
+blk_read4k_qd1_p99 ns lower none 0 3
+blk_read4k_qd32 ops/s higher none 0 3
+blk_read4k_qd1_confined ns lower none 0 3
+blk_read4k_qd1_p99_confined ns lower none 0 3
+blk_read4k_qd32_confined ops/s higher none 0 3
+net_rtt ns lower none 0 3
+net_rtt_p99 ns lower none 0 3
+net_tx frames/s higher none 0 3
+net_rtt_confined ns lower none 0 3
+net_rtt_p99_confined ns lower none 0 3
+net_tx_confined frames/s higher none 0 3
+spawn ns lower none 0 3
+spawn_p99 ns lower none 0 3
+sched_latency_p999 ns lower none 0 3 40
+sched_latency_max ns lower none 0 3 40
+http_p50 ns lower none 0 4
+http_p99 ns lower none 0 4
+tcp_cpu_gb ms lower none 0 4
+boot_server ms lower none 0 4
 fs_open_read_close ns lower max 2000 5
 fs_write4k_sync_p99 ns lower none 0 5
 fs_metadata_ops ops/s higher min 400000 5'
 
-runs=5 out="" update=0 compare="" sweep="" only="" relinux=0 aa=0 steps=0 now=0
-# How much better than Linux's locked number Silica's target is, in percent.
-MARGIN=15
+runs=5 out="" update=0 compare="" sweep="" only="" aa=0 steps=0 now=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --runs) [ $# -ge 2 ] || die "--runs needs a value"; runs=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || die "--out needs a file"; out=$2; shift 2 ;;
     --update-ratchet) update=1; shift ;;
     --only) [ $# -ge 2 ] || die "--only needs metric prefixes"; only=$2; shift 2 ;;
-    --linux) relinux=1; shift ;;
     --now) now=1; shift ;;
     --fresh) FRESH=1; shift ;;
     --compare) [ $# -ge 2 ] || die "--compare needs commits of the kernel repository, a range of them, or kernel checkouts"; compare=$2; shift 2 ;;
@@ -169,7 +106,6 @@ command -v jq >/dev/null || die "jq is not installed (run tools/init.sh)"
 
 OS=$(checkout_of os)
 RATCHET=$OS/bench/ratchet.tsv
-REFERENCE=$OS/bench/reference.tsv
 OPEN=$OS/bench/open.tsv
 ms=$(milestone)
 mkdir -p "$LOGS/bench"
@@ -515,9 +451,7 @@ if [ -z "$compare$sweep" ]; then
     "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)")
   IN_KERNEL=(repo+:kernel crate:os:silica-image "${MACHINE[@]}" "runs:$runs" "file:${SILICA_BENCH_IMG:-}")
   IN_IO=(repo+:system repo+:kernel path:os:bench/net crate:os:silica-image "${MACHINE[@]}" "runs:$runs")
-  do_linux=0 do_kernel=0 do_io=0 do_counts=0 do_server=0 do_fs=0
-  # The baseline image is built for the owner's --linux alone.
-  do_linux=$relinux
+  do_kernel=0 do_io=0 do_counts=0 do_server=0 do_fs=0
   kept bench.kernel "${IN_KERNEL[@]}" || do_kernel=$need_kernel; f_kernel=$EV_FILE k_kernel=$EV_KEY t_kernel=$EV_TEXT
   kept bench.io "${IN_IO[@]}" || do_io=$need_io; f_io=$EV_FILE k_io=$EV_KEY t_io=$EV_TEXT
   IN_SERVER=(repo+:system repo+:kernel crate:os:silica-image crate:os:silica-host fn:boot_server "${MACHINE[@]}" "runs:$runs")
@@ -526,7 +460,7 @@ if [ -z "$compare$sweep" ]; then
   kept bench.fs "${IN_FS[@]}" || do_fs=$need_fs; f_fs=$EV_FILE k_fs=$EV_KEY t_fs=$EV_TEXT
   kept bench.counts "${IN_COUNTS[@]}" "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)" || do_counts=$need_counts; f_counts=$EV_FILE k_counts=$EV_KEY t_counts=$EV_TEXT
 
-  silica="" silica_sys="" linux=""
+  silica="" silica_sys=""
   if [ $do_kernel = 1 ]; then
     log=$LOGS/bench/build.silica.log
     # $SILICA_BENCH_IMG names a ready-made Silica image (used by the tool's own test).
@@ -538,9 +472,8 @@ if [ -z "$compare$sweep" ]; then
     log=$LOGS/bench/build.silica-system.log
     silica_sys=$(build_system_image x86_64 "$log" "checks=spawn,block,net off=netd bench") && [ -f "$silica_sys" ] || { err "cannot build the Silica system image (log: $log)"; quit 2; }
   fi
-  if [ $do_server = 1 ] || { [ $do_linux = 1 ] && [ $need_server = 1 ]; }; then
-    # The server benchmarks: httpd on the stack at the address the Linux
-    # baseline's server takes, and the host's end.
+  if [ $do_server = 1 ]; then
+    # The server benchmarks: httpd on the stack, measured from the host by tcpbench.
     log=$LOGS/bench/build.silica-server.log
     silica_srv=$(build_system_image x86_64 "$log" "checks=http httpd.quit=allowed netd.address=$srvguest/24 netd.router=$srvhost") && [ -f "$silica_srv" ] \
       || { err "cannot build the Silica server image (log: $log)"; quit 2; }
@@ -555,27 +488,12 @@ if [ -z "$compare$sweep" ]; then
       || { err "cannot build the Silica filesystem image (log: $log)"; quit 2; }
     gptdisk=$(host_tool gptdisk "$log") || { err "cannot build gptdisk (log: $log)"; quit 2; }
   fi
-  if [ $do_linux = 1 ] && [ $need_server = 1 ]; then
-    log=$LOGS/bench/build.linux-server.log
-    linux_srv=$(build_linux "$log" server) || { err "cannot build the Linux server image (log: $log)"; quit 2; }
-  fi
-  if [ $do_linux = 1 ]; then
-    log=$LOGS/bench/build.linux.log
-    linux=$(build_linux "$log"); rc=$?
-    if [ $rc = 3 ]; then
-      echo "ERROR: bench::baseline: Linux baseline unavailable: $(tail -n 1 "$log") (log: $log)"
-      echo "RESULT: pass=0 fail=1 skipped=0 time=$((SECONDS - start))"; exit 3
-    elif [ $rc != 0 ]; then
-      err "cannot build the Linux baseline image: $(grep -m1 -iE 'error' "$log" | cut -c1-160) (log: $log)"; quit 2
-    fi
-  fi
   # The counts first: they are not timings, and use every processor.
   [ $do_counts = 0 ] || { count_start silica; wait; count_finish silica "$RUN/counts.values" || quit 1; keep bench.counts "$k_counts" "$t_counts" "$RUN/counts.values"; }
-  if [ $((do_kernel + do_io + do_linux + do_server + do_fs)) -gt 0 ]; then
+  if [ $((do_kernel + do_io + do_server + do_fs)) -gt 0 ]; then
     hold_host
     [ -n "$stubbed" ] || net_up || echo "bench: no network benchmarks (the tap and the host's echo need passwordless sudo and a spare processor)"
     watch_start
-    # Alternately, Silica first: what the host does meanwhile falls on both.
     for ((i = 1; i <= runs; i++)); do
       [ $do_kernel = 0 ] || boot silica "$silica" "$i" kernel
       if [ $do_io = 1 ]; then
@@ -586,11 +504,6 @@ if [ -z "$compare$sweep" ]; then
       if [ $do_fs = 1 ]; then
         rm -f "$RUN/fs.disk" && "$gptdisk" "$RUN/fs.disk" data 256 >/dev/null || { err "gptdisk failed"; quit 2; }
         bootdisk=$RUN/fs.disk boot silica-fs "$silica_fs" "$i" fs plain fs
-      fi
-      if [ $do_linux = 1 ]; then
-        [ -n "$stubbed" ] || boot linux-confined "$linux" "$i" linuxnow iommu confined
-        boot linux "$linux" "$i" linuxnow plain
-        [ -z "${linux_srv:-}" ] || boot_server linux-server "$linux_srv" "$i" linuxnow
       fi
     done
     watch_end
@@ -813,23 +726,8 @@ host=${host:-unknown}
 # Values measured with the host held still do not compare with values from
 # the same machine left to its own frequency policy: a different host.
 [ "$tuned" = yes ] && host=$host+tuned
-# Linux: the locked numbers for this host (bench/reference.tsv; "-" there
-# is any host: the tool's own test). No line for this host, no comparison.
-[ -f "$REFERENCE" ] && awk -F'\t' -v h="$host" '$1 !~ /^#/ && NF >= 4 && ($4 == h || $4 == "-") { print $1, $2, $3 }' "$REFERENCE" >"$RUN/linux.values"
-[ -f "$RUN/linux.values" ] || : >"$RUN/linux.values"
-if [ $relinux = 1 ] && [ -s "$RUN/linuxnow.values" ]; then
-  # Asked for: what Linux measures now, beside what is locked. Nothing is judged by it.
-  while read -r name unit _; do
-    read -r ln _ <<<"$(stat linuxnow "$name")"; read -r ll _ <<<"$(stat linux "$name")"
-    if [ -n "${ln:-}" ] && [ -n "${ll:-}" ]; then
-      awk -v n="$name" -v a="$ln" -v b="$ll" -v u="$unit" 'BEGIN { printf "bench: Linux now, %s %.5g %s against %.5g locked (%+.1f%%)\n", n, a, u, b, (a - b) / b * 100 }'
-    elif [ -n "${ln:-}" ]; then
-      printf 'bench: Linux now, %s %s %s (not locked in reference.tsv)\n' "$name" "$ln" "$unit"
-    fi
-  done <<<"$METRICS"
-fi
 
-# open_row <metric> <linux|ratchet>: "<bound> <host>" of an open gap, if there is one.
+# open_row <metric> <ratchet|limit>: "<bound> <host>" of an open gap, if there is one.
 open_row() { [ -f "$OPEN" ] && awk -F'\t' -v m="$1" -v k="$2" '$1 == m && $2 == k { print $3, $4; exit }' "$OPEN"; }
 # A milestone is not declared over an open gap of a metric due by then.
 declaring() { [ -n "${SILICA_MILESTONE:-}" ] && [ "$ms" -ge "$1" ]; }
@@ -839,76 +737,30 @@ opened() { # opened <metric> <kind> <now> <bound> <message>: a known gap, no wor
   open_now[$1,$2]=$3; skipped=$((skipped + 1)); openlist="$openlist $1"
 }
 
-behind="" tied="" openlist="" results=() newratchet=$RUN/ratchet.tsv
-printf '# Best result per metric (tools/bench.sh --update-ratchet). vs-linux: ours/linux for\n# lower-is-better metrics, linux/ours otherwise, then the best value and the host it\n# was measured on; value: the metric itself.\n' >"$newratchet"
+openlist="" results=() newratchet=$RUN/ratchet.tsv
+printf '# Best Silica result per metric (tools/bench.sh --update-ratchet).\n# Columns (tab-separated): metric  best_value  value  host\n# host is "-" for host-independent metrics (instruction counts, scaling ratios),\n# or the tuned host model for timed hardware measurements.\n' >"$newratchet"
 while read -r name unit better gate limit from repeat; do
   # A metric this run does not judge keeps the ratchet it has.
   wanted "$name" || { ratchet_row "$name" >>"$newratchet"; continue; }
   read -r o omad <<<"$(stat silica "$name")"
-  read -r l lmad <<<"$(stat linux "$name")"
   if [ -z "${o:-}" ]; then ratchet_row "$name" >>"$newratchet"; enforce "$name" "$from" "Silica reported no value"; continue; fi
   judged[$name]=1
-  ratio="" rnoise=0
-  if [ -n "${l:-}" ]; then
-    ratio=$(awk -v o="$o" -v l="$l" -v b="$better" 'BEGIN { if (b == "lower") { if (l > 0) print o / l } else if (o > 0) print l / o }')
-    [ -z "$ratio" ] || rnoise=$(awk -v r="$ratio" -v o="$o" -v m="$omad" -v l="$l" -v n="${lmad:-0}" 'BEGIN { print 3 * r * (m / o + n / l) }')
-  fi
   desc="silica $(fmt "$o") $unit (noise $(fmt "$omad"))"
-  [ -n "${l:-}" ] && desc="$desc, linux $(fmt "$l") $unit${ratio:+, ratio $(fmt "$ratio")}"
-  # The target: MARGIN percent better than Linux, or the metric's own limit
-  # where that is stricter.
-  case "$gate" in win|le) limit=$(awk -v x="$limit" -v m="$MARGIN" 'BEGIN { t = 1 - m / 100; print (x < t ? x : t) }') ;; esac
-  results+=("$(jq -cn --arg n "$name" --arg u "$unit" --argjson o "$o" --argjson mad "$omad" --arg l "${l:-}" --arg r "$ratio" \
-    '{key: $n, value: {unit: $u, silica: $o, noise: $mad, linux: (if $l == "" then null else ($l | tonumber) end), ratio: (if $r == "" then null else ($r | tonumber) end)}}')")
-  # A scaling factor (unit x) compares a system with itself, not with the
-  # other: its own gate judges it, and the throughputs it is made of are
-  # compared with Linux directly. Behind Linux is behind its locked number
-  # by more than the noise of Silica's runs; closer than that, tied with it.
-  if [ -n "$ratio" ] && [ "$unit" != x ] && awk -v r="$ratio" 'BEGIN { exit !(r > 1) }'; then
-    if awk -v r="$ratio" -v e="$rnoise" 'BEGIN { exit !(r > 1 + e) }'; then behind="$behind $name ($(fmt "$ratio")x)"
-    else tied="$tied $name ($(fmt "$ratio")x)"; fi
-  fi
+  IFS=$'\t' read -r _ rbest rkind rhost _ <<<"$(ratchet_row "$name")"
+  # Host-independent metrics (instruction counts and scaling ratios) use "-".
+  mhost=$host; [ "$unit" = insns ] || [ "$unit" = x ] && mhost="-"
+  results+=("$(jq -cn --arg n "$name" --arg u "$unit" --argjson o "$o" --argjson mad "$omad" --arg r "${rbest:-}" \
+    '{key: $n, value: {unit: $u, silica: $o, noise: $mad, ratchet: (if $r == "" then null else ($r | tonumber) end)}}')")
   good=1
   case "$gate" in
-    win|le)
-      # "At or better" (le) is judged to the noise of the runs: a ratio the
-      # runs cannot tell from the limit is at it. "Better" (win) is not.
-      if [ -z "$ratio" ]; then enforce "$name" "$from" "no Linux value is locked for this host ($host) in bench/reference.tsv ($desc)"; good=0
-      elif awk -v r="$ratio" -v x="$limit" -v g="$gate" -v e="$rnoise" 'BEGIN { exit !((g == "win") ? (r < x) : (r <= x + e)) }'; then :
-      else
-        good=0; why="$desc, gate: ratio $([ $gate = win ] && echo '<' || echo '<=') $limit"
-        read -r obound _ <<<"$(open_row "$name" linux)"
-        if [ -n "${obound:-}" ] && ! declaring "$from" && awk -v r="$ratio" -v b="$obound" -v e="$rnoise" 'BEGIN { f = b / 100; exit !(r <= b + (e > f ? e : f)) }'; then
-          gated "$name" && opened "$name" linux "$ratio" "$obound" "$why" || miss "$name" "$why"
-        else miss "$name" "$why${obound:+ (an open gap recorded at $(fmt "$obound"): now worse, or a milestone is being declared)}"; fi
-      fi ;;
     min) awk -v o="$o" -v x="$limit" 'BEGIN { exit !(o >= x) }' || { miss "$name" "$desc, gate: at least $limit"; good=0; } ;;
     max) awk -v o="$o" -v x="$limit" 'BEGIN { exit !(o <= x) }' || { miss "$name" "$desc, gate: at most $limit"; good=0; } ;;
   esac
-  # The ratchet. It exists to catch Silica getting slower. On the host that
-  # set it, Silica's own value is the measure: it repeats from session to
-  # session within about 1%, while Linux's, and so the ratio, moves by up to
-  # 5% (ipc_pairs1 Linux 804k to 847k round trips/s across sessions on the
-  # reference host): a ratchet on the best ratio ever seen would keep the
-  # luckiest Linux session and fail later ones at random. On another host,
-  # where values do not compare, the ratio to Linux does.
-  # A metric with a Linux value keeps both: "<best ratio> vs-linux <best
-  # value> <host>". A timing allows at least 1% of its best either way; an
-  # instruction count allows one instruction.
-  IFS=$'\t' read -r _ rbest rkind vbest vhost <<<"$(ratchet_row "$name")"
   floor() { awk -v e="$1" -v b="$2" -v u="$unit" -v p="${repeat:-1}" 'BEGIN { f = (u == "insns") ? 0 : b * p / 100; if (f < 0) f = -f; print (e > f ? e : f) }'; }
-  # (An instruction count is the difference of two boots divided by the
-  # operations of one benchmark; the boots differ by a few hundred
-  # instructions of interrupt timing, which is under 0.1 per operation over
-  # 22,000 operations and about 1 over the page fault's 2,048: one kernel
-  # read 2764, 2765 and 2766 there. So that count allows 2.)
   vnoise=$(awk -v m="$omad" -v u="$unit" -v n="$name" 'BEGIN { print 3 * m + (u == "insns" ? (n == "insns_page_fault" ? 2 : 1) : 0) }')
   vworse=$([ "$better" = lower ] && echo higher || echo lower)
   worse_than() { awk -v n="$1" -v b="$2" -v e="$3" -v w="$4" 'BEGIN { exit !((w == "higher") ? (n > b + e) : (n < b - e)) }'; }
   better_than() { awk -v n="$1" -v b="$2" -v w="$3" 'BEGIN { exit !((w == "higher") ? (n < b) : (n > b)) }'; }
-  # regressed <now> <best> <noise> <worse direction> <message>: a result worse
-  # than its ratchet: an open gap while no worse than its recorded bound
-  # (on the host that recorded it; "-" is any host: a count), else a miss.
   regressed() {
     local obound ohost
     read -r obound ohost <<<"$(open_row "$name" ratchet)"
@@ -916,36 +768,19 @@ while read -r name unit better gate limit from repeat; do
       opened "$name" ratchet "$1" "$obound" "$5"
     else miss "$name" "$5${obound:+ (an open gap recorded at $(fmt "$obound"): now worse, on another host, or a milestone is being declared)}"; fi
   }
-  if [ -n "$ratio" ] && [ "$unit" != x ]; then
-    rkeep=${rbest:-$ratio} vkeep=$o
-    if [ -n "$vbest" ] && [ "$vhost" = "$host" ]; then
-      e=$(floor "$vnoise" "$vbest"); vkeep=$vbest
-      if worse_than "$o" "$vbest" "$e" "$vworse"; then
-        [ $good = 0 ] || regressed "$o" "$vbest" "$vnoise" "$vworse" "regression: silica $(fmt "$o") $unit against its best $(fmt "$vbest") $unit on this host (noise $(fmt "$e")); $desc"; good=0
-      elif better_than "$o" "$vbest" "$vworse"; then vkeep=$o; desc="$desc; better than its best $(fmt "$vbest") on this host"; fi
-    elif [ -n "$rbest" ]; then
-      e=$(floor "$rnoise" "$rbest")
-      if worse_than "$ratio" "$rbest" "$e" higher; then
-        [ $good = 0 ] || miss "$name" "regression: vs-linux $(fmt "$ratio") against the ratchet $(fmt "$rbest") (noise $(fmt "$e")); $desc"; good=0
-      fi
+  keep=${rbest:-$o} keep_host=${rhost:-$mhost}
+  if [ -n "$rbest" ] && { [ -z "$rhost" ] || [ "$rhost" = - ] || [ "$rhost" = "$host" ]; }; then
+    e=$(floor "$vnoise" "$rbest")
+    if worse_than "$o" "$rbest" "$e" "$vworse"; then
+      [ $good = 0 ] || regressed "$o" "$rbest" "$vnoise" "$vworse" "regression: value $(fmt "$o") $unit against its best $(fmt "$rbest") $unit (noise $(fmt "$e")); $desc"; good=0
+    elif better_than "$o" "$rbest" "$vworse"; then
+      keep=$o; keep_host=$mhost; desc="$desc; better than its best $(fmt "$rbest")"
     fi
-    better_than "$ratio" "$rkeep" higher && rkeep=$ratio
-    printf '%s\t%s\tvs-linux\t%s\t%s\n' "$name" "$rkeep" "$vkeep" "$host" >>"$newratchet"
-  else
-    keep=${rbest:-$o}
-    if [ -n "$rbest" ]; then
-      e=$(floor "$vnoise" "$rbest")
-      if worse_than "$o" "$rbest" "$e" "$vworse"; then
-        [ $good = 0 ] || regressed "$o" "$rbest" "$vnoise" "$vworse" "regression: value $(fmt "$o") against the ratchet $(fmt "$rbest") (noise $(fmt "$e")); $desc"; good=0
-      elif better_than "$o" "$rbest" "$vworse"; then keep=$o; desc="$desc; better than the ratchet $(fmt "$rbest")"; fi
-    fi
-    printf '%s\t%s\tvalue\n' "$name" "$keep" >>"$newratchet"
   fi
+  printf '%s\t%s\tvalue\t%s\n' "$name" "$keep" "$keep_host" >>"$newratchet"
   [ $good = 1 ] && ok "$name: $desc"
 done <<<"$METRICS"
 
-[ -z "$behind" ] || echo "bench: behind Linux:$behind"
-[ -z "$tied" ] || echo "bench: tied with Linux (above its locked number by less than the noise of the runs) -$tied"
 [ -z "$openlist" ] || echo "bench: open gaps, no worse than recorded (bench/open.tsv; each is owed a fix or a decision) -$openlist"
 med() { awk -v m=firmware '$1 == m { print $2 }' "$1" 2>/dev/null | sort -g | awk '{ v[NR] = $1 } END { if (NR) printf "%.0f", (NR % 2) ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2 }'; }
 fs=$(med "$RUN/silica.values")
@@ -969,7 +804,7 @@ if [ $update = 1 ]; then
           echo "bench: open gap worse than recorded, kept: $m ($k)" >&2; printf '%s\n' "$line"; continue
         fi
         [ -n "$now" ] || { echo "bench: open gap closed, $m ($k)" >&2; continue; }
-        dir=higher; [ "$k" = linux ] || dir=$(awk -v m="$m" '$1 == m { print ($3 == "lower") ? "higher" : "lower" }' <<<"$METRICS")
+        dir=$(awk -v m="$m" '$1 == m { print ($3 == "lower") ? "higher" : "lower" }' <<<"$METRICS")
         better_than "$now" "$b" "$dir" && b=$now
         printf '%s\t%s\t%s\t%s\t%s\n' "$m" "$k" "$b" "$h" "$why"
       done <"$OPEN" >"$RUN/open.tsv" && cp "$RUN/open.tsv" "$OPEN"
@@ -981,7 +816,7 @@ if [ -z "$out" ]; then
   else out=$LOGS/bench/results.json; fi
 fi
 printf '%s\n' "${results[@]+"${results[@]}"}" | jq -s --argjson ms "$ms" --arg accel "$accel" --argjson runs "$runs" --arg pin "$pin" --arg tuned "$tuned" \
-  --arg linux "$(linux_field version)" --arg held "${note# }" '{schema: 2, milestone: $ms, accel: $accel, runs: $runs, host_cpus: $pin, host_tuned: $tuned, linux: $linux, not_measured_again: $held, metrics: from_entries}' >"$out" 2>/dev/null ||
+  --arg held "${note# }" '{schema: 3, milestone: $ms, accel: $accel, runs: $runs, host_cpus: $pin, host_tuned: $tuned, not_measured_again: $held, metrics: from_entries}' >"$out" 2>/dev/null ||
   echo "ERROR: bench: cannot write $out"
 echo "bench: results in $out"
 [ "$fail" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ] && rm -rf "$RUN"
