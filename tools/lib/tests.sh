@@ -578,6 +578,24 @@ run_net() {
   else record fail "$suite" "$test" "$(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"; fi
 }
 
+# run_udp_dns <arch> <suite>: capability-scoped UDP sockets and async DNS
+# resolver in netd (`checks=net netcheck.udp_dns=1` with netd running).
+run_udp_dns() {
+  local arch=$1 suite=$2 log img serial rc text name test=udp_dns
+  log=$(logfile "$suite" "build.$test")
+  img=$(build_system_image "$arch" "$log" "checks=net netcheck.udp_dns=1") || { record fail "$suite" "$test" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" "$test")
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver; do
+    if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name"
+    else record fail "$suite" "$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
+  done
+  if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" "$test"
+  else record fail "$suite" "$test" "$(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"; fi
+}
+
 # run_net_mac <arch> <suite>: a virtio NIC that reports a multicast address
 # (QEMU's `mac=01:00:5e:00:00:01`). The driver must not take it as the
 # interface's own: it says so and uses a locally administered one, with which
