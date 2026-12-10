@@ -15,6 +15,14 @@ name = "pkgmake"
 path = "src/pkgmake.rs"
 
 [[bin]]
+name = "wasmpack"
+path = "src/wasmpack.rs"
+
+[[bin]]
+name = "silica-sdk"
+path = "src/sdk.rs"
+
+[[bin]]
 name = "httpload"
 path = "src/httpload.rs"
 

@@ -106,7 +106,7 @@ build_root() { # the root task the kernel starts: the in-OS test program until t
 # archive's file wasi-<name>. The same bytes for every architecture; none
 # is in a server image.
 build_wasi_programs() {
-  local log=$1 out=$2 s sysroot host bin cc=${SILICA_CC:-clang} t c n
+  local log=$1 out=$2 s sysroot host bin cc=${SILICA_CC:-clang} t c n packer=""
   s=$(checkout_of system)
   [ -d "$s/wasi/programs" ] || return 0
   sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
@@ -116,7 +116,13 @@ build_wasi_programs() {
   for c in "$s"/wasi/programs/*.c; do
     n=$(basename "$c" .c)
     "$cc" --target=wasm32 -O2 -fno-builtin -nostdlib -Wall -Wextra -Werror -I "$s/wasi/programs" -c "$c" -o "$t/$n.o" >>"$log" 2>&1 || return 1
-    "$bin/rust-lld" -flavor wasm --no-entry --export-dynamic -o "$t/wasi-$n.wasm" "$t/$n.o" >>"$log" 2>&1 || return 1
+    "$bin/rust-lld" -flavor wasm --no-entry --export-dynamic -o "$t/wasi-$n.core.wasm" "$t/$n.o" >>"$log" 2>&1 || return 1
+    if [ "$n" = component ]; then
+      [ -n "$packer" ] || packer=$(host_tool wasmpack "$log.wasmpack") || { cat "$log.wasmpack" >>"$log"; return 1; }
+      "$packer" "$t/wasi-$n.core.wasm" "$t/wasi-$n.wasm" >>"$log" 2>&1 || return 1
+    else
+      mv "$t/wasi-$n.core.wasm" "$t/wasi-$n.wasm" || return 1
+    fi
     cmp -s "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || put "$t/wasi-$n.wasm" "$out/wasi-$n.wasm" || return 1
   done
   rm -rf "$t"
