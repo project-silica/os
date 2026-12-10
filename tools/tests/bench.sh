@@ -52,7 +52,7 @@ GOOD=(ipc_roundtrip 400 ns ctx_switch 200 ns timer_overshoot_p99 4500 ns ipc_sca
   ipc_cross_scaling 3.8 x ipc_pairs1 2500000 ops/s ipc_pairs8 20000000 ops/s)
 
 reset() {
-  rm -f "$FX"/count.* "$FX/calls" "$SER"/* "$OS/bench/ratchet.tsv" "$OS/bench/open.tsv" "$WS/MILESTONE"
+  rm -f "$FX"/count.* "$FX/calls" "$SER"/* "$OS/bench/ratchet.tsv" "$OS/bench/roofline.tsv" "$OS/bench/open.tsv" "$WS/MILESTONE"
   rm -rf "$WS/target/evidence"; : >"$FX/silica.img"
   transcript "$SER/silica.img" "${GOOD[@]}"
   echo 22 >"$SER/silica.img.boot"
@@ -98,11 +98,23 @@ transcript "$SER/silica.img" "${GOOD[@]/400/420}"
 run 2 --runs 1
 [ "$RC" = 1 ] && has '^ERROR: bench::ipc_roundtrip: regression: value 420 ns against its best 400 ns' || bad "timed ratchet regression missed: $OUT"
 
-# Different host does not spuriously fail timed ratchet, while host-independent insns still gates.
+# Different host records SKIP (not PASS) for timed ratchet, fails when declaring a milestone,
+# while host-independent insns still gates.
 reset
 printf 'ipc_roundtrip\t100\tvalue\totherhost\ninsns_null_syscall\t80.0\tvalue\t-\n' >"$OS/bench/ratchet.tsv"
 run 2 --runs 1
 [ "$RC" = 1 ] && [ "$(errs)" = 1 ] && has '^ERROR: bench::insns_null_syscall: regression' || bad "host-independent insns ratchet wrong: $OUT"
+has '^SKIP: bench: ipc_roundtrip: .*ratchet host mismatch \(otherhost != testhost\)' || bad "host mismatch must record SKIP: $OUT"
+has '^bench: ipc_roundtrip:' && bad "host mismatch must not record PASS: $OUT"
+OUT=$(SILICA_MILESTONE=2 SILICA_WS=$WS SILICA_BENCH_IMG=$FX/silica.img SILICA_BENCH_HOST=testhost SILICA_BENCH_CPUS=0 SILICA_BENCH_COUNTS=$FX/counts "$OS/tools/bench.sh" --runs 1 --fresh --only ipc_roundtrip 2>&1); RC=$?
+[ "$RC" = 1 ] && has '^ERROR: bench::ipc_roundtrip: .*ratchet host mismatch \(otherhost != testhost\)' || bad "host mismatch with SILICA_MILESTONE must fail: $OUT"
+
+# Roofline hw_floor gap is printed alongside measured metrics.
+reset
+printf 'ipc_roundtrip\tns\t200\ttest floor\nipc_pairs1\tops/s\t5000000\ttest floor\n' >"$OS/bench/roofline.tsv"
+run 2 --runs 1 --only ipc_roundtrip,ipc_pairs1
+[ "$RC" = 0 ] && has '^bench: ipc_roundtrip: .*2\.00x hw_floor \(200\)' && has '^bench: ipc_pairs1: .*50\.0% of hw_floor \(5000000\)' ||
+  bad "roofline hw_floor gap missing: $OUT"
 
 # ---- 5. open gap allows regression within bound, blocked on milestone declare -
 reset

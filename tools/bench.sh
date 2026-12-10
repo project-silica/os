@@ -106,6 +106,7 @@ command -v jq >/dev/null || die "jq is not installed (run tools/init.sh)"
 
 OS=$(checkout_of os)
 RATCHET=$OS/bench/ratchet.tsv
+ROOFLINE=$OS/bench/roofline.tsv
 OPEN=$OS/bench/open.tsv
 ms=$(milestone)
 mkdir -p "$LOGS/bench"
@@ -737,6 +738,7 @@ if [ -n "$compare$sweep" ]; then
 fi
 
 ratchet_row() { [ -f "$RATCHET" ] && awk -F'\t' -v m="$1" '$1 == m { print; exit }' "$RATCHET"; }
+roofline_floor() { [ -f "$ROOFLINE" ] && awk -F'\t' -v m="$1" '$1 == m && $3 ~ /^[0-9]+([.][0-9]+)?$/ { print $3; exit }' "$ROOFLINE"; }
 # The host a value was measured on: its processor model ($SILICA_BENCH_HOST
 # overrides, for the tool's own test).
 host=${SILICA_BENCH_HOST:-$(LC_ALL=C lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1 | tr -s ' ' '_')}
@@ -744,6 +746,7 @@ host=${host:-unknown}
 # Values measured with the host held still do not compare with values from
 # the same machine left to its own frequency policy: a different host.
 [ "$tuned" = yes ] && host=$host+tuned
+[ "$tuned" = yes ] && [ "${SILICA_BENCH_SHIELD:-0}" = 1 ] && host=$host+shielded
 
 # open_row <metric> <ratchet|limit>: "<bound> <host>" of an open gap, if there is one.
 open_row() { [ -f "$OPEN" ] && awk -F'\t' -v m="$1" -v k="$2" '$1 == m && $2 == k { print $3, $4; exit }' "$OPEN"; }
@@ -764,6 +767,14 @@ while read -r name unit better gate limit from repeat; do
   if [ -z "${o:-}" ]; then ratchet_row "$name" >>"$newratchet"; enforce "$name" "$from" "Silica reported no value"; continue; fi
   judged[$name]=1
   desc="silica $(fmt "$o") $unit (noise $(fmt "$omad"))"
+  hw_floor=$(roofline_floor "$name")
+  if [ -n "$hw_floor" ] && awk -v f="$hw_floor" 'BEGIN { exit !(f > 0) }'; then
+    if [ "$better" = lower ]; then
+      desc="$desc, $(awk -v o="$o" -v f="$hw_floor" 'BEGIN { printf "%.2fx hw_floor (%s)", o / f, f }')"
+    else
+      desc="$desc, $(awk -v o="$o" -v f="$hw_floor" 'BEGIN { printf "%.1f%% of hw_floor (%s)", o / f * 100, f }')"
+    fi
+  fi
   IFS=$'\t' read -r _ rbest rkind rhost _ <<<"$(ratchet_row "$name")"
   # Host-independent metrics (instruction counts and scaling ratios) use "-".
   mhost=$host; [ "$unit" = insns ] || [ "$unit" = x ] && mhost="-"
@@ -787,6 +798,7 @@ while read -r name unit better gate limit from repeat; do
     else miss "$name" "$5${obound:+ (an open gap recorded at $(fmt "$obound"): now worse, on another host, or a milestone is being declared)}"; fi
   }
   keep=${rbest:-$o} keep_host=${rhost:-$mhost}
+  ratchet_skipped=0
   if [ -n "$rbest" ] && { [ -z "$rhost" ] || [ "$rhost" = - ] || [ "$rhost" = "$host" ]; }; then
     e=$(floor "$vnoise" "$rbest")
     if worse_than "$o" "$rbest" "$e" "$vworse"; then
@@ -794,9 +806,18 @@ while read -r name unit better gate limit from repeat; do
     elif better_than "$o" "$rbest" "$vworse"; then
       keep=$o; keep_host=$mhost; desc="$desc; better than its best $(fmt "$rbest")"
     fi
+  elif [ -n "$rbest" ] && [ "$gate" = none ]; then
+    ratchet_skipped=1
+    if [ -n "${SILICA_MILESTONE:-}" ]; then
+      [ $good = 0 ] || miss "$name" "$desc; ratchet host mismatch ($rhost != $host)"
+      good=0
+    else
+      echo "SKIP: bench: $name: $desc; ratchet host mismatch ($rhost != $host)"
+      skipped=$((skipped + 1))
+    fi
   fi
   printf '%s\t%s\tvalue\t%s\n' "$name" "$keep" "$keep_host" >>"$newratchet"
-  [ $good = 1 ] && ok "$name: $desc"
+  [ $good = 1 ] && [ $ratchet_skipped = 0 ] && ok "$name: $desc"
 done <<<"$METRICS"
 
 [ -z "$openlist" ] || echo "bench: open gaps, no worse than recorded (bench/open.tsv; each is owed a fix or a decision) -$openlist"

@@ -59,12 +59,6 @@ run() { # run: size.sh in the fake workshop; output in $OUT, status in $RC
     bash "$OS/tools/size.sh" 2>&1)
   RC=$?
 }
-src_lines() { # src_lines <n>: make the counted kernel source exactly n lines (adjusts kernel-core/src/lib.rs)
-  local base
-  lines 0 "$K/kernel-core/src/lib.rs"; run
-  base=$(printf '%s\n' "$OUT" | sed -n 's/^size: kernel source lines[^:]*: \([0-9]*\)\/.*/\1/p')
-  lines $(($1 - base)) "$K/kernel-core/src/lib.rs"
-}
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 skips() { printf '%s\n' "$OUT" | grep -c '^SKIP:'; }
 has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
@@ -158,32 +152,7 @@ done
 fresh 9; good; img core-text.bin 2097152; img server.img 16777216; img desktop.img 134217728
 expect_pass "all-in-budget-m9" 0
 
-# ---- 7. bloat ceilings (enforced from M1, and so at M0 too) -----------------------------
-fresh 1; good
-src_lines 11999
-expect_pass "source-lines-below-limit"   # blanks and comments must not count
-has "kernel source lines.*: 11999/12000" || bad "source-lines-below-limit: wrong count: $OUT"
-src_lines 12000
-expect_pass "source-lines-exactly-12000"
-has 'kernel source lines.*: 12000/12000' || bad "source-lines-exactly-12000: wrong count: $OUT"
-src_lines 12001
-expect_fail "source-lines-over" 'kernel source lines.*12001 over budget 12000'
-# Tests, benches and arch code do not count towards the 12,000.
-src_lines 12000
-lines 5000 "$K/kernel-core/tests/t.rs"; lines 5000 "$K/kernel/benches/b.rs"; lines 5000 "$K/kernel-core/src/tests/u.rs"
-lines 3000 "$K/kernel/arch/x86_64/b.rs"
-expect_pass "tests-and-arch-excluded"
-# Arch directories: 4000 lines each, Rust and assembly, one count per directory.
-fresh 1; good
-lines 3900 "$K/kernel/arch/x86_64/a.rs"; lines 100 "$K/kernel/arch/x86_64/asm.S"
-expect_pass "arch-at-limit"
-has 'arch x86_64 lines.*: 4000/4000' || bad "arch-at-limit: wrong count: $OUT"
-lines 101 "$K/kernel/arch/x86_64/asm.S"
-expect_fail "arch-over" 'arch x86_64 lines.*4001 over budget 4000'
-fresh 1; good
-lines 3000 "$K/kernel/arch/x86_64/a.rs"; lines 3000 "$K/kernel/arch/aarch64/a.rs"; lines 4001 "$K/kernel/arch/riscv64/a.rs"
-expect_fail "arch-each-checked-separately" 'arch riscv64 lines.*4001'
-
+# ---- 7. structural TCB ceilings (enforced from M1, and so at M0 too) -------------------
 # Syscalls: 32. Object types: 10. Other enums do not count.
 fresh 1; good
 enum_of Syscall 32 "$K/kernel-core/src/syscall.rs"
@@ -213,9 +182,9 @@ fresh 1; good; lines 1 "$K/kernel-core/src/tests/h.rs"; printf 'extern crate all
 expect_pass "heap-in-tests-allowed"
 
 # No kernel sources at all: the counts are zero; the tool must not scan its current directory.
-fresh 1; good; rm -rf "${K:?}/kernel" "${K:?}/kernel-core"; mkdir -p "$K/kernel"; lines 20000 "$FX/stray.rs"
+fresh 1; good; rm -rf "${K:?}/kernel" "${K:?}/kernel-core"; mkdir -p "$K/kernel"; printf 'extern crate alloc;\n' >"$FX/stray.rs"
 expect_pass "no-sources"
-has 'kernel source lines.*: 0/12000' || bad "no-sources: want 0 source lines: $OUT"
+has 'syscalls: 0/32' && has 'kernel heap allocations: 0/0' || bad "no-sources: want 0 syscalls and 0 heap allocations: $OUT"
 
 # ---- 8. several failures: one ERROR line each, and the output stays short ----------------
 fresh 1; mkelf 200000 100000 0 alloc

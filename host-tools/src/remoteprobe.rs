@@ -78,7 +78,7 @@ fn old_first(host: &str, owner: &Keypair, machine: &[u8; 32], ago: u64) {
     random(&mut e);
     let mut first = [0u8; noise::FIRST + STAMP];
     let made = now_ns().saturating_sub(ago.saturating_mul(1_000_000_000));
-    let (_, len) = Initiator::start(PROLOGUE, owner, machine, e, &stamp(made), &mut first)
+    let (_, len) = Initiator::start(PROLOGUE, owner, machine, &mut e, &stamp(made), &mut first)
         .unwrap_or_else(|e| fail(format!("handshake: {e:?}")));
     let mut tcp = TcpStream::connect(host).unwrap_or_else(|e| fail(format!("{host}: {e}")));
     write_frame(&mut tcp, &first[..len]).unwrap_or_else(|e| fail(format!("{host}: {e}")));
@@ -104,7 +104,7 @@ fn replay(host: &str, owner: &Keypair, machine: &[u8; 32], n: usize, seconds: u6
     let mut e = [0u8; 32];
     random(&mut e);
     let mut first = [0u8; noise::FIRST + STAMP];
-    let (_, len) = Initiator::start(PROLOGUE, owner, machine, e, &stamp(now_ns()), &mut first)
+    let (_, len) = Initiator::start(PROLOGUE, owner, machine, &mut e, &stamp(now_ns()), &mut first)
         .unwrap_or_else(|e| fail(format!("handshake: {e:?}")));
     let recorded = first[..len].to_vec();
     let mut tcp = TcpStream::connect(host).unwrap_or_else(|e| fail(format!("{host}: {e}")));

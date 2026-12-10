@@ -21,7 +21,8 @@ TOOLCHAIN=${SILICA_WS:+$SILICA_WS/kernel/rust-toolchain.toml}
 [ -f "$TOOLCHAIN" ] || { echo "ERROR: host-fixture: no kernel rust-toolchain.toml to take the pinned nightly from"; exit 2; }
 RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel
-mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src"
+mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$WS/spec"
+printf '| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel-core/src/lib.rs` | host-harness UB fixture |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
 printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"

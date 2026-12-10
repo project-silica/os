@@ -186,7 +186,7 @@ fn main() {
             loop {
                 let reply = or_fail("describe", mgr.describe(name, from));
                 print!("{}", printable(reply.text));
-                if reply.next == 0 {
+                if reply.next <= from {
                     break;
                 }
                 from = reply.next;

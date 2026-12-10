@@ -51,7 +51,7 @@ impl Conn {
         let mut e = [0u8; 32];
         random(&mut e);
         let mut first = [0u8; noise::FIRST + STAMP];
-        let (init, n) = Initiator::start(PROLOGUE, owner, machine, e, &stamp(now_ns()), &mut first)
+        let (init, n) = Initiator::start(PROLOGUE, owner, machine, &mut e, &stamp(now_ns()), &mut first)
             .map_err(|e| format!("handshake: {e:?}"))?;
         write_frame(&mut tcp, &first[..n]).map_err(|e| format!("{target}: {e}"))?;
         let mut answer = read_frame(&mut tcp).ok_or_else(|| {
