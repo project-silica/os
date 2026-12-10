@@ -46,7 +46,7 @@ strip_debug() {
   LD_LIBRARY_PATH="$STRIP_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$STRIP_TOOL" --strip-debug "$1" "$2.new.$BASHPID" >>"$3" 2>&1 && mv "$2.new.$BASHPID" "$2"
 }
 
-production() { [ "${IMAGE_PROFILE:-}" = server ]; }
+production() { [ "${IMAGE_PROFILE:-}" = server ] || [ "${IMAGE_PROFILE:-}" = desktop ]; }
 art_dir() { local d; d=$(cache_of kernel)/artifacts/$1; production && d+=/production; mkdir -p "$d"; echo "$d"; }
 # target_of <repo>: the Cargo target directory of this profile's build.
 target_of() { local d; d=$(cache_of "$1")/target; production && d+=-production; echo "$d"; }
@@ -259,6 +259,18 @@ build_system() {
     for n in $(sed -nE 's/^.* files=([^ ]+).*$/\1/p' "$out/services.server.list" | tr ',' ' '); do
       if [ -f "$out/$n.elf" ]; then echo "$n"; fi
     done; } | LC_ALL=C sort -u >"$out/server.programs" || return 1
+  # A desktop image (IMAGE_PROFILE=desktop, build_desktop_image) boots every
+  # server service plus the M6 desktop services (`start=desktop` promoted to
+  # `start=boot`), scoping `console` to `:port` so `compositor` exclusively
+  # owns `display` + `input` while keeping the serial console alive.
+  grep -E '(^| )start=(boot|desktop)( |$)' "$out/services.list" \
+    | sed -E 's/(^| )start=desktop( |$)/\1start=boot\2/g; /^console /s/silica\.device\.Manager:input\+display\+port/silica.device.Manager:port/' \
+    >"$out/services.desktop.list" || return 1
+  { jq -r '.packages[] | select(.metadata.silica.drivers) | .targets[] | select(.kind[] == "bin") | .name' <<<"$meta"
+    sed -E 's/^.* program=([^ ]+).*$/\1/' "$out/services.desktop.list"
+    for n in $(sed -nE 's/^.* files=([^ ]+).*$/\1/p' "$out/services.desktop.list" | tr ',' ' '); do
+      if [ -f "$out/$n.elf" ]; then echo "$n"; fi
+    done; } | LC_ALL=C sort -u >"$out/desktop.programs" || return 1
   echo "$out"
 }
 
@@ -342,7 +354,7 @@ run_pieces() {
     cp "${k%.elf}.stripped" "$d/kernel.stripped" && cp "$l" "$d/loader.efi" && cp "$t" "$d/silica-image" || failed "$log"
     if [ "$kind" = system ]; then
       sys=$(build_system "$arch" "$log.system") || failed "$log.system"
-      mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$d/system/" || failed "$log"
+      mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$sys"/services.desktop.list "$sys"/desktop.programs "$d/system/" || failed "$log"
       for f in "$sys"/*.elf; do case "$f" in *.debug.elf) ;; *) cp "$f" "$d/system/" || failed "$log" ;; esac; done
       for f in "$sys"/*.wasm; do [ ! -f "$f" ] || cp "$f" "$d/system/" || failed "$log"; done
     elif [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
@@ -393,17 +405,21 @@ build_system_image_locked() {
   fi
   [ -f "$sys/$root.elf" ] || { echo "the system repository has no program named $root" >"$log"; return 1; }
   local -a entries=(--ramdisk-entry "root=$sys/$root.elf") extra=()
-  local services=$sys/services.list server=
-  [ "${IMAGE_PROFILE:-}" = server ] && { server=1; services=$sys/services.server.list; }
+  local services=$sys/services.list prod_progs="" profile_name=""
+  if [ "${IMAGE_PROFILE:-}" = server ]; then
+    profile_name=server; services=$sys/services.server.list; prod_progs=$sys/server.programs
+  elif [ "${IMAGE_PROFILE:-}" = desktop ]; then
+    profile_name=desktop; services=$sys/services.desktop.list; prod_progs=$sys/desktop.programs
+  fi
   for f in "$sys"/*.elf; do
     n=$(basename "$f" .elf)
     case "$n" in "$root"|*.debug) continue ;; esac
-    [ -n "$server" ] && ! grep -qx "$n" "$sys/server.programs" && continue
+    [ -n "$prod_progs" ] && ! grep -qx "$n" "$prod_progs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
   # WebAssembly programs (build_wasi_programs): files, not services; never
-  # in a server image.
-  if [ -z "$server" ]; then
+  # in a production image.
+  if [ -z "$profile_name" ]; then
     for f in "$sys"/*.wasm; do
       [ -f "$f" ] && entries+=(--ramdisk-entry "$(basename "$f" .wasm)=$f")
     done
@@ -412,10 +428,10 @@ build_system_image_locked() {
   # nothing else's (the device manager takes the first line that names a
   # device). An image built to put another program in a driver's place (a
   # test's hostile driver) says so there, ahead of the drivers' own lines:
-  # $SYSTEM_DRIVERS, "<match> <program>" lines. Never a server image.
+  # $SYSTEM_DRIVERS, "<match> <program>" lines. Never a production image.
   local drivers=$sys/drivers.list
   if [ -n "${SYSTEM_DRIVERS:-}" ]; then
-    [ -z "$server" ] || { echo "a server image's drivers are its own: SYSTEM_DRIVERS is for test images" >"$log"; return 1; }
+    [ -z "$profile_name" ] || { echo "a production image's drivers are its own: SYSTEM_DRIVERS is for test images" >"$log"; return 1; }
     drivers=$out/drivers-$(printf '%s' "$SYSTEM_DRIVERS" | cksum | cut -d' ' -f1).list
     # A file of this build's own first ($$ is the same in every unit a run
     # starts in parallel, and two units name the same drivers).
@@ -427,8 +443,8 @@ build_system_image_locked() {
   # words), as an installer would put them in its archive: a service
   # declared with `files=` is given them (the remote service's keys).
   for f in ${SYSTEM_FILES:-}; do entries+=(--ramdisk-entry "$f"); done
-  n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$server" ] && n=server.img
-  tag=$(printf '%s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$server" "${SYSTEM_IMAGE_ARGS:-}" | cksum | cut -d' ' -f1)
+  n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
+  tag=$(printf '%s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -445,7 +461,7 @@ build_system_image_locked() {
   # entry's; not the command line), for whoever reads them.
   printf '%s\n' "${entries[@]}" | grep -v '^--ramdisk-entry$' | sed 's/=.*//' >"$out/$n.entries" || return 1
   { printf '%s\n' "$l" "$k"; printf '%s\n' "${entries[@]}" | grep -v '^--ramdisk-entry$' | sed 's/^[^=]*=//'; } >"$out/$n.packed" || return 1
-  if [ -n "$server" ]; then cp "$sys/server.programs" "$out/$n.programs" && cp "$services" "$out/$n.services" || return 1; fi
+  if [ -n "$prod_progs" ]; then cp "$prod_progs" "$out/$n.programs" && cp "$services" "$out/$n.services" || return 1; fi
   echo "$out/$n"
 }
 
@@ -471,7 +487,7 @@ build_server_image() {
 # in the kernel's artifacts. Prints its path.
 build_desktop_image() {
   local arch=$1 log=$2 words=${3:-} img out
-  img=$(IMAGE_PROFILE=server build_system_image "$arch" "$log" "checks=${words:+ $words}") || return 1
+  img=$(IMAGE_PROFILE=desktop build_system_image "$arch" "$log" "checks=${words:+ $words}") || return 1
   [ -z "$words" ] || { echo "$img"; return 0; }
   out=$(art_dir "$arch")
   [ "$img" = "$out/desktop.img" ] || { put "$img" "$out/desktop.img" && put "$img.entries" "$out/desktop.img.entries" && put "$img.files" "$out/desktop.img.files" && put "$img.programs" "$out/desktop.img.programs" && put "$img.services" "$out/desktop.img.services" && put "$img.packed" "$out/desktop.img.packed"; } || return 1

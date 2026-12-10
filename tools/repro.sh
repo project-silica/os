@@ -65,6 +65,10 @@ build() (
   [ -n "$sysroot" ] && flags+=" --remap-path-prefix=$sysroot=/rust"
   for r in "${repos[@]}"; do
     flags+=" --remap-path-prefix=$base/$r=/silica/$r --remap-path-prefix=$(cache_of "$r")=/silica/cache/$r"
+    if [ -d "$base/$r/vendor" ]; then
+      vend=$(merged_vendor "$r" 2>/dev/null || true)
+      [ -n "$vend" ] && flags+=" --remap-path-prefix=$vend=/silica/vendor/$r"
+    fi
   done
   CARGO_ENV=("RUSTFLAGS=$flags")
   p=$(build_kernel x86_64 "$OUT/build$n.kernel.log") || fail "build $n: kernel: $(first_error "$OUT/build$n.kernel.log")"

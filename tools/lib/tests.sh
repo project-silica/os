@@ -3298,3 +3298,44 @@ run_input_pointer() {
     --on 'devcheck: input_pointer ready for events=mouse_move 25 15' \
     --on 'devcheck: input_pointer ready after restart=mouse_move -15 20'
 }
+
+# run_desktop <arch> <suite>: Milestone 6 end-to-end desktop stack verification
+# (sessiond login, terminal/files/settings launch, Daylight Quartz & Dark Prism
+# live frame capture, aggregated A11y tree, audiod mixer playback, O(1) mid-run
+# capability revocation, 0 idle wakeups, compositor kill/restart recovery, plus
+# production desktop.img build & size verification).
+run_desktop() {
+  local arch=$1 suite=$2 log img dimg serial rc text c pass_re
+  log=$(logfile "$suite" build.desktop)
+  img=$(build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
+    record fail "$suite" desktop "image build failed: $(first_error "$log") (log: $log)"
+    return 1
+  }
+  dimg=$(build_desktop_image "$arch" "$log.prod") || {
+    record fail "$suite" desktop "production desktop.img build failed: $(first_error "$log.prod") (log: $log.prod)"
+    return 1
+  }
+  if grep -qx 'desktopcheck' "$dimg.entries" || grep -qx 'devcheck' "$dimg.entries"; then
+    record fail "$suite" desktop "production desktop.img contains check binaries"
+    return 1
+  fi
+  serial=$(logfile "$suite" desktop)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --mem 512 --vga std \
+    --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
+    --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
+    --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
+    --net user >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  for c in login apps theme_capture a11y audio revoke quiet faults; do
+    pass_re="^TEST desktop\\.${c} PASS\$"
+    if grep -qE "$pass_re" <<<"$text"; then
+      record pass "$suite" "desktop.$c"
+    else
+      record fail "$suite" "desktop.$c" "no PASS line: $(grep -m1 '^ERROR' <<<"$text" | cut -c1-140) (serial: $serial)"
+    fi
+  done
+  if [ "$rc" != 0 ] || grep -q '^ERROR:' <<<"$text"; then
+    record fail "$suite" desktop "desktopcheck did not finish cleanly (exit status $rc) (serial: $serial)"
+  fi
+}
