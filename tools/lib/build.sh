@@ -420,6 +420,12 @@ build_system_image_locked() {
   for f in "$sys"/*.elf; do
     n=$(basename "$f" .elf)
     case "$n" in "$root"|*.debug) continue ;; esac
+    if [ -z "$profile_name" ]; then
+      case "$n" in
+        browser-net|browser-content|browser-shell|browsercheck)
+          case " $cmdline " in *" checks=browser "*|*" checks=browser,"*|*",browser "*|*",browser,"*) ;; *) continue ;; esac ;;
+      esac
+    fi
     [ -n "$prod_progs" ] && ! grep -qx "$n" "$prod_progs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
