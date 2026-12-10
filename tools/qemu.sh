@@ -1,9 +1,3 @@
-    # The network, through QEMU's user network only (no IOMMU here).
-    case "$net" in
-      "") ;;
-      user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "${nicdev/,iommu_platform=on/}") ;;
-      *) die "--net: an aarch64 machine has the user network only, not $net" ;;
-    esac
 #!/usr/bin/env bash
 # Headless QEMU boot (component A04).
 #   qemu.sh --image <disk.img> [--arch x86_64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
@@ -100,14 +94,16 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=()
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm)
+    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vga)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
     --arch) arch=$2; shift 2 ;;
+    --display) display_arg=$2; shift 2 ;;
+    --vga) vga_arg=$2; shift 2 ;;
     --el2) el2=1; shift ;;
     --cpu) cpu_model=$2; shift 2 ;;
     --maxcpus) maxcpus=$2; shift 2 ;;
@@ -277,7 +273,7 @@ if [ -n "$tpm" ]; then
   extra+=(-chardev socket,id=tpmc,path=tpm.sock -tpmdev emulator,id=tpm0,chardev=tpmc -device tpm-crb,tpmdev=tpm0)
 fi
 
-vga=(-vga none); [ -n "$shot" ] && vga=(-vga std)
+vga=(-vga none); [ -n "$shot" ] && vga=(-vga std); [ -n "$vga_arg" ] && vga=(-vga "$vga_arg")
 : >"$serial"
 run=(); [ -n "$pin" ] && command -v taskset >/dev/null && run=(taskset -c "$pin${emulator:+,$emulator}")
 serial_arg="file:$serial" stamper=""
@@ -325,7 +321,7 @@ for t in "${traced[@]+"${traced[@]}"}"; do why_stopped+=(-trace "enable=$t"); do
 # the emulator when its parent (this script) exits, by any signal.
 command -v setpriv >/dev/null || die "setpriv (util-linux) is needed: the guest must die with its harness"
 ( cd "$RUN" && [ -z "$stamp" ] || exec >"$RUN/serial.fifo"
-  cd "$RUN" && TMPDIR=$RUN exec setpriv --pdeathsig KILL "${run[@]+"${run[@]}"}" "$bin" -nodefaults ${noreboot} -display none -d cpu_reset -D "$RUN/qemu-reset.log" "${why_stopped[@]}" "${accel[@]}" -smp "$smp${maxcpus:+,maxcpus=$maxcpus}" -m "$mem" \
+  cd "$RUN" && TMPDIR=$RUN exec setpriv --pdeathsig KILL "${run[@]+"${run[@]}"}" "$bin" -nodefaults ${noreboot} -display "$display_arg" -d cpu_reset -D "$RUN/qemu-reset.log" "${why_stopped[@]}" "${accel[@]}" -smp "$smp${maxcpus:+,maxcpus=$maxcpus}" -m "$mem" \
   "${serial_dev[@]}" -monitor "unix:$mon,server,nowait" \
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
   -drive "format=raw,file=$image,if=none,id=boot,snapshot=on,aio=io_uring" "${disk[@]}" "${vga[@]}" "${extra[@]}" "${devices[@]+"${devices[@]}"}" ) 2>"$RUN/qemu.out" &

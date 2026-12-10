@@ -95,7 +95,7 @@ evidence_init
 SYSTEM_TESTS=(remote boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer)
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer desktop)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart fs "
 # Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
 # pre-merge.yml on pull_request events only; push to main always runs all).
@@ -131,6 +131,7 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
         audio/*) _scoped+=(hda virtio_sound) ;;
         input/*) _scoped+=(console typeahead xhci input_pointer) ;;
         checks/devcheck/*) _scoped+=(xhci hda virtio_gpu virtio_sound input_pointer) ;;
+        desktop/*|checks/desktopcheck/*) _scoped+=(desktop) ;;
         entropy/*|drivers/virtio-rng/*|checks/entropycheck/*) _scoped+=(entropy entropy_broken_device) ;;
         *) _all=1; break ;;
       esac
