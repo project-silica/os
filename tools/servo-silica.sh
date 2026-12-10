@@ -1271,7 +1271,16 @@ cmd_pack() {
 
   cp "$rel/browser-shell" "$stage/bin/browser-shell"
   cp "$rel/browser-net" "$stage/assets/bin/browser-net"
-  cp "$rel/browser-content" "$stage/assets/bin/browser-content"
+  local content_engine="silica-browser-content"
+  local content_target="x86_64-silica-user.json"
+  if [ -f "$SERVO_DIR/servo-browser-content.elf" ]; then
+    cp "$SERVO_DIR/servo-browser-content.elf" "$stage/assets/bin/browser-content"
+    content_engine="upstream-servo-0.9.0-swgl-wx"
+    content_target="x86_64-silica-musl.json"
+    log "packing cross-compiled upstream Servo 0.9.0 ($SERVO_DIR/servo-browser-content.elf)"
+  else
+    cp "$rel/browser-content" "$stage/assets/bin/browser-content"
+  fi
 
   cat >"$stage/silica-app.toml" <<'EOF'
 [app]
@@ -1292,8 +1301,9 @@ EOF
 # Silica Out-of-Tree Browser & Servo Embedder Integration Manifest
 format_version = 1
 embedder_crate = "servo-silica-embedder"
+content_engine = "$content_engine"
 toolchain = "$TOOLCHAIN"
-target = "x86_64-silica-user.json"
+target = "$content_target"
 
 [protocols]
 browser_net = "silica.browser.Net v1"
@@ -1305,6 +1315,8 @@ ui_events = "silica_protocols::ui::events::UiEvent (16B ring)"
 browser_content_ambient_fs = false
 browser_content_direct_tcp = false
 browser_content_direct_dns = false
+browser_content_js_jit = false
+browser_content_renderer = "swgl"
 browser_content_net_scopes = ["fetch"]
 browser_shell_net_scopes = ["download", "admin"]
 idle_wakeups_at_rest = 0
