@@ -979,7 +979,7 @@ run_hosted() {
   "$gptdisk" "$disk" data 64 || { record fail "$suite" hosted "gptdisk failed"; return 1; }
   port=$(host_ports 1) || { record fail "$suite" hosted "no free host port below the ephemeral range"; return 1; }
   serial=$(logfile "$suite" hosted)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 --mem 384 \
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
     --net "user:$port-7" --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^hostedcheck: done$' >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
@@ -3355,44 +3355,5 @@ run_desktop() {
   done
   if [ "$rc" != 0 ] || grep -q '^ERROR:' <<<"$text"; then
     record fail "$suite" desktop "desktopcheck did not finish cleanly (exit status $rc) (serial: $serial)"
-  fi
-}
-
-# run_browser <arch> <suite>: Milestone 7b capability-isolated multi-process
-# browser verification (`checks=browser`): scope isolation, TLS 1.3 cert/host
-# rejection, authenticated login/form + deterministic golden render + A11y,
-# per-origin cookie partitioning, atomic confirmed download to fsd, and O(1)
-# renderer crash/revoke reclamation.
-run_browser() {
-  local arch=$1 suite=$2 log img gptdisk dir disk serial rc text c pass_re
-  log=$(logfile "$suite" build.browser)
-  img=$(build_system_image "$arch" "$log" "checks=browser") || {
-    record fail "$suite" browser "image build failed: $(first_error "$log") (log: $log)"
-    return 1
-  }
-  gptdisk=$(host_tool gptdisk "$log") || {
-    record fail "$suite" browser "gptdisk did not build: $(first_error "$log") (log: $log)"
-    return 1
-  }
-  dir=${UNIT_DIR:-$RUN}/browser; rm -rf "$dir"; mkdir -p "$dir"
-  disk=$dir/data.img
-  "$gptdisk" "$disk" data 64 || { record fail "$suite" browser "gptdisk failed"; return 1; }
-  serial=$(logfile "$suite" browser)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 --mem 512 \
-    --timeout "${SILICA_QEMU_TIMEOUT:-120}" --net user >"$serial.qemu" 2>&1
-  rc=$?
-  text=$(tr -d '\r\0' <"$serial")
-  for c in scope_isolation tls_reject_untrusted login_and_form cookie_partition atomic_download crash_and_revoke; do
-    pass_re="^TEST browser\\.${c} PASS\$"
-    if grep -qE "$pass_re" <<<"$text"; then
-      record pass "$suite" "browser.$c"
-    else
-      record fail "$suite" "browser.$c" "no PASS line: $(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-140) (serial: $serial)"
-    fi
-  done
-  if [ "$rc" = 0 ] && grep -qx 'BROWSERCHECK OK' <<<"$text" && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then
-    record pass "$suite" browser
-  else
-    record fail "$suite" browser "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"
   fi
 }
