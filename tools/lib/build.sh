@@ -191,6 +191,25 @@ build_hosted() {
 # build_system <arch> <log>: the system repository's programs for the user
 # target. Prints the directory holding one <name>.elf (stripped) per program,
 # with <name>.debug.elf beside it. The root task is init.elf.
+build_selfhostcheck() {
+  local arch=$1 log=$2 out=$3 k s vend built
+  k=$(checkout_of kernel); s=$(checkout_of system)
+  [ -f "$s/checks/selfhostcheck/Cargo.toml" ] || return 0
+  vend=$(merged_vendor system) || return 1
+  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "CARGO_TARGET_DIR=$(target_of system)-selfhostcheck")
+  cargo_run system "$log.selfhostcheck" build --release --offline \
+    --manifest-path "$s/checks/selfhostcheck/Cargo.toml" \
+    --target "$k/targets/$arch-silica-user.json" \
+    -Zjson-target-spec "${BUILD_STD_USER[@]}" \
+    --config "source.crates-io.replace-with=\"vendored-sources\"" \
+    --config "source.vendored-sources.directory=\"$vend\"" \
+    || { cat "$log.selfhostcheck" >>"$log"; return 1; }
+  built=$(target_of system)-selfhostcheck/$arch-silica-user/release/selfhostcheck
+  [ -f "$out/selfhostcheck.elf" ] && cmp -s "$built" "$out/selfhostcheck.debug.elf" && return 0
+  strip_debug "$built" "$out/selfhostcheck.elf" "$log" || return 1
+  put "$built" "$out/selfhostcheck.debug.elf" || return 1
+}
+
 build_system() {
   local arch=$1 log=$2 k s vend out n
   k=$(checkout_of kernel); s=$(checkout_of system); out=$(art_dir "$arch")/system
@@ -211,6 +230,7 @@ build_system() {
   done
   build_hosted "$arch" "$log" "$out" || return 1
   build_wasi_programs "$log" "$out" || return 1
+  build_selfhostcheck "$arch" "$log" "$out" || return 1
   # The drivers list the device manager reads: "<match> <program>" for each
   # match a package declares ([package.metadata.silica] drivers), its program
   # being the package's binary, then "config=<offset>:<bytes>:<value>,..." when
@@ -245,6 +265,9 @@ build_system() {
       + (if ($s.owners // []) != [] then ["owners=\($s.owners | join(","))"] else [] end)
       + (if $s.key then ["key"] else [] end)
     | join(" ")' <<<"$meta" >"$out/services.list" || return 1
+  if [ -f "$out/selfhostcheck.elf" ]; then
+    echo 'selfhostcheck program=selfhostcheck memory=31 needs=silica.fs.Directory:read+write+create+delete,silica.fs.Volumes:list+read,silica.device.Manager:list,silica.system.Manager:logs start=check:selfhost restart=never logs=8' >>"$out/services.list" || return 1
+  fi
   # A block driver's share of each program that may reach it is sized for at
   # most eight (silica_protocols::driver_badge::BLOCK_PROGRAMS): an image that
   # lets more reach one is not built (the service manager refuses it too).
@@ -424,6 +447,8 @@ build_system_image_locked() {
       case "$n" in
         browser-net|browser-content|browser-shell|browsercheck)
           case " $cmdline " in *" checks=browser "*|*" checks=browser,"*|*",browser "*|*",browser,"*) ;; *) continue ;; esac ;;
+        selfhostcheck)
+          case " $cmdline " in *" checks=selfhost "*|*" checks=selfhost,"*|*",selfhost "*|*",selfhost,"*) ;; *) continue ;; esac ;;
       esac
     fi
     [ -n "$prod_progs" ] && ! grep -qx "$n" "$prod_progs" && continue

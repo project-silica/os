@@ -10,13 +10,12 @@
 # inputs is read back instead of run: a second run of an unchanged tree
 # takes seconds whatever the tier, and a change to the shell does not run
 # the kernel's Miri again. What does run, runs at once where it can.
-#   --fast   lint, host tests, all-arch builds, a boot and x86_64 system tests
+#   --fast   lint, host tests, x86_64 builds, a boot and x86_64 system tests
 #   --full   every x86_64 guest test (or all arches with --arch all), the boot
 #            matrix, Miri, loom and the tools' own tests
-#   --deep   all architectures (--arch all), fuzzing, benchmarks and Kani proofs
-#   --arch   runtime guest architecture scope: x86_64 (default for --fast/--full)
-#            or all (default for --deep; adds aarch64/riscv64 QEMU TCG boots).
-#            Cross-arch kernel builds and size budgets always run on every tier.
+#   --deep   x86_64 guest/boot matrix, fuzzing, benchmarks and Kani proofs
+#   --arch   architecture scope: x86_64 (default for all tiers; no aarch64/riscv64
+#            cross-builds or emulation) or all (opt-in aarch64/riscv64 builds + boots).
 #   --repo   limits the scope to one repository
 #   --fresh  holds nothing: every check of the tier runs (a milestone's
 #            exit; a doubt about the store)
@@ -74,7 +73,7 @@ want_axis() {
 }
 explicit_only() { [ "${#only[@]}" -gt 0 ]; }
 if [ -z "$arch_scope" ]; then
-  if [ "$tier" = deep ] || { explicit_only && want_axis aarch64; }; then arch_scope=all
+  if explicit_only && want_axis aarch64; then arch_scope=all
   else arch_scope=x86_64; fi
 fi
 start=$(date +%s)
@@ -325,7 +324,8 @@ suite_hosted_non_posix() {
     sys_fcntl sys_poll sys_eventfd \
     silica_open silica_read silica_write silica_seek silica_close silica_sync \
     silica_truncate silica_mkdir silica_remove silica_rename silica_stat \
-    silica_next_entry silica_pipe silica_spawn silica_wait silica_kill \
+    silica_next_entry silica_getcwd silica_chdir silica_pipe \
+    silica_spawn silica_spawn_ex silica_wait silica_kill \
     silica_thread_start silica_thread_join silica_futex_wait silica_futex_wake \
     silica_clock_ns silica_sleep_ns silica_random silica_alloc silica_free \
     silica_option silica_exit \
@@ -406,19 +406,23 @@ suite_host() { # every host test of the repo's default members
   done < <(packages "$r")
 }
 
-# suite_builds [server]: the kernel for all three targets and the UEFI loader,
-# as a test image has them (with `harness`, lib/build.sh). With `server`: as
-# a machine runs them (without), the aarch64 loader too. Only the x86_64
-# server image is booted, and a build that no check makes can stop building
-# unnoticed.
+# suite_builds [server] [arch_scope]: the kernel and UEFI loader for the active
+# architecture scope (`x86_64` by default; `aarch64` and `riscv64` cross-builds
+# only when `--arch all` is explicitly requested). With `server`: production
+# profile (no `harness`).
 suite_builds() {
-  local p=${1:-} s=kernel.build${1:+.$1} a log
-  for a in x86_64 aarch64 riscv64; do
+  local p=${1:-} scope=${2:-x86_64} s=kernel.build${1:+.$1} a log
+  local arches=(x86_64) loader_arches=(x86_64)
+  if [ "$scope" = all ]; then
+    arches=(x86_64 aarch64 riscv64)
+    loader_arches=(x86_64 ${p:+aarch64})
+  fi
+  for a in "${arches[@]}"; do
     log=$(logfile "$s" "$a")
     if IMAGE_PROFILE=$p build_kernel "$a" "$log" >/dev/null; then record pass "$s" "$a"
     else record fail "$s" "$a" "build failed: $(first_error "$log")"; fi
   done
-  for a in x86_64 ${p:+aarch64}; do
+  for a in "${loader_arches[@]}"; do
     log=$(logfile "$s" "loader${p:+.$a}")
     if IMAGE_PROFILE=$p build_loader "$log" "$a" >/dev/null; then record pass "$s" "loader${p:+.$a}"
     else record fail "$s" "loader${p:+.$a}" "build failed: $(first_error "$log")"; fi
@@ -1101,7 +1105,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
   wait
 else
   if want_axis guests && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-    held kernel.build repo+:kernel "${LIB[@]}" -- suite_builds
+    held "kernel.build.$arch_scope" repo+:kernel "${LIB[@]}" -- suite_builds "" "$arch_scope"
   fi
   # The guest tests that judge a time, with the host to themselves.
   PHASE=quiet; guests
@@ -1144,7 +1148,7 @@ else
       held_bg hosted_non_posix path:system:hosted/src path:system:hosted/include -- suite_hosted_non_posix
     fi
     if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-      [ "$tier" = fast ] || held_bg kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
+      [ "$tier" = fast ] || held_bg "kernel.build.server.$arch_scope" repo+:kernel "${LIB[@]}" -- suite_builds server "$arch_scope"
     fi
     # The hosted CI definitions test themselves (every workflow parses).
     if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then

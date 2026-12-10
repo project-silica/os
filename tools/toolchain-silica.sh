@@ -15,15 +15,21 @@
 #               1. A freshly scaffolded Silica SDK GUI app
 #               2. The Silica kernel (kernel.elf for x86_64-silica.json)
 #   pack      Package the verified sysroot, target specs, silica.o/silica.h,
-#             silica-cargo-driver, and reproducibility manifest into a dual-signed
+#             silica-cargo-driver, cross-compiled self-hosting bin/{rustc,cargo,rust-lld}
+#             (when present), and reproducibility manifest into a dual-signed
 #             (Ed25519 + ML-DSA-87 via pkgmake) pkgstore bundle under
 #             target/bundles/silica-toolchain-x86_64.pkg.
 #   verify    Verify Ed25519 + ML-DSA-87 signatures, every file's BLAKE2s-256
 #             digest and length, and tamper-rejection of the signed bundle.
+#   selfhost  Boot a 4 GiB Silica QEMU VM with the ext4 self-hosting toolchain
+#             disk (target/toolchain-silica/selfhost-tc.img), run real on-device
+#             `cargo build --release --offline` for BOTH repro-gui-app and
+#             kernel.elf, and assert exact 100% byte-for-byte SHA-256 match
+#             against repro-manifest.toml.
 #   all       Run sysroot -> builder -> repro -> pack -> verify.
 #
 # Usage:
-#   ./os/tools/toolchain-silica.sh [sysroot|builder|repro|pack|verify|all]
+#   ./os/tools/toolchain-silica.sh [sysroot|builder|repro|pack|verify|selfhost|all]
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)"
@@ -59,16 +65,16 @@ die() { echo "ERROR: toolchain-silica: $*" >&2; exit 1; }
 
 ensure_host_tools() {
   local need=0
-  for bin in pkgmake silica-sdk; do
+  for bin in pkgmake silica-sdk gptdisk; do
     if [ ! -x "$HOST_TARGET_DIR/debug/$bin" ]; then
       need=1
     fi
   done
   if [ "$need" -eq 1 ]; then
-    log "building host tools (pkgmake, silica-sdk) in $HOST_TARGET_DIR..."
+    log "building host tools (pkgmake, silica-sdk, gptdisk) in $HOST_TARGET_DIR..."
     CARGO_TARGET_DIR="$HOST_TARGET_DIR" cargo build \
       --manifest-path "$WS/os/host-tools/Cargo.toml" \
-      --bin pkgmake --bin silica-sdk \
+      --bin pkgmake --bin silica-sdk --bin gptdisk \
       --offline --quiet
   fi
 }
@@ -95,7 +101,7 @@ verify_silica_o_symbols() {
     die "no nm or llvm-nm found to verify $obj"
   fi
 
-  local banned_re='^(sys_|silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)$'
+  local banned_re='^((sys_|silica_)?(fork|vfork|execve|execv|execl|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)|(sys_)?kill)$'
   local -A allow=()
   local sym
   for sym in \
@@ -113,7 +119,8 @@ verify_silica_o_symbols() {
     sys_fcntl sys_poll sys_eventfd \
     silica_open silica_read silica_write silica_seek silica_close silica_sync \
     silica_truncate silica_mkdir silica_remove silica_rename silica_stat \
-    silica_next_entry silica_pipe \
+    silica_next_entry silica_getcwd silica_chdir silica_pipe \
+    silica_spawn silica_spawn_ex silica_wait silica_kill \
     silica_thread_start silica_thread_join silica_futex_wait silica_futex_wake \
     silica_clock_ns silica_sleep_ns silica_random silica_alloc silica_free \
     silica_option silica_exit silica_main silica_thread_entry; do
@@ -722,6 +729,7 @@ build_repro_gui_app() {
       -Zjson-target-spec \
       -Zbuild-std=core,alloc,compiler_builtins \
       -Zbuild-std-features=compiler-builtins-mem \
+      --config 'profile.release.trim-paths="all"' \
       --config "source.crates-io.replace-with=\"vendored-sources\"" \
       --config "source.vendored-sources.directory=\"$vend\"" \
       --quiet
@@ -852,6 +860,12 @@ cmd_pack() {
   cp "$SYSROOT/lib/rustlib/x86_64-silica-hosted/lib/"*.rlib "$stage/lib/rustlib/x86_64-silica-hosted/lib/"
   cp "$SYSROOT/toolchain-manifest.txt" "$stage/toolchain-manifest.txt"
   cp "$DRIVER_DIR/bin/silica-cargo-driver.elf" "$stage/bin/silica-cargo-driver"
+  for tool in rustc cargo rust-lld; do
+    if [ -f "$TC_DIR/selfhost-bin/$tool" ]; then
+      cp "$TC_DIR/selfhost-bin/$tool" "$stage/bin/$tool"
+      log "included self-hosting native Silica binary bin/$tool ($(stat -c %s "$stage/bin/$tool") bytes)"
+    fi
+  done
   cp "$TC_DIR/repro-manifest.toml" "$stage/repro-manifest.toml"
 
   if [ ! -f "$SEED_FILE" ]; then
@@ -986,6 +1000,56 @@ EOF
   log "verify PASS: $out"
 }
 
+cmd_selfhost() {
+  ensure_host_tools
+  [ -f "$TC_DIR/repro-manifest.toml" ] || cmd_repro
+  [ -f "$TC_DIR/selfhost-tc.img" ] || die "missing $TC_DIR/selfhost-tc.img (stage ext4 self-hosting toolchain disk first)"
+
+  local vmdir="$TC_DIR/selfhost-vm"
+  local work_img="$TC_DIR/selfhost-work.img"
+  mkdir -p "$vmdir"
+  rm -f "$vmdir/serial.log" "$vmdir/build.log"
+
+  "$HOST_TARGET_DIR/debug/gptdisk" "$work_img" data 512
+
+  local img
+  img="$(
+    export SILICA_CONTAINED=1
+    source "$TOOLS/lib/common.sh"
+    source "$TOOLS/lib/build.sh"
+    build_system_image x86_64 "$vmdir/build.log" "checks=selfhost"
+  )" || { cat "$vmdir/build.log" >&2; die "failed to build checks=selfhost system image"; }
+
+  log "booting 4 GiB Silica QEMU VM for live on-device self-hosting parity check..."
+  SILICA_CONTAINED=1 "$TOOLS/qemu.sh" \
+    --image "$img" \
+    --mem 4096 --smp 4 --timeout 600 \
+    --disk "$work_img" \
+    --nvme "$TC_DIR/selfhost-tc.img" \
+    --serial "$vmdir/serial.log"
+
+  local clean_log
+  clean_log="$(tr -d '\r\0' <"$vmdir/serial.log")"
+  grep -q 'SELFHOSTCHECK OK' <<<"$clean_log" || die "on-device selfhostcheck did not print SELFHOSTCHECK OK (see $vmdir/serial.log)"
+
+  local exp_gui_sha exp_gui_bytes exp_kern_sha exp_kern_bytes
+  exp_gui_sha="$(awk '/^\[artifacts\.repro_gui_app\]/{s=1;next} /^\[/{s=0} s&&/^sha256_a/{gsub(/"/,"",$3);print $3}' "$TC_DIR/repro-manifest.toml")"
+  exp_gui_bytes="$(awk '/^\[artifacts\.repro_gui_app\]/{s=1;next} /^\[/{s=0} s&&/^bytes/{print $3}' "$TC_DIR/repro-manifest.toml")"
+  exp_kern_sha="$(awk '/^\[artifacts\.kernel_elf\]/{s=1;next} /^\[/{s=0} s&&/^sha256_a/{gsub(/"/,"",$3);print $3}' "$TC_DIR/repro-manifest.toml")"
+  exp_kern_bytes="$(awk '/^\[artifacts\.kernel_elf\]/{s=1;next} /^\[/{s=0} s&&/^bytes/{print $3}' "$TC_DIR/repro-manifest.toml")"
+
+  local got_gui got_kern
+  got_gui="$(grep -E 'SELFHOST gui-app sha256=' <<<"$clean_log" | tail -n 1)"
+  got_kern="$(grep -E 'SELFHOST kernel sha256=' <<<"$clean_log" | tail -n 1)"
+
+  grep -q "sha256=${exp_gui_sha} bytes=${exp_gui_bytes}" <<<"$got_gui" \
+    || die "on-device gui-app mismatch: got '$got_gui', expected sha256=$exp_gui_sha bytes=$exp_gui_bytes"
+  grep -q "sha256=${exp_kern_sha} bytes=${exp_kern_bytes}" <<<"$got_kern" \
+    || die "on-device kernel mismatch: got '$got_kern', expected sha256=$exp_kern_sha bytes=$exp_kern_bytes"
+
+  log "selfhost PASS: on-device gui-app ($exp_gui_bytes B, sha256=$exp_gui_sha) and kernel ($exp_kern_bytes B, sha256=$exp_kern_sha) 100% byte-identical to host!"
+}
+
 cmd="${1:-all}"
 case "$cmd" in
   sysroot) cmd_sysroot ;;
@@ -993,6 +1057,7 @@ case "$cmd" in
   repro) cmd_repro ;;
   pack) cmd_pack ;;
   verify) cmd_verify ;;
+  selfhost) cmd_selfhost ;;
   all)
     cmd_sysroot
     cmd_builder
@@ -1002,7 +1067,7 @@ case "$cmd" in
     log "ALL PASSED"
     ;;
   *)
-    echo "usage: $0 [sysroot|builder|repro|pack|verify|all]" >&2
+    echo "usage: $0 [sysroot|builder|repro|pack|verify|selfhost|all]" >&2
     exit 2
     ;;
 esac
