@@ -505,7 +505,7 @@ run_ahci() {
     if grep -qx "TEST ahci.$check PASS" <<<"$text"; then record pass "$suite" "ahci.$check"
     else record fail "$suite" "ahci.$check" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
   done
-  grep -qE '^ahci: port [0-9]+: ' <<<"$text" || bad="ahci never reported an active SATA port"
+  grep -qE '^ahci: port [0-9]+: .*, ([2-9]|[1-3][0-9]) slots \(NCQ\)' <<<"$text" || bad="ahci did not bring up an active multi-slot NCQ SATA port"
   [ -n "$bad" ] || { [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text"; } || bad="the system did not come up (exit status $rc)"
   [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
   if [ -z "$bad" ]; then record pass "$suite" ahci
@@ -3216,4 +3216,85 @@ run_net_config() {
   [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
   if [ -z "$bad" ]; then record pass "$suite" "$name"
   else record fail "$suite" "$name" "$bad (serial: $serial)"; fi
+}
+
+# _run_devcheck <arch> <suite> <name> "<check1 check2 ...>" -- <qemu args...>
+# Shared runner for devcheck hardware-class & kill-under-load suites (checks=dev).
+# Keeps console and shell off so single-holder input/display devices belong to devcheck.
+_run_devcheck() {
+  local arch=$1 suite=$2 name=$3 checks=$4 log img serial rc text check bad=""
+  shift 4
+  [ "${1:-}" = "--" ] && shift
+  log=$(logfile "$suite" "build.$name")
+  img=$(build_system_image "$arch" "$log" "checks=dev off=console,shell") || {
+    record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1
+  }
+  serial=$(logfile "$suite" "$name")
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 \
+    --timeout "${SILICA_QEMU_TIMEOUT:-90}" "$@" >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  for check in $checks; do
+    if grep -qx "TEST $name.$check PASS" <<<"$text"; then record pass "$suite" "$name.$check"
+    else record fail "$suite" "$name.$check" "no PASS line: $(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-140) (serial: $serial)"; fi
+  done
+  [ $rc = 0 ] && grep -qx 'DEVCHECK OK' <<<"$text" || bad="devcheck did not finish cleanly (exit status $rc)"
+  [ -n "$bad" ] || ! grep -q '^ERROR' <<<"$text" || bad="$(grep -m1 '^ERROR' <<<"$text" | cut -c1-140)"
+  if [ -z "$bad" ]; then record pass "$suite" "$name"
+  else record fail "$suite" "$name" "$bad (serial: $serial)"; fi
+}
+
+# run_xhci <arch> <suite>: xHCI USB host controller + USB HID keyboard & mouse
+# (independent pre-badged Class::Input publication, live key/pointer delivery,
+# and live restart with post-restart event delivery).
+run_xhci() {
+  _run_devcheck "$1" "$2" xhci "enumerate connect restart" -- \
+    --device qemu-xhci --device usb-kbd --device usb-mouse \
+    --on 'devcheck: xhci ready for events=sendkey a' \
+    --on 'devcheck: xhci ready for events=mouse_move 25 -15' \
+    --on 'devcheck: xhci ready after restart=sendkey a' \
+    --on 'devcheck: xhci ready after restart=mouse_move -15 20'
+}
+
+# run_hda <arch> <suite>: Intel HDA duplex audio (info, simultaneous playback +
+# capture streaming with zero underruns, and restart while streaming).
+run_hda() {
+  _run_devcheck "$1" "$2" hda "info stream restart" -- \
+    --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0
+}
+
+# run_virtio_sound <arch> <suite>: Virtio 1.2 sound (info, start/stream/stop/start
+# reuse cycle with zero underruns, and restart while streaming).
+run_virtio_sound() {
+  _run_devcheck "$1" "$2" virtio_sound "info stream restart" -- \
+    --audiodev none,id=snd0 --device virtio-sound-pci,audiodev=snd0,disable-legacy=on,iommu_platform=on
+}
+
+# run_virtio_gpu <arch> <suite>: Virtio 1.2 2D GPU dual-output display (outputs,
+# dual-output zero-copy + demote async present, hardware cursor, and live
+# restart). Fails loudly in CI, at M6+, or when requested via --guest; skips
+# locally before M6 only when the host QEMU build lacks virtio-gpu-pci.
+run_virtio_gpu() {
+  local arch=$1 suite=$2
+  if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
+    if [ -n "${CI:-}" ] || [ "$(milestone)" -ge 6 ] || [ -n "${SILICA_EXPLICIT_GUEST:-}" ]; then
+      record fail "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
+      return 1
+    fi
+    record skip "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
+    return 0
+  fi
+  _run_devcheck "$arch" "$suite" virtio_gpu "outputs present restart" -- \
+    --device virtio-gpu-pci,max_outputs=2,disable-legacy=on,iommu_platform=on
+}
+
+# run_input_pointer <arch> <suite>: Virtio-Input relative mouse + absolute tablet
+# (independent Kind::Pointer & Kind::Tablet enumeration, live pointer event
+# delivery, and live restart with post-restart event delivery).
+run_input_pointer() {
+  _run_devcheck "$1" "$2" input_pointer "enumerate restart" -- \
+    --device virtio-mouse-pci,disable-legacy=on,iommu_platform=on \
+    --device virtio-tablet-pci,disable-legacy=on,iommu_platform=on \
+    --on 'devcheck: input_pointer ready for events=mouse_move 25 15' \
+    --on 'devcheck: input_pointer ready after restart=mouse_move -15 20'
 }

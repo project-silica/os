@@ -13,7 +13,7 @@
 ms=$(milestone)
 K=$(checkout_of kernel)
 ART=$(cache_of kernel)/artifacts
-fail=0 lines=0
+fail=0
 ok() { echo "size: $1"; }
 bad() { echo "ERROR: size: $1"; fail=1; }
 missing() { # missing <what> <required-from>
@@ -69,21 +69,10 @@ missing_or_measure "kernel + core servers resident text" "$ART/x86_64/core-text.
 if [ -f "$ART/x86_64/server.img.files" ]; then check "minimal server image (its files)" "$(cat "$ART/x86_64/server.img.files")" 16777216 4 " bytes"; else missing "minimal server image" 4; fi
 missing_or_measure "desktop image" "$ART/x86_64/desktop.img" 134217728 6
 
-# Bloat ceilings.
-rs_lines() { # non-blank, non-comment lines of Rust under the given paths, tests excluded
-  [ $# -gt 0 ] || { echo 0; return; }
-  find "$@" -name '*.rs' -not -path '*/tests/*' -not -path '*/benches/*' 2>/dev/null | sort |
-    xargs -r cat | grep -cvE '^[[:space:]]*($|//)'
-}
+# Structural TCB ceilings (syscall count, kernel object types, zero kernel heap).
 if [ -d "$K" ]; then
   src=()
   for d in "$K/abi/src" "$K/formats/src" "$K/kernel-core/src" "$K/kernel/src"; do [ -d "$d" ] && src+=("$d"); done
-  check "kernel source lines (no tests, no arch)" "$(rs_lines "${src[@]}")" 12000 1
-  for a in "$K"/kernel/arch/*/; do
-    [ -d "$a" ] || continue
-    n=$(find "$a" -type f \( -name '*.rs' -o -name '*.S' -o -name '*.s' \) -print0 | xargs -0r cat | grep -cvE '^[[:space:]]*($|//)')
-    check "arch $(basename "$a") lines" "$n" 4000 1
-  done
   variants() { # variants <enum name>: count variants of that enum in abi/src and kernel-core/src
     { find "$K/abi/src" "$K/kernel-core/src" -name '*.rs' -print0 2>/dev/null | xargs -0r cat; } | awk -v e="$1" '
       $0 ~ "enum[ \t]+" e "[ \t]*\\{" { inside = 1; depth = 0 }

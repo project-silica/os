@@ -20,7 +20,8 @@ fails=0
 bad() { echo "ERROR: fuzz-test: $1"; fails=$((fails + 1)); }
 
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel; BIN=$FX/bin; RUNS=$FX/runs.log; BUILDS=$FX/builds.log
-mkdir -p "$BIN" "$OS/tools" "$K"
+mkdir -p "$BIN" "$OS/tools" "$K" "$WS/spec"
+printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
 printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
@@ -172,6 +173,11 @@ want=$'kernel/bad::plain\nkernel/kernel-core::buildfail_x\nkernel/kernel-core::c
 [ "$OUT" = "$want" ] || bad "list: wrong targets (vendor, target, and undeclared helpers must be ignored): $OUT"
 run --list --repo os
 [ "$OUT" = "os::ok_root" ] || bad "list --repo os: $OUT"
+# Sharding partitions discovered targets deterministically with zero overlap and zero drops.
+run --list --shard 1/2; s1=$OUT
+run --list --shard 2/2; s2=$OUT
+[ "$(printf '%s\n%s\n' "$s1" "$s2" | LC_ALL=C sort)" = "$want" ] || bad "shard 1/2 + 2/2 union mismatch: s1=$s1 s2=$s2"
+[ -z "$(comm -12 <(printf '%s\n' "$s1" | LC_ALL=C sort) <(printf '%s\n' "$s2" | LC_ALL=C sort))" ] || bad "shard 1/2 and 2/2 overlap"
 
 # ---- 2. a clean run -------------------------------------------------------------
 before=$(tree)
@@ -292,7 +298,7 @@ has '^fuzz: no fuzz targets in os$' && has '^RESULT: pass=0 fail=0 ' || bad "no 
 mv "$FX/os-fuzz" "$OS/fuzz"
 
 # ---- 6. usage errors: one ERROR line, exit 2 -----------------------------------
-for a in "--bogus" "--time 0" "--time x" "--time" "--repo nope" "--target nope" "--unit-timeout -1"; do
+for a in "--bogus" "--time 0" "--time x" "--time" "--repo nope" "--target nope" "--unit-timeout -1" "--shard" "--shard 0/2" "--shard 3/2" "--shard 1/0" "--shard abc"; do
   run $a
   expect "usage ($a)" 2 1
 done

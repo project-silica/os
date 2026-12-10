@@ -31,7 +31,11 @@ else
     need "toolchain $tc is not installed" "rustup toolchain install $tc --profile minimal"
   fi
 fi
-command -v qemu-system-x86_64 >/dev/null || need "qemu-system-x86_64 is not installed" "install QEMU (x86_64 system emulator)"
+command -v qemu-system-x86_64 >/dev/null || need "qemu-system-x86_64 is not installed" "install QEMU (qemu-system-x86 and qemu-system-gui)"
+if command -v qemu-system-x86_64 >/dev/null && ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
+  if [ "$ms" -ge 6 ]; then need "QEMU lacks virtio-gpu-pci" "install qemu-system-gui"
+  else later "QEMU virtio-gpu-pci device (qemu-system-gui)" 6 "install qemu-system-gui"; fi
+fi
 FW=${SILICA_FW_ROOT:-}   # prefix for firmware paths; the init test points it at a fake tree
 ovmf=0
 for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd; do

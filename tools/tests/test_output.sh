@@ -67,7 +67,9 @@ run --fast --repo os
 [ "$(nlines)" -le 30 ] || bad "green: $(nlines) lines, want at most 30"
 has '^os\.tools:' && bad "fast ran harness tests: $OUT"
 has '^size: pass=1 fail=0 skipped=0$' || bad "green: no size summary line: $OUT"
-has '^RESULT: pass=1 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT is not pass=3 fail=0 skipped=0: $(last)"
+has '^unsafe: pass=1 fail=0 skipped=0$' || bad "green: --repo os must still run unsafe: $OUT"
+has '^no_python: pass=1 fail=0 skipped=0$' || bad "green: --repo os must still run no_python: $OUT"
+has '^RESULT: pass=3 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT is not pass=3 fail=0 skipped=0: $(last)"
 shape green
 [ "$SECS" -lt 60 ] || bad "green: --fast took $SECS s, want under 60"
 run; [ "$RC" = 0 ] && has '^RESULT: pass=3 ' && has '^unsafe: pass=1 fail=0 skipped=0$' && has '^no_python: pass=1 fail=0 skipped=0$' || bad "green: bare test.sh does not default to --fast: $OUT"
@@ -79,7 +81,7 @@ run --full --repo os
 [ "$(errs)" = 1 ] || bad "fail: want exactly one ERROR line, got $(errs): $OUT"
 has '^ERROR: os\.tools::tools/tests/fail_x\.sh: .*boom' || bad "fail: ERROR line is not 'ERROR: <suite>::<test>: <reason>' with the reason: $OUT"
 has '^os\.tools: pass=2 fail=1 skipped=0$' || bad "fail: summary line does not count the failure: $OUT"
-has '^RESULT: pass=3 fail=1 skipped=0 time=[0-9]+$' || bad "fail: RESULT line wrong: $(last)"
+has '^RESULT: pass=5 fail=1 skipped=0 time=[0-9]+$' || bad "fail: RESULT line wrong: $(last)"
 shape fail
 logs=$(grep -Rl boom "$WS/target/logs/os.tools" 2>/dev/null | head -1)
 [ -n "$logs" ] || bad "fail: no details under target/logs/os.tools/ containing the test output"
@@ -107,7 +109,7 @@ for i in 1 2 3; do printf '#!/bin/bash\necho "assertion failed: f%s"\nexit 1\n' 
 run --full --repo os
 [ "$(errs)" = 3 ] || bad "many failures: want 3 ERROR lines, got $(errs): $OUT"
 for i in 1 2 3; do has "^ERROR: os\\.tools::tools/tests/many_$i\\.sh: .*f$i" || bad "many failures: no ERROR for many_$i: $OUT"; done
-has '^RESULT: pass=45 fail=3 ' || bad "many failures: RESULT wrong: $(last)"
+has '^RESULT: pass=47 fail=3 ' || bad "many failures: RESULT wrong: $(last)"
 rm -f "$T"/many_*.sh
 
 # ---- 6. tiers: --full and --deep accepted; the fixture is not part of --fast --
@@ -118,7 +120,7 @@ run --full --repo os
 [ "$RC" != 0 ] && [ "$(errs)" = 1 ] && has 'fixture\.sh' || bad "full: --full must run the fixture, got $(errs) ERROR (exit $RC): $OUT"
 rm -f "$T/fixture.sh"
 run --full --repo os
-[ "$RC" = 0 ] && [ "$(errs)" = 0 ] && has '^RESULT: pass=3 fail=0 skipped=0 ' || bad "full: green --full run wrong (exit $RC): $OUT"
+[ "$RC" = 0 ] && [ "$(errs)" = 0 ] && has '^RESULT: pass=5 fail=0 skipped=0 ' || bad "full: green --full run wrong (exit $RC): $OUT"
 shape full
 run --deep --repo os
 [ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "deep: exit $RC: $OUT"

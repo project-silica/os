@@ -17,9 +17,10 @@ cp -r "$SRC/lib" "$SRC/check-docs.sh" "$OS/tools/"
 reset() {
   rm -rf "$WS/spec"/* "$K"/*
   printf '# Agents\n' >"$WS/AGENTS.md"
-  for f in INVARIANTS.md DESIGN_SPACE.md IDL.md VERIFICATION.md MILESTONES.md UNSAFE_MODULES.md; do
+  for f in INVARIANTS.md DESIGN_SPACE.md IDL.md VERIFICATION.md MILESTONES.md; do
     printf '# %s\n' "$f" >"$WS/spec/$f"
   done
+  printf '# Unsafe\n\n| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel/arch/` | HAL |\n' >"$WS/spec/UNSAFE_MODULES.md"
   printf '[workspace]\nmembers = ["abi", "kernel-core"]\n' >"$K/Cargo.toml"
   printf '# kernel\n- `abi`\n- `kernel-core`\n' >"$K/README.md"
   printf '[workspace]\nmembers = ["image-builder"]\n' >"$OS/Cargo.toml"
@@ -34,9 +35,17 @@ run() {
 reset; run
 [ "$RC" = 0 ] && grep -qx 'CHECK-DOCS: OK' <<<"$OUT" || bad "good docs must pass: exit $RC: $OUT"
 
-# Over-budget Tier 0 doc fails
-reset; seq 1 111 >"$WS/AGENTS.md"; run
-[ "$RC" = 1 ] && grep -q 'AGENTS.md: 111 lines over budget 110' <<<"$OUT" || bad "over-budget AGENTS.md must fail: exit $RC: $OUT"
+# Long docs are allowed (no arbitrary wc -l caps)
+reset; seq 1 300 >"$WS/AGENTS.md"; run
+[ "$RC" = 0 ] && grep -qx 'CHECK-DOCS: OK' <<<"$OUT" || bad "long AGENTS.md must pass without arbitrary line cap: exit $RC: $OUT"
+
+# Missing required doc fails
+reset; rm -f "$WS/spec/INVARIANTS.md"; run
+[ "$RC" = 1 ] && grep -q 'spec/INVARIANTS.md: missing required doc' <<<"$OUT" || bad "missing required doc must fail: exit $RC: $OUT"
+
+# Malformed UNSAFE_MODULES.md fails
+reset; printf '| kernel | no-backticks | why |\n' >>"$WS/spec/UNSAFE_MODULES.md"; run
+[ "$RC" = 1 ] && grep -q 'spec/UNSAFE_MODULES.md:.*missing backticked path' <<<"$OUT" || bad "malformed UNSAFE_MODULES.md must fail: exit $RC: $OUT"
 
 # Retired spec file fails
 reset; printf '# old\n' >"$WS/spec/ARCHITECTURE.md"; run

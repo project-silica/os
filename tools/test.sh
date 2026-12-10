@@ -85,7 +85,7 @@ ms=$(milestone)
 PIECES_ONCE=1
 evidence_init
 # A test asked for by name is run: someone wants to see it.
-[ "${#guests[@]}" -gt 0 ] && FRESH=1
+[ "${#guests[@]}" -gt 0 ] && { FRESH=1; export SILICA_EXPLICIT_GUEST=1; }
 # The Cargo [patch] file every checkout's builds read, written before
 # anything runs at once.
 [ "$PLAN" = 1 ] || { patch_config "${TMPDIR:-/tmp}/silica-patch.$$.toml"; PATCH_DONE=1; }
@@ -95,7 +95,7 @@ evidence_init
 SYSTEM_TESTS=(remote boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi)
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart fs "
 # Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
 # pre-merge.yml on pull_request events only; push to main always runs all).
@@ -107,20 +107,30 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
       [ -n "$_p" ] || continue
       case "$_p" in
         *.md|LICENSE*) ;;
-        storage/fs/*|storage/fsd/*|storage/fskey/*|storage/serve/*|checks/fscheck/*|checks/fsbench/*) _scoped+=(fs installed install system_update) ;;
+        storage/fs/*|storage/fskey/*|checks/fscheck/*|checks/fsbench/*) _scoped+=(fs installed install system_update) ;;
         storage/partitions/*|checks/partcheck/*) _scoped+=(partitions partitions_peers partitions_full_table partitions_delegator partitions_backup_gpt partitions_small_transfer) ;;
         storage/volumes/*|storage/volfs/*|storage/interop/*|checks/volcheck/*) _scoped+=(volumes) ;;
         pkgstore/*|storage/pkg/*|checks/pkgcheck/*) _scoped+=(pkg) ;;
         slots/*) _scoped+=(installed installed_rollback system_update install) ;;
-        drivers/nvme/*|checks/blkcheck/*|checks/blkload/*) _scoped+=(nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
+        drivers/nvme/*|checks/blkload/*) _scoped+=(nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
+        checks/blkcheck/*) _scoped+=(system ahci nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
         drivers/ahci/*) _scoped+=(ahci) ;;
         drivers/tpm2/*|checks/tpmcheck/*) _scoped+=(tpm) ;;
         drivers/e1000e/*) _scoped+=(net_e1000e dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e) ;;
-        netd/*|net/*|inet/*|httpd/*|checks/netcheck/*|checks/netload/*|checks/netfault/*|checks/tcphog/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
-        remote/*|checks/remote-rogue/*|crypto/*) _scoped+=(remote remote_rogue boot_secret secrets) ;;
+        netd/*|inet/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net net_e1000e dhcp_e1000e http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e remote remote_rogue) ;;
+        httpd/*|checks/netcheck/*|checks/netload/*|checks/netfault/*|checks/tcphog/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
+        remote/*|checks/remote-rogue/*) _scoped+=(remote remote_rogue boot_secret secrets) ;;
         wasi/*|wasm/*|wasicheck/*) _scoped+=(wasi) ;;
         hosted/*|hostedcheck/*) _scoped+=(hosted) ;;
-        console/*|shell/*|drivers/fbdisplay/*|drivers/virtio-input/*|drivers/virtio-console/*) _scoped+=(console console_port typeahead) ;;
+        console/*|shell/*|drivers/fbdisplay/*|drivers/virtio-console/*) _scoped+=(console console_port typeahead) ;;
+        drivers/virtio-input/*) _scoped+=(console typeahead input_pointer) ;;
+        drivers/xhci/*) _scoped+=(xhci) ;;
+        drivers/hda/*) _scoped+=(hda) ;;
+        drivers/virtio-gpu/*) _scoped+=(virtio_gpu) ;;
+        drivers/virtio-sound/*) _scoped+=(virtio_sound) ;;
+        audio/*) _scoped+=(hda virtio_sound) ;;
+        input/*) _scoped+=(console typeahead xhci input_pointer) ;;
+        checks/devcheck/*) _scoped+=(xhci hda virtio_gpu virtio_sound input_pointer) ;;
         entropy/*|drivers/virtio-rng/*|checks/entropycheck/*) _scoped+=(entropy entropy_broken_device) ;;
         *) _all=1; break ;;
       esac
@@ -175,7 +185,11 @@ suite_fmt() {
 
 suite_clippy() {
   local r=$1 s="$1.clippy" log; log=$(logfile "$s" clippy)
-  if cargo_run "$r" "$log" clippy --all-targets -- -D warnings; then record pass "$s" clippy
+  local -a targets=(--all-targets)
+  # The system repo's binaries are `#![no_main]` Silica programs (linted for
+  # the Silica target below); host clippy checks default-member libraries+tests.
+  [ "$r" = system ] && targets=(--lib --tests)
+  if cargo_run "$r" "$log" clippy "${targets[@]}" -- -D warnings; then record pass "$s" clippy
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The documentation is the interface (a driver or an application is
   # written from it alone): it builds with no broken links or warnings.
@@ -802,7 +816,12 @@ suite_bench() {
     for _s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{ print $1 }'); do
       [ "$(loginctl show-session "$_s" -p Active --value 2>/dev/null)" = yes ] || continue
       case "$(loginctl show-session "$_s" -p Type --value 2>/dev/null)" in
-        wayland|x11) args+=(--only insns); break ;;
+        wayland|x11)
+          if [ -n "${SILICA_MILESTONE:-}" ]; then
+            record fail "$s" timed "refusing to downgrade --deep benchmarks to --only insns while declaring M$ms on an active desktop session; run on a headless host or with SILICA_BENCH_TIMED=1"
+            return 1
+          fi
+          args+=(--only insns); break ;;
       esac
     done
   fi
@@ -1020,14 +1039,12 @@ else
       held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
         path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
     fi
-    if [ -z "$repo" ]; then
-      in=(); for r in $(all_repos); do in+=("repo:$r"); done
-      held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
-      while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
-      held_bg no_python "${in[@]}" -- suite_no_python
-      if [ -f "$WS/spec/INVARIANTS.md" ] && [ -x "$TOOLS/check-docs.sh" ]; then
-        held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
-      fi
+    in=(); for r in $(all_repos); do in+=("repo:$r"); done
+    held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
+    while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
+    held_bg no_python "${in[@]}" -- suite_no_python
+    if [ -x "$TOOLS/check-docs.sh" ]; then
+      held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
     fi
     if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
       ab_in=()
@@ -1083,5 +1100,8 @@ if [ "$F" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ]; then
   # keeping tiny metadata (units.tsv) used by CI and tests.
   find "$RUN" -type f \( -name '*.img' -o -name '*.vars' -o -name '*.fd' -o -name '*.disk' -o -name '*.bin' \) -delete 2>/dev/null || true
 fi
+if [ -n "${SILICA_MILESTONE:-}" ] && [ "$K" != 0 ]; then
+  echo "ERROR: test::milestone: cannot declare M$ms with $K skipped check(s) (spec/MILESTONES.md)"
+fi
 echo "RESULT: pass=$P fail=$F skipped=$K time=$(($(date +%s) - start))"
-[ "$F" = 0 ]
+[ "$F" = 0 ] && { [ -z "${SILICA_MILESTONE:-}" ] || [ "$K" = 0 ]; }

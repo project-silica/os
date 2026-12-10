@@ -777,7 +777,7 @@ fn cmd_remote(g: &Globals, raw_args: &[String]) -> Result<(), CliError> {
             loop {
                 let r = mgr.describe(name, from).map_err(|e| map_mgr_err("describe", e))?;
                 text.push_str(&printable(r.text));
-                if r.next == 0 {
+                if r.next <= from {
                     break;
                 }
                 from = r.next;
@@ -1114,24 +1114,26 @@ fn cmd_remote(g: &Globals, raw_args: &[String]) -> Result<(), CliError> {
             let mut mgr = manager::Client::<Channel, NoCap>::from(channel(on(manager::NAME)?));
             let r = mgr.last_crash(name).map_err(|e| map_mgr_err("crash", e))?;
             let c = r.record;
+            let cname = printable(c.name);
+            let summary = printable(c.summary);
             let data = json_obj(
                 &[
-                    ("name", json_escape(c.name)),
+                    ("name", json_escape(&cname)),
                     ("mono_ns", c.mono_ns.to_string()),
                     ("instance_gen", c.instance_gen.to_string()),
                     ("cause", c.cause.to_string()),
                     ("ip", c.ip.to_string()),
                     ("addr", c.addr.to_string()),
-                    ("summary", json_escape(c.summary)),
+                    ("summary", json_escape(&summary)),
                 ],
                 g.fields.as_deref(),
             );
             let human = if c.mono_ns == 0 {
-                format!("{}: no crash recorded\n", c.name)
+                format!("{cname}: no crash recorded\n")
             } else {
                 format!(
-                    "{}: gen={} mono_ns={} cause={} ip={:#x} addr={:#x} ({})\n",
-                    c.name, c.instance_gen, c.mono_ns, c.cause, c.ip, c.addr, c.summary
+                    "{cname}: gen={} mono_ns={} cause={} ip={:#x} addr={:#x} ({summary})\n",
+                    c.instance_gen, c.mono_ns, c.cause, c.ip, c.addr
                 )
             };
             emit_ok(g, "remote.crash", &data, None, &human);

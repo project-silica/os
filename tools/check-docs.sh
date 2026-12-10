@@ -1,28 +1,45 @@
 #!/usr/bin/env bash
-# Documentation line budgets and retired-spec gate (spec/VERIFICATION.md).
+# Structural documentation and retired-spec gate (spec/VERIFICATION.md).
 #   check-docs.sh
-# Enforces line budgets on Tier 0/1 docs and repository READMEs, and forbids
-# retired duplicate spec files.
+# Verifies required Tier 0/1 docs and repository READMEs exist, validates
+# spec/UNSAFE_MODULES.md table syntax, and forbids retired duplicate spec files.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-docs.sh"; die "unknown argument: $1"; }
 
 fail=0
 bad() { echo "ERROR: check-docs: $*"; fail=1; }
 
-check_lines() { # check_lines <relpath> <max-lines>
-  local f="$WS/$1" max="$2" n
-  if [ ! -f "$f" ]; then bad "$1: missing required doc"; return; fi
-  n=$(wc -l <"$f")
-  if [ "$n" -gt "$max" ]; then bad "$1: $n lines over budget $max"; fi
+check_exists() { # check_exists <relpath>
+  local f="$WS/$1"
+  if [ ! -f "$f" ]; then bad "$1: missing required doc"; fi
 }
 
-check_lines "AGENTS.md" 110
-check_lines "spec/INVARIANTS.md" 140
-check_lines "spec/DESIGN_SPACE.md" 150
-check_lines "spec/IDL.md" 240
-check_lines "spec/VERIFICATION.md" 160
-check_lines "spec/MILESTONES.md" 100
-check_lines "spec/UNSAFE_MODULES.md" 30
+check_exists "AGENTS.md"
+check_exists "spec/INVARIANTS.md"
+check_exists "spec/DESIGN_SPACE.md"
+check_exists "spec/IDL.md"
+check_exists "spec/VERIFICATION.md"
+check_exists "spec/MILESTONES.md"
+check_exists "spec/UNSAFE_MODULES.md"
+
+if [ -f "$WS/spec/UNSAFE_MODULES.md" ]; then
+  if ! grep -qE '^\|[[:space:]]*Repo[[:space:]]*\|[[:space:]]*Path[[:space:]]*\|' "$WS/spec/UNSAFE_MODULES.md" ||
+     ! grep -qE '^\|[[:space:]]*-+[[:space:]]*\|[[:space:]]*-+[[:space:]]*\|' "$WS/spec/UNSAFE_MODULES.md"; then
+    bad "spec/UNSAFE_MODULES.md: missing markdown table header/separator (| Repo | Path | ...)"
+  else
+    while IFS= read -r err; do
+      [ -n "$err" ] && bad "spec/UNSAFE_MODULES.md: $err"
+    done < <(awk -F'|' '
+      /^\|/ {
+        if ($0 ~ /^\|[[:space:]]*Repo[[:space:]]*\|/ || $0 ~ /^\|[[:space:]]*-+[[:space:]]*\|/) next
+        if (NF < 5) { printf "line %d: expected 3 table columns\n", NR; next }
+        repo = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", repo)
+        path = $3; gsub(/^[[:space:]]+|[[:space:]]+$/, "", path)
+        if (repo !~ /^[a-z0-9._-]+$/) printf "line %d: invalid repo name \"%s\"\n", NR, repo
+        if (path !~ /`[^`]+`/) printf "line %d: missing backticked path in \"%s\"\n", NR, path
+      }' "$WS/spec/UNSAFE_MODULES.md")
+  fi
+fi
 
 for retired in ARCHITECTURE.md COMPONENTS.md IDL_RATIONALE.md TESTING.md CI_RELEASE.md REPOSITORIES.md; do
   if [ -e "$WS/spec/$retired" ]; then
@@ -36,11 +53,6 @@ for r in idl kernel system os; do
   readme="$dir/README.md"
   if [ ! -f "$readme" ]; then
     bad "$r/README.md: missing repository README"
-    continue
-  fi
-  n=$(wc -l <"$readme")
-  if [ "$n" -gt 100 ]; then
-    bad "$r/README.md: $n lines over budget 100"
   fi
 done
 

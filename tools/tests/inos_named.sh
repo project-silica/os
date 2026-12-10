@@ -18,7 +18,8 @@ bad() { echo "ERROR: inos-named-test: $1"; fails=$((fails + 1)); }
 WS=$FX/ws
 OS=$WS/os
 K=$WS/kernel
-mkdir -p "$FX/bin" "$OS/tools/tests" "$K/targets"
+mkdir -p "$FX/bin" "$OS/tools/tests" "$K/targets" "$WS/spec"
+printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"
 echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"

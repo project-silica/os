@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Coverage-guided fuzzing of any repository (spec/TESTING.md section 3;
 # test.sh --deep calls this).
-#   fuzz.sh [--repo <repo>]... [--target <id|name>]... [--time <seconds>]
-#           [--unit-timeout <seconds>] [--save] [--list | --report]
+#   fuzz.sh [--repo <repo>]... [--target <id|name>]... [--shard <k>/<n>]
+#           [--time <seconds>] [--unit-timeout <seconds>] [--save] [--list | --report]
 # A fuzz target is a cargo-fuzz target of a libfuzzer-sys crate:
 #   <crate dir>/fuzz/Cargo.toml (depends on libfuzzer-sys) and
 #   <crate dir>/fuzz/fuzz_targets/<name>.rs, found up to four levels deep in
@@ -40,11 +40,12 @@
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 
-repos=() targets=() secs=${SILICA_FUZZ_TIME:-60} unit=${SILICA_FUZZ_UNIT_TIMEOUT:-30} mode=run save=0
+repos=() targets=() secs=${SILICA_FUZZ_TIME:-60} unit=${SILICA_FUZZ_UNIT_TIMEOUT:-30} shard="" mode=run save=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || die "--repo needs a repository"; repos+=("$2"); shift 2 ;;
     --target) [ $# -ge 2 ] || die "--target needs a target"; targets+=("$2"); shift 2 ;;
+    --shard) [ $# -ge 2 ] || die "--shard needs <k>/<n>"; shard=$2; shift 2 ;;
     --time) [ $# -ge 2 ] || die "--time needs seconds"; secs=$2; shift 2 ;;
     --unit-timeout) [ $# -ge 2 ] || die "--unit-timeout needs seconds"; unit=$2; shift 2 ;;
     --save) save=1; shift ;;
@@ -56,6 +57,17 @@ done
 num() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ]; }
 num "$secs" || die "--time must be a positive number of seconds, got '$secs'"
 num "$unit" || die "--unit-timeout must be a positive number of seconds, got '$unit'"
+shard_k="" shard_n=""
+if [ -n "$shard" ]; then
+  case "$shard" in
+    */*)
+      shard_k=${shard%%/*} shard_n=${shard#*/}
+      case "$shard_n" in */*) die "--shard must be <k>/<n>, got '$shard'" ;; esac
+      num "$shard_k" && num "$shard_n" && [ "$shard_k" -le "$shard_n" ] ||
+        die "--shard must be <k>/<n> with 1 <= k <= n, got '$shard'" ;;
+    *) die "--shard must be <k>/<n>, got '$shard'" ;;
+  esac
+fi
 grace=${SILICA_FUZZ_GRACE:-120}
 num "$grace" || die "SILICA_FUZZ_GRACE must be a positive number of seconds, got '$grace'"
 for r in ${repos[@]+"${repos[@]}"}; do all_repos | grep -xF "$r" >/dev/null || die "unknown repo $r"; done
@@ -90,7 +102,7 @@ discover() {
       -path '*/fuzz/Cargo.toml' -type f -print 2>/dev/null | sort)
   done
 }
-ALL=$(discover)
+ALL=$(discover | LC_ALL=C sort)
 if [ ${#targets[@]} -gt 0 ]; then
   SEL=""
   for t in "${targets[@]}"; do
@@ -99,6 +111,9 @@ if [ ${#targets[@]} -gt 0 ]; then
     SEL+="$m"$'\n'
   done
   ALL=$(printf '%s' "$SEL" | awk '!s[$0]++')
+fi
+if [ -n "$shard" ] && [ -n "$ALL" ]; then
+  ALL=$(awk -v k="$shard_k" -v n="$shard_n" 'NF && ((NR - 1) % n == (k - 1))' <<<"$ALL")
 fi
 if [ "$mode" = list ]; then
   [ -n "$ALL" ] && cut -f1 <<<"$ALL"

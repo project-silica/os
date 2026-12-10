@@ -24,7 +24,8 @@ bad() { echo "ERROR: host-harness: $1"; fails=$((fails + 1)); }
 REAL_CARGO=$(command -v cargo) || { echo "ERROR: host-harness: no cargo on PATH"; exit 2; }
 RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel; CALLS=$FX/calls.log
-mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$K/kernel-core/tests"
+mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$K/kernel-core/tests" "$WS/spec"
+printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
 printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
@@ -152,7 +153,7 @@ has '^kernel\.loom\.queue_model: pass=1 fail=0 skipped=0$' || bad "green: model 
 has '^kernel\.loom\.models\.lib_model: pass=1 fail=0 skipped=0$' || bad "green: model models::lib_model must be its own suite: $OUT"
 has '^kernel\.loom: ' && bad "green: with models present there must be no aggregate kernel.loom line: $OUT"
 has '^arch_boundary: pass=1 fail=0 skipped=0$' || bad "green: arch_boundary must pass: $OUT"
-has '^RESULT: pass=9 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT wrong (fmt, clippy, docs, arch_boundary, host, miri, 2 models, size): $(last)"
+has '^RESULT: pass=11 fail=0 skipped=0 time=[0-9]+$' || bad "green: RESULT wrong (fmt, clippy, docs, arch_boundary, unsafe, no_python, host, miri, 2 models, size): $(last)"
 called 'RUSTFLAGS=[^ ]*--cfg loom.* :: test .*-p kernel-core.* --list' || bad "green: models are not found with --cfg loom: $(cat "$CALLS")"
 called ':: miri test .*-p kernel-core' || bad "green: Miri was not run on kernel-core: $(cat "$CALLS")"
 called 'MIRI_SYSROOT=[^ ]*fake-sysroot .*:: miri test' || bad "green: the Miri sysroot prepared by 'miri setup' is not used: $(cat "$CALLS")"
@@ -175,7 +176,7 @@ has '^kernel\.loom\.lost_wakeup_model: pass=0 fail=1 skipped=0$' || bad "failing
 has '^kernel\.loom\.queue_model: pass=1 fail=0 skipped=0$' || bad "failing model: the other models still run and pass: $OUT"
 has '^kernel\.host: pass=1 fail=0 skipped=0$' || bad "failing model: the host suite must stay green: $OUT"
 has '^kernel\.miri: pass=1 fail=0 skipped=0$' || bad "failing model: Miri suite unaffected: $OUT"
-has '^RESULT: pass=9 fail=1 skipped=0 time=[0-9]+$' || bad "failing model: RESULT wrong: $(last)"
+has '^RESULT: pass=11 fail=1 skipped=0 time=[0-9]+$' || bad "failing model: RESULT wrong: $(last)"
 shape failing-model
 grep -Rq 'lost wakeup' "$WS/target/logs/kernel.loom.lost_wakeup_model" 2>/dev/null || bad "failing model: the panic message is not kept under target/logs/kernel.loom.lost_wakeup_model/"
 

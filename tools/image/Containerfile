@@ -23,7 +23,7 @@ ARG RUST_COMPONENTS=rust-src,miri,clippy,rustfmt,llvm-tools
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        acl build-essential ca-certificates git jq libglib2.0-dev mtools ovmf \
-       pkg-config qemu-efi-aarch64 qemu-system-arm qemu-system-x86 \
+       pkg-config qemu-efi-aarch64 qemu-system-arm qemu-system-gui qemu-system-x86 \
        rustup socat clang \
     && rm -rf /var/lib/apt/lists/*
 
