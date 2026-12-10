@@ -95,7 +95,7 @@ evidence_init
 SYSTEM_TESTS=(remote boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer desktop)
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer desktop udp_dns)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e svcload http_restart fs "
 # Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
 # pre-merge.yml on pull_request events only; push to main always runs all).
@@ -117,8 +117,8 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
         drivers/ahci/*) _scoped+=(ahci) ;;
         drivers/tpm2/*|checks/tpmcheck/*) _scoped+=(tpm) ;;
         drivers/e1000e/*) _scoped+=(net_e1000e dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e) ;;
-        netd/*|inet/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net net_e1000e dhcp_e1000e http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e remote remote_rogue) ;;
-        httpd/*|checks/netcheck/*|checks/netload/*|checks/netfault/*|checks/tcphog/*) _scoped+=(net net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
+        netd/*|inet/*|net/*) _scoped+=(net udp_dns net_mac dhcp net_config http http_quit net_recovery ntp rogue_net net_e1000e dhcp_e1000e http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e remote remote_rogue) ;;
+        httpd/*|checks/netcheck/*|checks/netload/*|checks/netfault/*|checks/tcphog/*) _scoped+=(net udp_dns net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
         remote/*|checks/remote-rogue/*) _scoped+=(remote remote_rogue boot_secret secrets) ;;
         wasi/*|wasm/*|wasicheck/*) _scoped+=(wasi) ;;
         hosted/*|hostedcheck/*) _scoped+=(hosted) ;;
@@ -296,6 +296,93 @@ suite_arch_boundary() {
   fi
   if [ -z "$bad" ]; then record pass "$s" boundary
   else record fail "$s" boundary "target_arch outside HAL/arch allowlist:$bad"; fi
+}
+
+# Zero Shadow-POSIX CI gate (spec/INVARIANTS.md §3): inspect every exported
+# `extern "C"` symbol in system/hosted/src/ (and declarations in
+# system/hosted/include/silica.h). Fails if any banned POSIX symbol appears or
+# if any exported `extern "C"` function falls outside the explicit allowlist
+# (Rust std Hermit PAL `sys_*` symbols, capability-scoped `silica_*` C SDK,
+# and `strlen`).
+suite_hosted_non_posix() {
+  local s=hosted_non_posix dir hdr sym banned="" unlisted="" count=0
+  dir=$(checkout_of system)
+  [ -d "$dir/hosted/src" ] || return 0
+  local banned_re='^(sys_|silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)$'
+  local -A allow=()
+  for sym in \
+    sys_exit sys_abort sys_get_errno sys_errno sys_getpid sys_getpagesize \
+    sys_available_parallelism sys_get_processor_count \
+    sys_malloc sys_alloc sys_alloc_zeroed sys_realloc sys_free sys_dealloc \
+    sys_spawn2 sys_join sys_yield sys_futex_wait sys_futex_wake \
+    sys_usleep sys_nanosleep sys_clock_gettime sys_read_entropy \
+    sys_read sys_write sys_readv sys_writev sys_lseek sys_close sys_dup sys_fsync \
+    sys_open sys_opendir sys_mkdir sys_unlink sys_rmdir sys_stat sys_lstat sys_fstat sys_getdents64 \
+    sys_socket sys_bind sys_listen sys_accept sys_connect sys_recv sys_recvfrom \
+    sys_send sys_sendto sys_shutdown sys_shutdown_socket sys_getpeername sys_getsockname \
+    sys_getsockopt sys_setsockopt sys_ioctl sys_getaddrinfo sys_freeaddrinfo \
+    sys_fcntl sys_poll sys_eventfd \
+    silica_open silica_read silica_write silica_seek silica_close silica_sync \
+    silica_truncate silica_mkdir silica_remove silica_rename silica_stat \
+    silica_next_entry silica_pipe \
+    silica_thread_start silica_thread_join silica_futex_wait silica_futex_wake \
+    silica_clock_ns silica_sleep_ns silica_random silica_alloc silica_free \
+    silica_option silica_exit \
+    strlen; do
+    allow[$sym]=1
+  done
+  while IFS= read -r sym; do
+    [ -n "$sym" ] || continue
+    count=$((count + 1))
+    if [[ $sym =~ $banned_re ]]; then
+      banned="$banned $sym"
+    elif [ -z "${allow[$sym]:-}" ]; then
+      unlisted="$unlisted $sym"
+    fi
+  done < <(cd "$dir" && own_files "$dir" | grep -E '^hosted/src/.*\.rs$' | xargs -r awk '
+    {
+      line = $0
+      sub(/\/\/.*/, "", line)
+      if (line ~ /none![[:space:]]*\{/) { in_none = 1; next }
+      if (in_none) {
+        if (line ~ /\}/) { in_none = 0; next }
+        if (line ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(/) {
+          s = line
+          sub(/^[[:space:]]*/, "", s)
+          sub(/[[:space:]]*\(.*/, "", s)
+          print s
+        }
+        next
+      }
+      if (line ~ /#\[.*no_mangle/) { want_nm = 1; next }
+      if (want_nm && line ~ /^[[:space:]]*#\[/) { next }
+      if (line ~ /pub[[:space:]]+(unsafe[[:space:]]+)?extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/ ||
+          (want_nm && line ~ /extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        s = line
+        sub(/.*extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+/, "", s)
+        sub(/[^A-Za-z0-9_].*/, "", s)
+        if (s != "") print s
+        want_nm = 0
+        next
+      }
+      if (line !~ /^[[:space:]]*$/) want_nm = 0
+    }
+  ' | sort -u)
+  hdr="$dir/hosted/include/silica.h"
+  if [ -f "$hdr" ]; then
+    while IFS= read -r sym; do
+      [ -n "$sym" ] && banned="$banned silica.h:$sym"
+    done < <(awk '{ sub(/\/\/.*/, ""); print }' "$hdr" | grep -oE '\b(sys_|silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)[[:space:]]*\(' | sed 's/[[:space:]]*($//' | sort -u)
+  fi
+  if [ "$count" -eq 0 ]; then
+    record fail "$s" symbols "found 0 exported extern \"C\" symbols in system/hosted/src/"
+  elif [ -n "$banned" ]; then
+    record fail "$s" symbols "banned POSIX symbol(s) in hosted ABI:$banned"
+  elif [ -n "$unlisted" ]; then
+    record fail "$s" symbols "unlisted extern \"C\" symbol(s) outside hosted allowlist:$unlisted"
+  else
+    record pass "$s" symbols
+  fi
 }
 
 suite_host() { # every host test of the repo's default members
@@ -1051,6 +1138,9 @@ else
       ab_in=()
       for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done
       held_bg arch_boundary "${ab_in[@]}" -- suite_arch_boundary
+    fi
+    if { in_scope system || in_scope os; } && [ -d "$(checkout_of system)/hosted/src" ]; then
+      held_bg hosted_non_posix path:system:hosted/src path:system:hosted/include -- suite_hosted_non_posix
     fi
     if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
       [ "$tier" = fast ] || held_bg kernel.build.server repo+:kernel "${LIB[@]}" -- suite_builds server
