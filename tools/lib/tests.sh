@@ -3345,7 +3345,7 @@ run_desktop() {
     --net user >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  for c in login apps theme_capture a11y audio revoke quiet faults; do
+  for c in login apps theme_capture a11y audio revoke quiet faults double_buffer; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"
