@@ -636,10 +636,10 @@ mod tests {
         let err = cmd_pack(&app_dir, &bundle_dir, None, None).unwrap_err();
         assert!(err.contains("forbidden"), "unexpected error: {err}");
 
-        // Oversized memory budget must fail closed.
+        // Oversized memory budget must fail closed (> MAX_MEMORY_BITS = 30).
         fs::write(
             app_dir.join(MANIFEST_FILE),
-            "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\nmemory_bits = 30\n",
+            "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\nmemory_bits = 31\n",
         )
         .unwrap();
         let err = cmd_pack(&app_dir, &bundle_dir, None, None).unwrap_err();
