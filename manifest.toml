@@ -13,7 +13,7 @@ commit = "aca3465780e5c416cab80b1b54584ecfe55f0740"
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "2b64c48ed4ebf5fb91a8e0584284c16659df2e6d"
+commit = "1748dc0fd9704e948d6f19eefac84c5cbf1cd0d7"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
