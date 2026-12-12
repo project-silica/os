@@ -91,7 +91,7 @@ evidence_init
 
 # The system image's guest tests (run_<name> in lib/tests.sh), and those of
 # them that judge a time.
-SYSTEM_TESTS=(remote boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
+SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
   recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_sound input_pointer desktop udp_dns)
@@ -109,7 +109,7 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
         storage/fs/*|storage/fskey/*|checks/fscheck/*|checks/fsbench/*) _scoped+=(fs installed install system_update) ;;
         storage/partitions/*|checks/partcheck/*) _scoped+=(partitions partitions_peers partitions_full_table partitions_delegator partitions_backup_gpt partitions_small_transfer) ;;
         storage/volumes/*|storage/volfs/*|storage/interop/*|checks/volcheck/*) _scoped+=(volumes) ;;
-        pkgstore/*|storage/pkg/*|checks/pkgcheck/*) _scoped+=(pkg) ;;
+        pkgstore/*|storage/pkg/*|checks/pkgcheck/*) _scoped+=(pkg remote_install) ;;
         slots/*) _scoped+=(installed installed_rollback system_update install) ;;
         drivers/nvme/*|checks/blkload/*) _scoped+=(nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
         checks/blkcheck/*) _scoped+=(system ahci nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
@@ -118,7 +118,7 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
         drivers/e1000e/*) _scoped+=(net_e1000e dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e) ;;
         netd/*|inet/*|net/*) _scoped+=(net udp_dns net_mac dhcp net_config http http_quit net_recovery ntp rogue_net net_e1000e dhcp_e1000e http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e remote remote_rogue) ;;
         httpd/*|checks/netcheck/*|checks/netload/*|checks/netfault/*|checks/tcphog/*) _scoped+=(net udp_dns net_mac dhcp net_config http http_quit net_recovery ntp rogue_net) ;;
-        remote/*|checks/remote-rogue/*) _scoped+=(remote remote_rogue boot_secret secrets) ;;
+        remote/*|checks/remote-rogue/*) _scoped+=(remote remote_install remote_rogue boot_secret secrets) ;;
         wasi/*|wasm/*|wasicheck/*) _scoped+=(wasi) ;;
         hosted/*|hostedcheck/*) _scoped+=(hosted) ;;
         console/*|shell/*|drivers/fbdisplay/*|drivers/virtio-console/*) _scoped+=(console console_port typeahead) ;;

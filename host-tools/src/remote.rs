@@ -18,6 +18,10 @@
 //!                             slot that does not run, on trial from the next
 //!                             boot: kept if it comes up, else the one before
 //!   revert-system             the system before the last update, on trial
+//!   install <bundle>          a signed bundle (a `silica-pkg` directory: manifest,
+//!                             sig, files/) into the package store; only the
+//!                             files it lacks are sent (a line naming `packages`)
+//!   packages                  the bundles the package store holds
 //!   shutdown | reboot
 //! ```
 //!
@@ -33,6 +37,7 @@
 
 use std::cell::RefCell;
 use std::io::Write;
+use std::path::Path;
 use std::process::exit;
 use std::rc::Rc;
 use std::time::Duration;
@@ -44,6 +49,7 @@ use wire::{Channel, Conn, NoCap, SentFrames, fail, printable, random, read_key};
 use silica_crypto::noise::Keypair;
 use silica_idl_rt::{CallError, TransportError};
 use silica_protocols::log::reader;
+use silica_protocols::pkg::store as pkg_store;
 use silica_protocols::remote::session;
 use silica_protocols::system::manager;
 use silica_protocols::system::slots;
@@ -53,7 +59,7 @@ fn usage() -> ! {
         "usage: silica-remote keygen <key file> | public <key file> | hash <program> |\n       \
          silica-remote -i <key file> -m <machine key> <host>[:<port>] <command>...\n       \
          commands: services | describe <s> | log <s> | logs | memory | start <s> | stop <s> |\n       \
-         restart <s> | update <s> <program> | revert <s> | system | update-system <slot image> |
+         restart <s> | update <s> <program> | revert <s> | system | update-system <slot image> | install <bundle> | packages |
        
          revert-system | shutdown | reboot"
     );
@@ -313,6 +319,27 @@ fn main() {
                 r.epoch
             );
         }
+        ["install", dir] => install(&conn, on(pkg_store::NAME), Path::new(dir)),
+        ["packages"] => {
+            let mut s = pkg_store::Client::<Channel, NoCap>::from(channel(on(pkg_store::NAME)));
+            let mut from = 0;
+            loop {
+                let r = or_fail("packages", s.list(from));
+                for b in r.bundles.iter() {
+                    println!(
+                        "{} {} files, {} bytes, {}",
+                        printable(b.name),
+                        b.files,
+                        b.bytes,
+                        hex(b.id)
+                    );
+                }
+                if r.next == 0 || r.next <= from {
+                    break;
+                }
+                from = r.next;
+            }
+        }
         ["revert-system"] => {
             let mut s = slots::Client::<Channel, NoCap>::from(channel(on(slots::NAME)));
             or_fail("revert-system", s.revert());
@@ -327,4 +354,76 @@ fn main() {
         },
         _ => usage(),
     }
+}
+
+/// `install <bundle>`: take the signed bundle in directory `dir` (its
+/// `manifest`, `sig`, and `files/`, as `silica-pkg` packs it) into the
+/// machine's package store, sending only the files it lacks. The machine
+/// checks the signature against its own keys and every file against the
+/// manifest; this side is trusted with nothing. A bundle the store holds
+/// already is taken in again at no cost (no file is missing).
+fn install(conn: &Rc<RefCell<Conn>>, store: u8, dir: &Path) {
+    let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+    let manifest = read(&dir.join("manifest"));
+    let sig = read(&dir.join("sig"));
+    let parsed = silica_pkg::Manifest::parse(manifest.as_slice())
+        .unwrap_or_else(|e| fail(format!("{}: not a bundle manifest: {e:?}", dir.display())));
+    let name = parsed.name().to_string();
+    let files: Vec<(String, u64)> = parsed.files().map(|f| (f.path.to_string(), f.size)).collect();
+    let mut s = pkg_store::Client::<Channel, NoCap>::from(Channel {
+        conn: conn.clone(),
+        channel: store,
+    });
+    let mut w = pkg_store::Client::<SentFrames, NoCap>::from(SentFrames(Channel {
+        conn: conn.clone(),
+        channel: store,
+    }));
+    let begun = [manifest.as_slice(), sig.as_slice()].concat();
+    or_fail("send", wire::send_program(conn, &begun));
+    let id = or_fail("install", w.begin(NoCap, manifest.len() as u32)).id.to_vec();
+    let (mut from, mut sent, mut bytes) = (0u32, 0usize, 0u64);
+    loop {
+        let need = or_fail("install", s.need(from));
+        if !need.missing {
+            break;
+        }
+        let (path, size) = files.get(need.index as usize).unwrap_or_else(|| {
+            fail(format!(
+                "the machine asks for file {}, which {name} does not have",
+                need.index
+            ))
+        });
+        let data = read(&dir.join("files").join(path));
+        if data.len() as u64 != *size {
+            fail(format!("{path}: {} bytes, the manifest says {size}", data.len()));
+        }
+        let pieces: Vec<&[u8]> = if data.is_empty() {
+            vec![&[]]
+        } else {
+            data.chunks(CHUNK).collect()
+        };
+        for (k, piece) in pieces.iter().enumerate() {
+            or_fail("send", wire::send_program(conn, piece));
+            or_fail(
+                "install",
+                w.put(need.index, NoCap, piece.len() as u32, k + 1 == pieces.len()),
+            );
+        }
+        sent += 1;
+        bytes += *size;
+        from = need.index + 1;
+    }
+    let committed = or_fail("install", s.commit());
+    if committed.id != id.as_slice() {
+        fail(format!(
+            "the store took in {}, not {name} ({})",
+            hex(committed.id),
+            hex(&id)
+        ));
+    }
+    println!(
+        "{name} is installed ({}): {sent} of {} files sent, {bytes} bytes",
+        hex(&id),
+        files.len()
+    );
 }

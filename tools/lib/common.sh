@@ -326,3 +326,21 @@ host_restore() {
   done
   rm -f "$1"
 }
+
+# host_ports <n>: the first of <n> consecutive host ports that no TCP or UDP
+# socket holds now, below the kernel's ephemeral range, so that no outbound
+# connection of the host's can take one before QEMU or a host tool binds it
+# (drawn from 20000-39999, a run once failed with QEMU unable to forward a
+# port inside that range, 2026-11-24). Random, so that runs in parallel
+# rarely draw the same ones.
+host_ports() {
+  local n=$1 low used p i k
+  read -r low _ </proc/sys/net/ipv4/ip_local_port_range
+  used=" $(ss -Htanu 2>/dev/null | awk '{k=split($5,a,":"); printf "%s ", a[k]}') "
+  for i in $(seq 100); do
+    p=$((10000 + (RANDOM * 32768 + RANDOM) % (low - 10000 - n)))
+    for ((k = 0; k < n; k++)); do [[ $used == *" $((p + k)) "* ]] && continue 2; done
+    echo "$p"; return 0
+  done
+  return 1
+}
