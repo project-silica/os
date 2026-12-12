@@ -1159,6 +1159,93 @@ run_pkg() {
   else record fail "$suite" pkg "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
 }
 
+
+# run_remote_install <arch> <suite>: software put on a machine from afar
+# (silica-remote install over the remote service's sixth channel, the
+# package store). Two bundles are made and signed on the host (pkgmake);
+# the machine trusts one signer (pkg.keys) and has three owners: a
+# deployer (every role, no `packages`), a packager (observe+packages) and
+# one whose line is read-only. Each step's failure is said:
+# - the deployer and the read-only owner take nothing in (their capability
+#   to the store reads only);
+# - a bundle signed by a signer the machine does not know is refused, as
+#   is a file that is not what the signed manifest names;
+# - the packager installs one; `packages` lists it; installed again,
+#   nothing is sent; it is still there after a reboot.
+run_remote_install() {
+  local arch=$1 suite=$2 log img rmt pkgmake gptdisk dir serial port qemu machine why="" out i
+  log=$(logfile "$suite" build.remote_install)
+  rmt=$(host_tool silica-remote "$log") && pkgmake=$(host_tool pkgmake "$log") && gptdisk=$(host_tool gptdisk "$log") \
+    || { record fail "$suite" remote_install "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/remote_install; rm -rf "$dir"; mkdir -p "$dir/app/files/bin" "$dir/stranger" "$dir/forged"
+  perl -e 'print pack("C*", map { (($_ * 37) ^ ($_ >> 7)) & 255 } 0 .. 2999999)' >"$dir/app/files/bin/tool"
+  printf 'an app installed from afar\n' >"$dir/app/files/readme"
+  head -c 32 /dev/urandom >"$dir/seed"; head -c 32 /dev/urandom >"$dir/other.seed"
+  { "$pkgmake" keys "$dir/seed" "$dir/pkg.keys" \
+    && "$pkgmake" bundle "$dir/seed" remote-demo "$dir/app/files" "$dir/app/manifest" "$dir/app/sig" \
+    && "$pkgmake" bundle "$dir/other.seed" remote-demo "$dir/app/files" "$dir/stranger/manifest" "$dir/stranger/sig"; } >>"$log" 2>&1 \
+    || { record fail "$suite" remote_install "pkgmake failed (log: $log)"; return 1; }
+  cp -r "$dir/app/files" "$dir/stranger/files"
+  # The signed manifest, with a file that is not what it names.
+  cp "$dir/app/manifest" "$dir/app/sig" "$dir/forged/" && cp -r "$dir/app/files" "$dir/forged/files" \
+    && printf 'X' | dd of="$dir/forged/files/bin/tool" bs=1 seek=4096 conv=notrunc status=none
+  local packager deployer reader
+  packager=$("$rmt" keygen "$dir/packager.key") && deployer=$("$rmt" keygen "$dir/deployer.key") && reader=$("$rmt" keygen "$dir/reader.key") \
+    || { record fail "$suite" remote_install "silica-remote keygen failed"; return 1; }
+  printf '%s packager observe+packages\n%s deployer deployer+power+system controls=*\n%s reader observe+packages policy=read-only\n' \
+    "$packager" "$deployer" "$reader" >"$dir/owners"
+  img=$(SYSTEM_FILES="remote.owners=$dir/owners pkg.keys=$dir/pkg.keys" build_system_image "$arch" "$log" "checks=") \
+    || { record fail "$suite" remote_install "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  "$gptdisk" "$dir/data.img" data 64 >/dev/null || { record fail "$suite" remote_install "gptdisk failed"; return 1; }
+  port=$(host_ports 1) || { record fail "$suite" remote_install "no free host port"; return 1; }
+  boot() {
+    serial=$1
+    "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --disk "$dir/data.img" --vars "$dir/vars.fd" \
+      --timeout "${SILICA_QEMU_TIMEOUT:-180}" --net "user:$port-22" --nic "${NIC:-virtio}" >"$serial.qemu" 2>&1 &
+    qemu=$!
+    machine=""
+    for i in $(seq 900); do
+      machine=$([ -f "$serial" ] && tr -d '\r' <"$serial" | sed -n 's/^remote: listening on port 22 .*this machine.s key is \([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
+      [ -n "$machine" ] && return 0
+      kill -0 $qemu 2>/dev/null || return 1
+      sleep 0.1
+    done
+    return 1
+  }
+  R() { local who=$1; shift; "$rmt" -i "$dir/$who.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1; }
+  step() { [ -n "$why" ] || why=$1; }
+  local first
+  first=$(logfile "$suite" remote_install)
+  if ! boot "$first"; then
+    kill $qemu 2>/dev/null; wait $qemu
+    record fail "$suite" remote_install "the remote service never listened (serial: $serial)"; return 1
+  fi
+  out=$(R deployer install "$dir/app") && step "a deployer took a bundle in: $out"
+  out=$(R reader install "$dir/app") && step "a read-only owner took a bundle in: $out"
+  out=$(R packager install "$dir/stranger") && step "a bundle no key of the machine's signed was taken in: $out"
+  grep -qi 'unsigned' <<<"$out" || step "the stranger's bundle was not refused as unsigned: $out"
+  out=$(R packager install "$dir/forged") && step "a file unlike its signed manifest was taken in: $out"
+  grep -qi 'wrong_\?file' <<<"$out" || step "the forged file was not refused as the wrong file: $out"
+  out=$(R reader packages)
+  grep -q 'remote-demo' <<<"$out" && step "a refused bundle is listed: $out"
+  out=$(R packager install "$dir/app") || step "the packager could not install: $out"
+  grep -q '^remote-demo is installed .*: 2 of 2 files sent' <<<"$out" || step "the install did not send both files: $out"
+  out=$(R reader packages)
+  grep -q '^remote-demo 2 files' <<<"$out" || step "the installed bundle is not listed: $out"
+  out=$(R packager install "$dir/app")
+  grep -q ': 0 of 2 files sent' <<<"$out" || step "installed again, files were sent: $out"
+  kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
+  if [ -z "$why" ]; then
+    if boot "$first.second"; then
+      out=$(R reader packages)
+      grep -q '^remote-demo 2 files' <<<"$out" || step "the bundle was not there after a reboot: $out"
+    else step "the second boot's remote service never listened (serial: $first.second)"; fi
+    kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
+  fi
+  if [ -z "$why" ] && ! grep -aqs '^ERROR' "$first" "$first.second"; then record pass "$suite" remote_install; rm -rf "$dir"
+  else record fail "$suite" remote_install "${why:-$(grep -ahs -m1 '^ERROR' "$first" "$first.second" | cut -c1-140)} (serial: $first)"; fi
+}
+
 # The TPM (M5-01), on a machine that has one (swtpm):
 # 1. tpmcheck, as a client and as an attacker (system/tpmcheck).
 # 2. The quote it printed, checked here as a verifier far from the machine
@@ -1557,23 +1644,6 @@ run_http_load_e1000e() { NIC=e1000e run_http "$1" "$2" http_load_e1000e 10000; }
 # connection whose peer still waited in SYN-SENT, which the peer rightly
 # dropped, 2026-11-24.)
 run_http_restart() { run_http "$1" "$2" http_restart 6000 restart; }
-# host_ports <n>: the first of <n> consecutive host ports that no TCP or UDP
-# socket holds now, below the kernel's ephemeral range, so that no outbound
-# connection of the host's can take one before QEMU or a host tool binds it
-# (drawn from 20000-39999, a run once failed with QEMU unable to forward a
-# port inside that range, 2026-11-24). Random, so that runs in parallel
-# rarely draw the same ones.
-host_ports() {
-  local n=$1 low used p i k
-  read -r low _ </proc/sys/net/ipv4/ip_local_port_range
-  used=" $(ss -Htanu 2>/dev/null | awk '{k=split($5,a,":"); printf "%s ", a[k]}') "
-  for i in $(seq 100); do
-    p=$((10000 + (RANDOM * 32768 + RANDOM) % (low - 10000 - n)))
-    for ((k = 0; k < n; k++)); do [[ $used == *" $((p + k)) "* ]] && continue 2; done
-    echo "$p"; return 0
-  done
-  return 1
-}
 run_http() {
   local arch=$1 suite=$2 name=${3:-http} requests=${4:-640} mode=${5:-} log img serial rc port qemu load i httpload
   local -a extra=()
