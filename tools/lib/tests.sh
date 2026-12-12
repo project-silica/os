@@ -1171,7 +1171,8 @@ run_pkg() {
 # - a bundle signed by a signer the machine does not know is refused, as
 #   is a file that is not what the signed manifest names;
 # - the packager installs one; `packages` lists it; installed again,
-#   nothing is sent; it is still there after a reboot.
+#   nothing is sent; a rebuild of it (same name) replaces it, sending only
+#   the changed file; it is still there after a reboot.
 run_remote_install() {
   local arch=$1 suite=$2 log img rmt pkgmake gptdisk dir serial port qemu machine why="" out i
   log=$(logfile "$suite" build.remote_install)
@@ -1183,6 +1184,8 @@ run_remote_install() {
   head -c 32 /dev/urandom >"$dir/seed"; head -c 32 /dev/urandom >"$dir/other.seed"
   { "$pkgmake" keys "$dir/seed" "$dir/pkg.keys" \
     && "$pkgmake" bundle "$dir/seed" remote-demo "$dir/app/files" "$dir/app/manifest" "$dir/app/sig" \
+    && mkdir -p "$dir/rebuilt" && cp -r "$dir/app/files" "$dir/rebuilt/files" && printf 'rebuilt\n' >"$dir/rebuilt/files/readme" \
+    && "$pkgmake" bundle "$dir/seed" remote-demo "$dir/rebuilt/files" "$dir/rebuilt/manifest" "$dir/rebuilt/sig" \
     && "$pkgmake" bundle "$dir/other.seed" remote-demo "$dir/app/files" "$dir/stranger/manifest" "$dir/stranger/sig"; } >>"$log" 2>&1 \
     || { record fail "$suite" remote_install "pkgmake failed (log: $log)"; return 1; }
   cp -r "$dir/app/files" "$dir/stranger/files"
@@ -1234,6 +1237,12 @@ run_remote_install() {
   grep -q '^remote-demo 2 files' <<<"$out" || step "the installed bundle is not listed: $out"
   out=$(R packager install "$dir/app")
   grep -q ': 0 of 2 files sent' <<<"$out" || step "installed again, files were sent: $out"
+  # A rebuild of it replaces it: one bundle of the name, only the changed file sent.
+  out=$(R packager install "$dir/rebuilt") || step "the rebuilt bundle was not installed: $out"
+  grep -q ': 1 of 2 files sent' <<<"$out" || step "the rebuild sent more than its changed file: $out"
+  grep -q 'it replaces is removed' <<<"$out" || step "the rebuild did not replace the bundle before: $out"
+  out=$(R reader packages)
+  [ "$(grep -c '^remote-demo ' <<<"$out")" = 1 ] || step "after the rebuild, not one remote-demo: $out"
   kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
   if [ -z "$why" ]; then
     if boot "$first.second"; then

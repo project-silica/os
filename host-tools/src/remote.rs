@@ -20,7 +20,8 @@
 //!   revert-system             the system before the last update, on trial
 //!   install <bundle>          a signed bundle (a `silica-pkg` directory: manifest,
 //!                             sig, files/) into the package store; only the
-//!                             files it lacks are sent (a line naming `packages`)
+//!                             files it lacks are sent; it replaces the bundles
+//!                             of its name (an earlier build) (a line naming `packages`)
 //!   packages                  the bundles the package store holds
 //!   shutdown | reboot
 //! ```
@@ -361,7 +362,8 @@ fn main() {
 /// machine's package store, sending only the files it lacks. The machine
 /// checks the signature against its own keys and every file against the
 /// manifest; this side is trusted with nothing. A bundle the store holds
-/// already is taken in again at no cost (no file is missing).
+/// already is taken in again at no cost (no file is missing). It replaces
+/// every other bundle of its name.
 fn install(conn: &Rc<RefCell<Conn>>, store: u8, dir: &Path) {
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
     let manifest = read(&dir.join("manifest"));
@@ -426,4 +428,29 @@ fn install(conn: &Rc<RefCell<Conn>>, store: u8, dir: &Path) {
         hex(&id),
         files.len()
     );
+    // It replaces any other bundle of its name (an earlier build of it), so
+    // what the machine runs under that name is the one just installed; the
+    // files only those named are then freed.
+    let mut older = Vec::new();
+    let mut from = 0;
+    loop {
+        let r = or_fail("install", s.list(from));
+        for b in r.bundles.iter() {
+            if b.name == name && b.id != id.as_slice() {
+                older.push(b.id.to_vec());
+            }
+        }
+        if r.next == 0 || r.next <= from {
+            break;
+        }
+        from = r.next;
+    }
+    for old in &older {
+        or_fail("install", s.remove(old));
+        println!("{name} ({}) it replaces is removed", hex(old));
+    }
+    if !older.is_empty() {
+        let freed = or_fail("install", s.collect());
+        println!("{} files no bundle names are freed, {} bytes", freed.files, freed.bytes);
+    }
 }
