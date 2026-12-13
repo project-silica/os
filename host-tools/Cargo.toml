@@ -75,7 +75,3 @@ silica-golden = { path = "../../system/desktop/golden" }
 
 [lints]
 workspace = true
-
-[[bin]]
-name = "hardcode"
-path = "src/hardcode.rs"
