@@ -417,18 +417,46 @@ build_system_image_locked() {
   elif [ "${IMAGE_PROFILE:-}" = desktop ]; then
     profile_name=desktop; services=$sys/services.desktop.list; prod_progs=$sys/desktop.programs
   fi
+  local is_desktop=0
+  if [ "$profile_name" = desktop ]; then
+    is_desktop=1
+  elif [ -z "$profile_name" ]; then
+    case " $cmdline " in *" checks=desktop "*|*" checks=desktop,"*|*",desktop "*|*",desktop,"*) is_desktop=1 ;; esac
+  fi
   for f in "$sys"/*.elf; do
     n=$(basename "$f" .elf)
     case "$n" in "$root"|*.debug) continue ;; esac
+    # Desktop apps with a silica-app.toml manifest ship inside signed `syspkgs`, never raw in ramdisk.
+    [ -f "$(checkout_of system)/desktop/apps/$n/silica-app.toml" ] && continue
     if [ -z "$profile_name" ]; then
       case "$n" in
-        compositor|sessiond|audiod|terminal|files|settings|desktopcheck)
-          case " $cmdline " in *" checks=desktop "*|*" checks=desktop,"*|*",desktop "*|*",desktop,"*) ;; *) continue ;; esac ;;
+        compositor|sessiond|audiod|desktopcheck)
+          [ "$is_desktop" = 1 ] || continue ;;
       esac
     fi
     [ -n "$prod_progs" ] && ! grep -qx "$n" "$prod_progs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
+  if [ "$is_desktop" = 1 ]; then
+    local pkgmake stage app_dir app_id
+    local -a sys_specs=()
+    pkgmake=$(host_tool pkgmake "$log.pkgmake") || { cat "$log.pkgmake" >>"$log"; return 1; }
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/syspkgs.XXXXXX") || return 1
+    for m in "$(checkout_of system)"/desktop/apps/*/silica-app.toml; do
+      [ -f "$m" ] || continue
+      app_dir=$(dirname "$m")
+      app_id=$(basename "$app_dir")
+      [ -f "$sys/$app_id.elf" ] || { rm -rf "$stage"; echo "missing $app_id.elf for system app bundle" >"$log"; return 1; }
+      mkdir -p "$stage/$app_id/bin" || { rm -rf "$stage"; return 1; }
+      cp "$m" "$stage/$app_id/silica-app.toml" && cp "$sys/$app_id.elf" "$stage/$app_id/bin/$app_id" || { rm -rf "$stage"; return 1; }
+      sys_specs+=("$app_id=$stage/$app_id")
+    done
+    if [ ${#sys_specs[@]} -gt 0 ]; then
+      "$pkgmake" syspack "$(boot_seed)" "$sys/syspkgs" "$sys/system.keys" "${sys_specs[@]}" >>"$log" 2>&1 || { rm -rf "$stage"; return 1; }
+      entries+=(--ramdisk-entry "system.keys=$sys/system.keys" --ramdisk-entry "syspkgs=$sys/syspkgs")
+    fi
+    rm -rf "$stage"
+  fi
   # WebAssembly programs (build_wasi_programs): files, not services; never
   # in a production image.
   if [ -z "$profile_name" ]; then
