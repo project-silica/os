@@ -3,17 +3,17 @@
 [repos.idl]
 url = "https://github.com/project-silica/idl"
 milestone = 0
-commit = "7ea410f998899231bb0944c4b3a112094fb27d08"
+commit = "122072c3d1ff9dd2063846bf003469fbc2595ae8"
 
 [repos.kernel]
 url = "https://github.com/project-silica/kernel"
 milestone = 0
-commit = "aca3465780e5c416cab80b1b54584ecfe55f0740"
+commit = "b20060cf1d7b5d2540722fb80c96043e99cbc470"
 
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "68c57d271d465c31e63f7545e85163aeedde27b5"
+commit = "8cdf9182d635a4fd3d1713b20c11dd1541abb1b5"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
