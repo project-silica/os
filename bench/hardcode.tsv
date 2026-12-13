@@ -1,0 +1,15 @@
+# The hardcoding gate's ratchet (os/host-tools hardcode; spec/VERIFICATION.md
+# section 2): per desktop crate, the user-visible string literals outside a
+# message catalog, the unexplained numeric literals outside design tokens, and
+# the banned internal terms (docs/design/banned-terms.txt) among those strings.
+# A count may only fall (hardcode --update lowers it); the desktop plan takes
+# every line to zero. Raising a line is a hand edit in a commit that says why.
+#   crate	text	numbers	banned
+system/desktop/apps/files	139	265	4
+system/desktop/apps/settings	82	156	11
+system/desktop/apps/terminal	53	104	21
+system/desktop/audiod	0	19	0
+system/desktop/compositor	54	162	7
+system/desktop/sessiond	50	160	1
+system/desktop/ui	117	1114	17
+system/sdk	9	35	2

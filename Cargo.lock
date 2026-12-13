@@ -21,14 +21,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "silica-golden"
+version = "0.0.0"
+dependencies = [
+ "silica-png",
+]
+
+[[package]]
 name = "silica-host"
 version = "0.0.0"
 dependencies = [
  "silica-crypto",
  "silica-formats",
+ "silica-golden",
  "silica-idl-rt",
  "silica-idlc",
  "silica-pkg",
+ "silica-png",
  "silica-protocols",
  "silica-remote",
 ]
@@ -55,6 +64,10 @@ dependencies = [
  "silica-formats",
  "silica-fs",
 ]
+
+[[package]]
+name = "silica-png"
+version = "0.0.0"
 
 [[package]]
 name = "silica-protocols"
