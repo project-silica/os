@@ -1154,7 +1154,7 @@ else
       for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
     fi
   fi
   if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
@@ -1165,7 +1165,7 @@ else
     suite_tools alone
   fi
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/INVARIANTS.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ] || explicit_only; then
     want_axis fuzz && schedule_fuzz
