@@ -58,6 +58,10 @@ path = "src/tcpbench.rs"
 name = "nethostile"
 path = "src/nethostile.rs"
 
+[[bin]]
+name = "icongen"
+path = "src/icongen.rs"
+
 # The remote session's client is written on the machine's own crates: the
 # framing and the cryptography it shares with the machine's service, and
 # the generated bindings of the protocols it calls (the workshop layout is
