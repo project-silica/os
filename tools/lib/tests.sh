@@ -3407,7 +3407,7 @@ run_input_pointer() {
 # capability revocation, 0 idle wakeups, compositor kill/restart recovery, plus
 # production desktop.img build & size verification).
 run_desktop() {
-  local arch=$1 suite=$2 log img dimg serial rc text c pass_re screen golden_out
+  local arch=$1 suite=$2 log img dimg serial rc text c pass_re screen golden_out gptdisk disk dir
   log=$(logfile "$suite" build.desktop)
   img=$(build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
     record fail "$suite" desktop "image build failed: $(first_error "$log") (log: $log)"
@@ -3422,14 +3422,19 @@ run_desktop() {
     return 1
   fi
   screen=$(host_tool screen "$log") || { record fail "$suite" desktop.golden "the screen check did not build: $(first_error "$log") (log: $log)"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" desktop "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/desktop; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" desktop "gptdisk failed"; return 1; }
   serial=$(logfile "$suite" desktop)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --mem 512 --vga std \
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 512 --vga std \
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
     --net user >"$serial.qemu" 2>&1
   rc=$?
+  rm -rf "$dir"
   text=$(tr -d '\r\0' <"$serial")
   for c in login apps theme_capture a11y audio revoke quiet faults double_buffer; do
     pass_re="^TEST desktop\\.${c} PASS\$"
