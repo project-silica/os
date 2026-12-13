@@ -3402,7 +3402,7 @@ run_input_pointer() {
 # capability revocation, 0 idle wakeups, compositor kill/restart recovery, plus
 # production desktop.img build & size verification).
 run_desktop() {
-  local arch=$1 suite=$2 log img dimg serial rc text c pass_re
+  local arch=$1 suite=$2 log img dimg serial rc text c pass_re screen golden_out
   log=$(logfile "$suite" build.desktop)
   img=$(build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
     record fail "$suite" desktop "image build failed: $(first_error "$log") (log: $log)"
@@ -3416,8 +3416,10 @@ run_desktop() {
     record fail "$suite" desktop "production desktop.img contains check binaries"
     return 1
   fi
+  screen=$(host_tool screen "$log") || { record fail "$suite" desktop.golden "the screen check did not build: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" desktop)
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --mem 512 --vga std \
+    --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
@@ -3432,6 +3434,15 @@ run_desktop() {
       record fail "$suite" "desktop.$c" "no PASS line: $(grep -m1 '^ERROR' <<<"$text" | cut -c1-140) (serial: $serial)"
     fi
   done
+  # The screens desktopcheck showed on the console port against the approved
+  # goldens (os/host-tools screen golden; tools/golden.sh --update rewrites them).
+  # Actual and diff images of a mismatch land beside the logs.
+  golden_out=$(SILICA_GOLDEN_OUT="$serial.golden" "$screen" golden "$serial.port" "$(checkout_of system)/checks/desktopcheck/goldens" ${SILICA_GOLDEN_UPDATE:+--update} 2>&1)
+  if [ $? = 0 ]; then
+    record pass "$suite" desktop.golden
+  else
+    record fail "$suite" desktop.golden "$({ grep -m1 '^ERROR' <<<"$golden_out" || tail -1 <<<"$golden_out"; } | cut -c1-300) (port: $serial.port)"
+  fi
   if [ "$rc" != 0 ] || grep -q '^ERROR:' <<<"$text"; then
     record fail "$suite" desktop "desktopcheck did not finish cleanly (exit status $rc) (serial: $serial)"
   fi

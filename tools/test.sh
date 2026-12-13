@@ -264,6 +264,17 @@ suite_no_python() {
   else record fail "$s" files "Python in the project (the tests' host programs are Rust, os/host-tools):$bad"; fi
 }
 
+# The hardcoding gate (os/host-tools hardcode): no desktop crate holds more
+# user-visible string literals, unexplained drawing numbers or banned internal
+# terms than os/bench/hardcode.tsv allows; the desktop plan takes it to zero.
+suite_hardcode() {
+  local s=hardcode log out tool
+  log=$(logfile "$s" build)
+  tool=$(host_tool hardcode "$log") || { record fail "$s" ratchet "the gate did not build: $(first_error "$log") (log: $log)"; return; }
+  if out=$("$tool" "$WS" "$(checkout_of os)/bench/hardcode.tsv" 2>&1); then record pass "$s" ratchet
+  else record fail "$s" ratchet "$({ grep -m1 '^ERROR' <<<"$out" || tail -n 1 <<<"$out"; } | cut -c1-240)"; fi
+}
+
 # Architecture-independent code must not branch on target_arch: ISA-specific
 # logic belongs behind the kernel HAL (kernel/arch/*) or explicit userspace
 # arch/DMA seams. Prevents x86_64-primary iteration from leaking x86
@@ -1135,6 +1146,9 @@ else
     held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
     while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
     held_bg no_python "${in[@]}" -- suite_no_python
+    if { in_scope system || in_scope os; } && [ -d "$(checkout_of system)/desktop" ]; then
+      held_bg hardcode path:system:desktop path:system:sdk path:os:host-tools/src/hardcode.rs path:os:bench/hardcode.tsv ws:docs/design/banned-terms.txt -- suite_hardcode
+    fi
     if [ -x "$TOOLS/check-docs.sh" ]; then
       held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
     fi
