@@ -921,7 +921,12 @@ run_fs() {
     if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
     else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
-  last=$(sed -n 's/^fscheck: committed \([0-9]*\)$/\1/p' <<<"$text" | tail -n 1)
+  # The emulator is ended while the guest writes, so the serial log can stop
+  # partway through a line ("fscheck: committed 53" of 530): only lines the
+  # guest finished count as said.
+  local said=$text
+  [ -z "$(tail -c 1 "$serial")" ] || said=${text%$'\n'*}
+  last=$(sed -n 's/^fscheck: committed \([0-9]*\)$/\1/p' <<<"$said" | tail -n 1)
   [ "${last:-0}" -ge 450 ] || { record fail "$suite" fs_power_cut "the first boot did not reach the record the power is cut at: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; return 1; }
 
   # At rest: no file's bytes and no name.
