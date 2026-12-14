@@ -79,6 +79,12 @@ pub fn cmd_new(name: &str, dir: &Path) -> Result<(), String> {
         version: String::from("0.1.0"),
         memory_bits: DEFAULT_MEMORY_BITS,
         caps: vec![AppCap::Ui],
+        description: String::new(),
+        categories: Vec::new(),
+        handles: Vec::new(),
+        single_instance: true,
+        default_size: None,
+        icon: None,
     };
     // Validate via the canonical parser so `new` can never emit an invalid manifest.
     let manifest_toml = manifest.to_toml();

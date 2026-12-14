@@ -3436,7 +3436,7 @@ run_desktop() {
   rc=$?
   rm -rf "$dir"
   text=$(tr -d '\r\0' <"$serial")
-  for c in login apps theme_capture a11y audio revoke quiet faults double_buffer; do
+  for c in login apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"
