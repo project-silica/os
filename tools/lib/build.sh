@@ -430,7 +430,7 @@ build_system_image_locked() {
     [ -f "$(checkout_of system)/desktop/apps/$n/silica-app.toml" ] && continue
     if [ -z "$profile_name" ]; then
       case "$n" in
-        compositor|sessiond|audiod|desktopcheck)
+        compositor|sessiond|shelld|audiod|desktopcheck)
           [ "$is_desktop" = 1 ] || continue ;;
       esac
     fi
