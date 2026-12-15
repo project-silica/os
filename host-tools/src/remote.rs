@@ -239,6 +239,7 @@ fn main() {
                 // Updating the session's own service, or the network stack,
                 // ends this session with it: a new one asks what runs.
                 Err(CallError::Transport(TransportError::PeerGone)) => {
+                    eprintln!("update: session ended, reconnecting to verify the running program");
                     let started = std::time::Instant::now();
                     let fresh = loop {
                         match Conn::try_connect(&host, &owner, &machine) {

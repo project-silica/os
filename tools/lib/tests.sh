@@ -2040,25 +2040,29 @@ run_remote() {
   # to reset, as it does after it was killed. The owner's tool, which holds
   # the session the update was asked on, is reset: the new stack asks each
   # peer, resets it at the number it answers with, and says they are reset
-  # once every peer has answered that it holds the connection no more. The
-  # tool has ended by then, give or take the host noticing (1 s) (before:
-  # nothing reset it, and the tool waited out its two minutes; then a reset
-  # at the number the last stack wrote down, sent once, which the peer may
-  # drop). The next command connects anew.
+  # once every peer has answered that it holds the connection no more.
+  # Give the host 1 s to notice the old session ended. The same CLI process
+  # opens another session to verify the program hash, so its lifetime is
+  # not the old connection's lifetime. Check both outcomes independently.
   { cat "$(system_program "$arch" netd "$log")"; printf 'a new version of netd\n'; } >"$dir/netd-new.elf"
   local resets; resets=$(tr -d '\r' <"$serial" | grep -ac '^netd: the connections of the stack before it are reset')
-  R update netd "$dir/netd-new.elf" >"$dir/update-netd.out" 2>&1 &
+  local update_log="$serial.update" ended="update: session ended, reconnecting to verify the running program"
+  "$rmt" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" update netd "$dir/netd-new.elf" >"$update_log" 2>&1 &
   local updater=$!
   { until_seen "^init: netd's kept page starts empty for its new program" && until_seen '^init: netd started on its new program'; } \
     || step "netd's new program was not given an empty kept page"
   until_seen '^netd: [0-9.]+/[0-9]+ from DHCP server' 2 || step "netd's new program did not take a lease of its own"
   until_seen '^netd: the connections of the stack before it are reset' $((resets + 1)) || step "the new stack did not say every peer of the one before it was reset"
-  for i in $(seq 10); do kill -0 $updater 2>/dev/null || break; sleep 0.1; done
-  if kill -0 $updater 2>/dev/null; then
-    step "the session netd's update was asked on was not reset within 1 s of the new stack saying every peer of the old one was reset: the owner's tool still waits"
-    kill $updater 2>/dev/null
+  for i in $(seq 10); do
+    grep -Fxq "$ended" "$update_log" && break
+    kill -0 "$updater" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! grep -Fxq "$ended" "$update_log"; then
+    step "the owner did not observe the old netd session end within 1 s of the reset report (log: $update_log)"
+    kill "$updater" 2>/dev/null
   fi
-  wait $updater 2>/dev/null
+  wait "$updater" 2>/dev/null || step "the owner could not verify netd after reconnecting: $(tail -1 "$update_log")"
   serial_has "$serial" -E '^netd: [0-9]+ connections of the program before this one to reset' || step "the new stack did not say it resets the connections of the program before it"
   # Local operator kill-switch (`policy freeze` / `policy unfreeze` on the console):
   # kernel-revokes remote's device-control capability and blocks remote mutations

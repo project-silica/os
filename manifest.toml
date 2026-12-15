@@ -18,4 +18,4 @@ commit = "252268e9c0bec5640a4a2588707e8820a82958fd"
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
 milestone = 0
-commit = "2d3ddbe479459ca185513e0408f6b7116ab16151"
+commit = "2ad704ce0cb58960ba76ff046e8067a4005b7d14"
