@@ -46,6 +46,10 @@ USERLAND_TOOLS=(
   "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs"
   "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs"
   "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs"
+  "$WS/media/.cargo"
+  "$WS/media/cmake"
+  "$WS/media/crates"
+  "$WS/media/patches"
 )
 
 # 1. No Hermit target masquerade anywhere in Silica targets or userland tooling.
@@ -79,7 +83,8 @@ scan_forbidden 'hardcoded /home/ path' \
   "$O/tools" "$WS/mlibc/tools" "$WS/llvm-project/silica" \
   "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs" \
   "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs" \
-  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs"
+  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs" \
+  "$WS/media/.cargo" "$WS/media/cmake" "$WS/media/crates" "$WS/media/patches"
 
 # 7. Verify built sysroots contain zero dummy stub archives.
 for arch in x86_64 aarch64; do

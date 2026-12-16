@@ -163,7 +163,7 @@ EOF
     cd "$RUST_SRC"
     LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib" \
     RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib" \
-      ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std --target "$TARGET_LIST"
+      ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test --target "$TARGET_LIST"
   )
 
   STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
