@@ -146,6 +146,12 @@ expect "relative paths" 0 0
 [ -s "$FX/rel-serial.log" ] || bad "a relative --serial path was not honoured"
 printf '%s\n' "$(cat "$FX/argv")" | grep -q "file=$FX/rel.img" || bad "a relative --image path was not made absolute"
 
+# --memfd-share wires memory-backend-memfd for virtio-gpu-gl-pci Venus blob/hostmem
+run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --memfd-share
+expect "--memfd-share" 0 0
+printf '%s\n' "$(cat "$FX/argv")" | grep -q 'memory-backend=mem0' || bad "--memfd-share did not set memory-backend=mem0 on -machine"
+printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' || bad "--memfd-share did not add memory-backend-memfd object"
+
 # ---- screendump ---------------------------------------------------------------
 P=$FX/shot.ppm
 run shot:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 1
