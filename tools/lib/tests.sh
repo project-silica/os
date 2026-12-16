@@ -3405,7 +3405,13 @@ run_input_pointer() {
     --on 'devcheck: input_pointer ready after restart=mouse_move -15 20'
 }
 
-# run_desktop <arch> <suite>: Milestone 6 end-to-end desktop stack verification
+# Keep the firmware and live GPU runs in distinct test cache entries. The
+# GPU boot must exercise mode selection, even if the fallback also passes.
+run_desktop_virtio() {
+  run_desktop "$1" "$2.virtio" virtio
+}
+
+# run_desktop <arch> <suite> [virtio]: Milestone 6 end-to-end desktop stack verification
 # (sessiond login, terminal/files/settings launch, Daylight Quartz & Dark Prism
 # live frame capture, aggregated A11y tree, audiod mixer playback, O(1) mid-run
 # capability revocation, 0 idle wakeups, compositor kill/restart recovery, plus
@@ -3431,7 +3437,11 @@ run_desktop() {
   disk=$dir/data.img
   "$gptdisk" "$disk" data 64 || { record fail "$suite" desktop "gptdisk failed"; return 1; }
   serial=$(logfile "$suite" desktop)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 512 --vga std \
+  local -a display=(--vga std)
+  if [ "${3:-}" = virtio ]; then
+    display=(--vga none --device virtio-gpu-pci,xres=1280,yres=800,disable-legacy=on,iommu_platform=on)
+  fi
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 512 "${display[@]}" \
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
@@ -3440,6 +3450,13 @@ run_desktop() {
   rc=$?
   rm -rf "$dir"
   text=$(tr -d '\r\0' <"$serial")
+  if [ "${3:-}" = virtio ]; then
+    if grep -qx 'desktopcheck: live mode selection and restoration verified' <<<"$text"; then
+      record pass "$suite" desktop.live_modes
+    else
+      record fail "$suite" desktop.live_modes "live scanout was not verified (serial: $serial)"
+    fi
+  fi
   for c in login apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
