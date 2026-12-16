@@ -79,6 +79,7 @@ pub fn cmd_new(name: &str, dir: &Path) -> Result<(), String> {
         version: String::from("0.1.0"),
         memory_bits: DEFAULT_MEMORY_BITS,
         caps: vec![AppCap::Ui],
+        libs: Vec::new(),
         description: String::new(),
         categories: Vec::new(),
         handles: Vec::new(),

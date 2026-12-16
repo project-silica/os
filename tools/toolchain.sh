@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Canonical single offline entrypoint to build and install the native Silica
+# C/C++/Rust toolchain from sibling repositories:
+#   1. project-silica/llvm-project -> target/llvm-silica (Triple::Silica)
+#   2. compiler-rt builtins -> x86_64-unknown-silica & aarch64-unknown-silica
+#   3. project-silica/mlibc -> target/sysroot-{x86_64,aarch64}-unknown-silica
+#      (ld-silica.so, libc.so, libc.a, CRT objects, libunwind, libc++abi, libc++)
+#   4. project-silica/rust -> stage1 rustc + std for x86_64 & aarch64 Silica,
+#      linked via `rustup toolchain link silica-x86_64`.
+#
+# Usage: ./tools/toolchain.sh [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]
+set -euo pipefail
+
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=lib/common.sh
+source "$TOOLS/lib/common.sh"
+
+ARCH=all
+SKIP_LLVM=0
+SKIP_RUST=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --arch) ARCH=$2; shift 2 ;;
+    --skip-llvm) SKIP_LLVM=1; shift ;;
+    --skip-rust) SKIP_RUST=1; shift ;;
+    -h|--help)
+      echo "usage: $0 [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]"
+      exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+
+case "$ARCH" in
+  x86_64) ARCHES=(x86_64) ;;
+  aarch64) ARCHES=(aarch64) ;;
+  all) ARCHES=(x86_64 aarch64) ;;
+  *) die "unsupported --arch '$ARCH' (expected x86_64, aarch64, or all)" ;;
+esac
+
+LLVM_SRC="$WS/llvm-project"
+MLIBC_SRC="$WS/mlibc"
+RUST_SRC="$WS/rust"
+LLVM_BUILD="$WS/target/llvm-build"
+LLVM_PREFIX="$WS/target/llvm-silica"
+JOBS=$(nproc 2>/dev/null || echo 8)
+
+[ -d "$LLVM_SRC/llvm" ] || die "missing $LLVM_SRC (clone project-silica/llvm-project)"
+[ -d "$MLIBC_SRC/tools/build-sysroot" ] || die "missing $MLIBC_SRC (clone project-silica/mlibc)"
+[ -d "$RUST_SRC/compiler" ] || die "missing $RUST_SRC (clone project-silica/rust)"
+
+if [ "$SKIP_LLVM" = 0 ]; then
+  echo "[toolchain] 1/4 building project-silica/llvm-project -> $LLVM_PREFIX"
+  cmake -G Ninja \
+    -S "$LLVM_SRC/llvm" \
+    -B "$LLVM_BUILD" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$LLVM_PREFIX" \
+    -DLLVM_ENABLE_PROJECTS="clang;lld" \
+    -DLLVM_TARGETS_TO_BUILD="X86;AArch64;RISCV;WebAssembly" \
+    -DLLVM_BUILD_LLVM_DYLIB=ON \
+    -DLLVM_LINK_LLVM_DYLIB=ON \
+    -DLLVM_INCLUDE_EXAMPLES=OFF \
+    -DLLVM_INCLUDE_BENCHMARKS=OFF \
+    -DLLVM_INCLUDE_TESTS=OFF
+  ninja -C "$LLVM_BUILD" -j"$JOBS" \
+    install-clang install-clang-cpp install-clang-resource-headers install-lld \
+    install-LLVM install-llvm-headers install-llvm-config \
+    install-llvm-ar install-llvm-ranlib install-llvm-nm install-llvm-objcopy \
+    install-llvm-objdump install-llvm-readelf install-llvm-readobj \
+    install-llvm-strip install-llvm-symbolizer install-llvm-cov \
+    install-llvm-profdata install-llvm-size install-llvm-as install-llvm-dis \
+    install-llvm-link install-llc install-opt
+fi
+
+CLANG_VER=$("$LLVM_PREFIX/bin/clang" -dumpversion | cut -d. -f1)
+CLANG_RES="$LLVM_PREFIX/lib/clang/$CLANG_VER"
+
+echo "[toolchain] 2/4 building native compiler-rt builtins"
+for a in "${ARCHES[@]}"; do
+  triple="$a-unknown-silica"
+  case "$a" in
+    x86_64) march="-march=x86-64-v3" ;;
+    aarch64) march="-march=armv8-a" ;;
+  esac
+  rt_build="$WS/target/compiler-rt-$a"
+  cmake -G Ninja \
+    -S "$LLVM_SRC/compiler-rt/lib/builtins" \
+    -B "$rt_build" \
+    -DCMAKE_MODULE_PATH="$LLVM_SRC/silica/cmake" \
+    -DCMAKE_SYSTEM_NAME=Silica \
+    -DCMAKE_SYSTEM_PROCESSOR="$a" \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+    -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang" \
+    -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++" \
+    -DCMAKE_ASM_COMPILER="$LLVM_PREFIX/bin/clang" \
+    -DCMAKE_C_COMPILER_TARGET="$triple" \
+    -DCMAKE_CXX_COMPILER_TARGET="$triple" \
+    -DCMAKE_ASM_COMPILER_TARGET="$triple" \
+    -DCMAKE_AR="$LLVM_PREFIX/bin/llvm-ar" \
+    -DCMAKE_RANLIB="$LLVM_PREFIX/bin/llvm-ranlib" \
+    -DCMAKE_NM="$LLVM_PREFIX/bin/llvm-nm" \
+    -DCMAKE_C_FLAGS="$march -O2 -fPIC -ffreestanding" \
+    -DCMAKE_ASM_FLAGS="$march -O2 -fPIC" \
+    -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+    -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+    -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
+    -DCMAKE_INSTALL_PREFIX="$CLANG_RES"
+  ninja -C "$rt_build" -j"$JOBS" install
+done
+
+echo "[toolchain] 3/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"
+for a in "${ARCHES[@]}"; do
+  (
+    cd "$MLIBC_SRC"
+    CARGO_TARGET_DIR="$WS/target/mlibc-tools" \
+      cargo run --release --offline --manifest-path tools/build-sysroot/Cargo.toml -- --arch "$a" --with-cxx
+  )
+done
+
+if [ "$SKIP_RUST" = 0 ]; then
+  echo "[toolchain] 4/4 building stage-1 rustc + std for Silica"
+  RUST_CFG="$WS/target/rust-bootstrap.toml"
+  TARGET_LIST="x86_64-unknown-linux-gnu"
+  for a in "${ARCHES[@]}"; do
+    TARGET_LIST="$TARGET_LIST,$a-unknown-silica"
+  done
+  cat >"$RUST_CFG" <<EOF
+change-id = "ignore"
+
+[build]
+build-dir = "$WS/target/rust-build"
+host = ["x86_64-unknown-linux-gnu"]
+target = ["x86_64-unknown-linux-gnu", "x86_64-unknown-silica", "aarch64-unknown-silica"]
+submodules = false
+docs = false
+compiler-docs = false
+extended = false
+sanitizers = false
+profiler = false
+locked-deps = true
+
+[llvm]
+download-ci-llvm = false
+link-shared = true
+
+[rust]
+download-rustc = false
+lld = false
+optimize = true
+debug = false
+debuginfo-level = 0
+incremental = true
+backtrace = false
+rpath = true
+
+[target.x86_64-unknown-linux-gnu]
+llvm-config = "$LLVM_PREFIX/bin/llvm-config"
+llvm-has-rust-patches = true
+EOF
+
+  (
+    cd "$RUST_SRC"
+    LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib" \
+    RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib" \
+      ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std --target "$TARGET_LIST"
+  )
+
+  STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
+  mkdir -p "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+  ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+  for a in "${ARCHES[@]}"; do
+    sc="$STAGE1/lib/rustlib/$a-unknown-silica/lib/self-contained"
+    mkdir -p "$sc"
+    rm -rf "${sc:?}"/*
+    cp -a "$WS/target/sysroot-$a-unknown-silica/lib/"{crt1.o,rcrt1.o,Scrt1.o,crti.o,crtn.o,ld-silica.so,libc.a,libc.so,libunwind.a,libunwind.so*,libc++abi.a,libc++abi.so*,libc++.a,libc++.so*} "$sc/"
+  done
+  rustup toolchain link silica-x86_64 "$STAGE1"
+fi
+
+"$TOOLS/check-target-purity.sh"
+echo "[toolchain] SUCCESS: native Silica C/C++/Rust toolchain ready"
