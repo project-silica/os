@@ -3446,7 +3446,7 @@ run_desktop() {
   if [ "${3:-}" = virtio ]; then
     display=(--vga none --device virtio-gpu-pci,xres=1280,yres=800,disable-legacy=on,iommu_platform=on)
   fi
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 512 "${display[@]}" \
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 768 "${display[@]}" \
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
