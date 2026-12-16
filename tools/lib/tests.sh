@@ -976,6 +976,11 @@ run_fs() {
 # QEMU's user network) back in capitals.
 run_hosted() {
   local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
+  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+    record skip "$suite" hosted "native Silica C/C++/Rust toolchain not installed (run ./tools/toolchain.sh)"
+    return 0
+  fi
   log=$(logfile "$suite" build.hosted)
   img=$(build_system_image "$arch" "$log" "checks=hosted") || { record fail "$suite" hosted "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" hosted "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }

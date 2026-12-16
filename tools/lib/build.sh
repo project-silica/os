@@ -166,7 +166,11 @@ build_hosted() {
     aarch64) march=(-march=armv8-a); link+=(--fix-cortex-a53-843419) ;;
   esac
   local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  [ -x "$silica_cc" ] || { echo "error: no Silica C compiler ($silica_cc): run ./tools/toolchain.sh" >>"$log"; return 1; }
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+    echo "note: native Silica C/C++/Rust toolchain not installed; skipping hosted-c.elf and hosted-std.elf (run ./tools/toolchain.sh)" >>"$log"
+    rm -rf "$t"
+    return 0
+  fi
   "$silica_cc" --target="$arch-unknown-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
     -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
   "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
