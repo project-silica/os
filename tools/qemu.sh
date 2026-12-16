@@ -94,16 +94,17 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg=""
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vga)
+    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vga|--ready)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
     --arch) arch=$2; shift 2 ;;
     --display) display_arg=$2; shift 2 ;;
     --vga) vga_arg=$2; shift 2 ;;
+    --ready) ready=$2; shift 2 ;;
     --el2) el2=1; shift ;;
     --cpu) cpu_model=$2; shift 2 ;;
     --maxcpus) maxcpus=$2; shift 2 ;;
@@ -172,7 +173,7 @@ fi
 # The monitor socket is addressed relative to $RUN (QEMU and socat run there):
 # a unix socket path is limited to about 100 bytes and deep run directories exceed it.
 mon=monitor.sock
-for v in image serial shot stamp nvme disk2 hotplug tpm cport; do # the guest runs in $RUN, so every other path must be absolute
+for v in image serial shot stamp nvme disk2 hotplug tpm cport ready; do # the guest runs in $RUN, so every other path must be absolute
   case "${!v}" in ''|/*) ;; *) printf -v "$v" '%s' "$PWD/${!v}" ;; esac
 done
 for k in "${!drives[@]}"; do
@@ -335,6 +336,9 @@ command -v setpriv >/dev/null || die "setpriv (util-linux) is needed: the guest 
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
   -drive "format=raw,file=$image,if=none,id=boot,snapshot=on,aio=io_uring" "${disk[@]}" "${vga[@]}" "${extra[@]}" "${devices[@]+"${devices[@]}"}" ) 2>"$RUN/qemu.out" &
 pid=$!
+if [ -n "$ready" ]; then
+  printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon" >"$ready.tmp" && mv "$ready.tmp" "$ready"
+fi
 # Stopped from outside (a test that saw what it waited for): the emulator
 # goes first, and this script exits only once it is gone, so its disks'
 # locks are free for the next run (the kernel's kill at this script's exit
@@ -379,6 +383,9 @@ if [ -n "$shot" ]; then
   ( cd "$RUN" && sleep "$shot_after"
     printf 'screendump %s\n' "$shot" | socat -T5 - "UNIX-CONNECT:$mon" >/dev/null 2>&1 ) >/dev/null 2>&1 &
   shotpid=$!
+if [ -n "$ready" ]; then
+  printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon" >"$ready.tmp" && mv "$ready.tmp" "$ready"
+fi
 fi
 stop_shot() { # a screendump still pending, or the console port's copy, must not outlive the run
   [ -z "$cport_copy" ] || { sleep 0.2; kill "$cport_copy" 2>/dev/null; wait "$cport_copy" 2>/dev/null; cport_copy=""; }
