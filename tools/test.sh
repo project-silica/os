@@ -1139,6 +1139,9 @@ else
     if [ -x "$TOOLS/check-docs.sh" ]; then
       held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
     fi
+    if [ -x "$TOOLS/check-target-purity.sh" ]; then
+      held_bg target_purity "${in[@]}" path:os:tools/check-target-purity.sh -- run_named os tools/check-target-purity.sh target_purity
+    fi
     if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
       ab_in=()
       for r in kernel idl system; do in_scope "$r" && [ -d "$(checkout_of "$r")" ] && ab_in+=("repo:$r"); done

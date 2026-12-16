@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Mechanical target-purity CI gate for Silica userland builds (Phase 1).
+#
+# Fails closed on any foreign target masquerade, POSIX/Linux macro lie,
+# Hermit shim, dummy archive stub, hardcoded host path, or build-time
+# network fetch in Silica userland build scripts and target specs.
+set -euo pipefail
+
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=lib/common.sh
+source "$TOOLS/lib/common.sh"
+
+FAIL=0
+fail() {
+  echo "ERROR: target-purity: $*" >&2
+  FAIL=1
+}
+
+scan_forbidden() {
+  local label=$1 pattern=$2; shift 2
+  local -a paths=()
+  local p
+  for p in "$@"; do
+    [ -e "$p" ] && paths+=("$p")
+  done
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  local hits
+  hits=$(grep -rnE --exclude='check-target-purity.sh' "$pattern" "${paths[@]}" 2>/dev/null || true)
+  if [ -n "$hits" ]; then
+    fail "$label:"
+    echo "$hits" >&2
+  fi
+}
+
+K=$(checkout_of kernel)
+S=$(checkout_of system)
+O=$(checkout_of os)
+
+USERLAND_TOOLS=(
+  "$O/tools/lib/build.sh"
+  "$O/tools/sdk.sh"
+  "$O/tools/toolchain.sh"
+  "$WS/mlibc/tools"
+  "$WS/mlibc/sysdeps/silica"
+  "$WS/llvm-project/silica"
+  "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs"
+  "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs"
+  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs"
+)
+
+# 1. No Hermit target masquerade anywhere in Silica targets or userland tooling.
+scan_forbidden 'hermit target masquerade ("os": "hermit" / silica-hosted)' \
+  '"os"[[:space:]]*:[[:space:]]*"hermit"|silica-hosted\.json' \
+  "$K/targets" "${USERLAND_TOOLS[@]}"
+
+# 2. No bare-metal *-unknown-none-elf or generic-gnu masquerades in userland C/C++/Rust tooling.
+scan_forbidden 'bare-metal/generic target masquerade (unknown-none-elf / generic-gnu)' \
+  'unknown-none-elf|generic-gnu' \
+  "${USERLAND_TOOLS[@]}"
+
+# 3. No CMake Generic/Linux platform masquerade in Silica cross builds.
+scan_forbidden 'CMake Generic/Linux masquerade' \
+  'CMAKE_SYSTEM_NAME=(Generic|Linux)|set\(CMAKE_SYSTEM_NAME[[:space:]]+(Generic|Linux)\)' \
+  "${USERLAND_TOOLS[@]}"
+
+# 4. No -D__linux__ or -D_GNU_SOURCE macro lies in Silica userland build drivers.
+scan_forbidden 'Linux/GNU macro lie (-D__linux__ / -D_GNU_SOURCE)' \
+  '-D__linux__|-D_GNU_SOURCE' \
+  "${USERLAND_TOOLS[@]}"
+
+# 5. No build-time network fetches in offline sysroot/toolchain builders.
+scan_forbidden 'build-time network fetch (git clone / curl / wget)' \
+  '\bgit[[:space:]]+clone\b|\bcurl\b|\bwget\b' \
+  "$WS/mlibc/tools" "$O/tools/toolchain.sh"
+
+# 6. No hardcoded developer home paths in checked-in build drivers or target specs.
+scan_forbidden 'hardcoded /home/ path' \
+  '/home/[A-Za-z0-9._-]+/' \
+  "$O/tools" "$WS/mlibc/tools" "$WS/llvm-project/silica" \
+  "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs" \
+  "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs" \
+  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs"
+
+# 7. Verify built sysroots contain zero dummy stub archives.
+for arch in x86_64 aarch64; do
+  libdir="$WS/target/sysroot-$arch-unknown-silica/lib"
+  [ -d "$libdir" ] || continue
+  for stub in libm.a libpthread.a librt.a libdl.a libutil.a libresolv.a libssp.a libssp_nonshared.a libstdc++.a crt0.o; do
+    if [ -e "$libdir/$stub" ]; then
+      fail "forbidden dummy stub archive present in $libdir/$stub"
+    fi
+  done
+done
+
+# 8. Verify no legacy *-silica-hosted.json target files remain.
+for legacy in "$K/targets/x86_64-silica-hosted.json" "$K/targets/aarch64-silica-hosted.json"; do
+  if [ -e "$legacy" ]; then
+    fail "legacy hermit target spec still exists: $legacy"
+  fi
+done
+
+if [ "$FAIL" -ne 0 ]; then
+  exit 1
+fi
+echo "target-purity: ok"

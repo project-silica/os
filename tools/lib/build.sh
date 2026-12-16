@@ -165,24 +165,25 @@ build_hosted() {
     x86_64) march=(-march=x86-64-v3) ;;
     aarch64) march=(-march=armv8-a); link+=(--fix-cortex-a53-843419) ;;
   esac
-  command -v "$cc" >/dev/null || { echo "error: no C compiler ($cc): install clang, or name one in SILICA_CC" >>"$log"; return 1; }
-  "$cc" --target="$arch-unknown-none-elf" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+    echo "note: native Silica C/C++/Rust toolchain not installed; skipping hosted-c.elf and hosted-std.elf (run ./tools/toolchain.sh)" >>"$log"
+    rm -rf "$t"
+    return 0
+  fi
+  "$silica_cc" --target="$arch-unknown-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
     -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
   "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
-  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "RUSTFLAGS=-C link-arg=$out/silica.o" "CARGO_TARGET_DIR=$(target_of system)-hosted")
-  local built; built=$(target_of system)-hosted/$arch-silica-hosted/release/hosted-std
-  # Cargo does not know the runtime it links with: a program older than
-  # the runtime is linked again (its package cleaned; std stays built).
-  if [ "$out/silica.o" -nt "$built" ]; then
-    cargo_run system "$log.hosted" clean --release -p hosted-std --manifest-path hosted/programs/hosted-std/Cargo.toml \
-      --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec || { cat "$log.hosted" >>"$log"; return 1; }
+  # Build hosted-std natively on the first-class <arch>-unknown-silica Rust + mlibc toolchain (zero hermit shim).
+  local std_target="$arch-unknown-silica"
+  local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
+  local sysroot_libc="$WS/target/sysroot-$std_target/lib/libc.a"
+  if [ -f "$sysroot_libc" ] && [ "$sysroot_libc" -nt "$built" ]; then
+    CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 clean --release -p hosted-std \
+      --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   fi
-  # The std program is built by Cargo as anyone's would be: its own
-  # workspace, std built from the toolchain's source (-Zbuild-std), the
-  # runtime given to the linker.
-  cargo_run system "$log.hosted" build --release --manifest-path hosted/programs/hosted-std/Cargo.toml \
-    --target "$k/targets/$arch-silica-hosted.json" -Zjson-target-spec -Zbuild-std=std,panic_abort \
-    --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
+  RUSTC_WRAPPER="" CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 build --offline --release \
+    --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
   strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
   rm -rf "$t"
