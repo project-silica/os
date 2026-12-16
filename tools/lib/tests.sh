@@ -588,10 +588,26 @@ run_udp_dns() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver; do
+  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver udp_dns.udp_starvation udp_dns.loopback_scope udp_dns.live_revoke udp_dns.ipv6_stack; do
     if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name"
     else record fail "$suite" "$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
   done
+  if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" "$test"
+  else record fail "$suite" "$test" "$(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"; fi
+}
+
+# run_offline_loopback <arch> <suite>: IPv4+IPv6 TCP/UDP loopback & localhost DNS
+# working in netd with zero NIC attached (`--net none`).
+run_offline_loopback() {
+  local arch=$1 suite=$2 log img serial rc text test=offline_loopback
+  log=$(logfile "$suite" "build.$test")
+  img=$(build_system_image "$arch" "$log" "checks=net netcheck.offline=1") || { record fail "$suite" "$test" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" "$test")
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
+  rc=$?
+  text=$(tr -d '\r\0' <"$serial")
+  if grep -qx "TEST offline_loopback PASS" <<<"$text"; then record pass "$suite" offline_loopback.loopback
+  else record fail "$suite" offline_loopback.loopback "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
   if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" "$test"
   else record fail "$suite" "$test" "$(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"; fi
 }
@@ -1010,7 +1026,7 @@ run_hosted() {
   text=$(tr -d '\r\0' <"$serial")
   if [ "$reply" = "HELLO FROM THE HOST" ]; then record pass "$suite" hosted_std_net
   else record fail "$suite" hosted_std_net "the host sent a line to port 7 and got back '${reply}': $(grep -m1 -aE "^(ERROR|PANIC|hosted-std: (FAILED|listening))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
-  for name in std c; do
+  for name in std c net; do
     if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
     else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
   done
