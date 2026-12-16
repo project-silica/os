@@ -94,7 +94,7 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vga|--ready)
@@ -120,6 +120,7 @@ while [ $# -gt 0 ]; do
     --pin) pin=$2; shift 2 ;;
     --stamp) stamp=$2; shift 2 ;;
     --no-iommu) iommu=""; shift ;;
+    --memfd-share) memfd_share=1; shift ;;
     --no-exit-device) exitdev=""; shift ;;
     --reboot) noreboot=""; shift ;;
     --device) devices+=(-device "$2"); shift 2 ;;
@@ -263,6 +264,10 @@ case "$arch" in
   *) die "unsupported architecture $arch" ;;
 esac
 command -v "$bin" >/dev/null || die "$bin is not installed (run tools/init.sh)"
+if [ -n "$memfd_share" ]; then
+  accel[1]+=",memory-backend=mem0"
+  extra+=(-object "memory-backend-memfd,id=mem0,size=${mem}M,share=on")
+fi
 for d in "${drives[@]+"${drives[@]}"}"; do extra+=(-drive "format=raw,file=${d#*=},if=none,id=${d%%=*},snapshot=on"); done
 # The NVMe controller: the same on every architecture.
 [ -z "$nvme" ] || extra+=(-drive "format=raw,file=$nvme,if=none,id=nvm,snapshot=$nvme_snapshot")

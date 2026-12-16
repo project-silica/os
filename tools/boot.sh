@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build an image and boot it in QEMU (serial console to stdout), or produce a
 # bare-metal production UEFI disk image ready to flash to a USB stick.
-#   boot.sh [--arch x86_64|aarch64] [--system [--root <program>]] [--desktop [--gui | --vnc <addr>] [--resolution <w>x<h>]] [--cmdline "<kernel command line>"] [--test <in-OS test>] [--smp <n>] [--mem <MiB>] [--timeout <s>] [--cpu <model>]
+#   boot.sh [--arch x86_64|aarch64] [--system [--root <program>]] [--desktop [--gui | --vnc <addr>] [--gpu-3d | --gpu-2d] [--resolution <w>x<h>]] [--cmdline "<kernel command line>"] [--test <in-OS test>] [--smp <n>] [--mem <MiB>] [--timeout <s>] [--cpu <model>]
 #   boot.sh --bare-metal-image <out.img> [--desktop] [--arch x86_64|aarch64] [--cmdline "<kernel command line>"]
 # --test NAME is short for --cmdline test=NAME. --system boots the system
 # image (root task: the system repository's init) instead of the kernel's
@@ -17,7 +17,7 @@
 # reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-cmdline="" pass=() builder=build_image root=init arch=x86_64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080
+cmdline="" pass=() builder=build_image root=init arch=x86_64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=${SILICA_GPU_3D:-0}
 while [ $# -gt 0 ]; do
   case "$1" in
     --cmdline) [ $# -ge 2 ] || die "--cmdline needs a value"; cmdline=$2; shift 2 ;;
@@ -27,6 +27,8 @@ while [ $# -gt 0 ]; do
     --desktop) desktop_mode=1; bare_builder=build_desktop_image; shift ;;
     --gui) gui_mode=1; shift ;;
     --vnc) [ $# -ge 2 ] || die "--vnc needs an address (e.g. 127.0.0.1:0)"; vnc_addr=$2; gui_mode=1; shift 2 ;;
+    --gpu-3d) gpu_3d=1; shift ;;
+    --gpu-2d) gpu_3d=0; shift ;;
     --resolution) [[ ${2:-} =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] || die "--resolution needs <width>x<height> (e.g. 2560x1440)"; resolution=$2; shift 2 ;;
     --bare-metal-image) [ $# -ge 2 ] || die "--bare-metal-image needs an output path"; bare_out=$2; shift 2 ;;
     --root) [ $# -ge 2 ] || die "--root needs a program name"; root=$2; shift 2 ;;
@@ -94,13 +96,31 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   # Seed the virtual head from --resolution. Later changes arrive through
   # the GPU's configuration interrupt or the active session's Displays pane.
   w=${resolution%x*} h=${resolution#*x}
+  gpu_dev="virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on"
+  gpu_extra=()
+  if [ "$gpu_3d" = 1 ]; then
+    if qemu-system-x86_64 -device virtio-gpu-gl-pci,help 2>&1 | grep -q 'venus='; then
+      case "$disp" in
+        gtk|sdl)
+          disp="$disp,gl=on"
+          gpu_dev="virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on"
+          gpu_extra=(--memfd-share)
+          ;;
+        *)
+          echo "boot.sh: --gpu-3d requested with non-GL display ($disp); falling back to 2D virtio-gpu-pci" >&2
+          ;;
+      esac
+    else
+      echo "boot.sh: host QEMU lacks virtio-gpu-gl-pci Venus support; falling back to 2D virtio-gpu-pci" >&2
+    fi
+  fi
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
   port=$(host_ports 1) || die "no free host port for remote management"
   vmwin=""
   qemu_env=()
   qemu_ready=()
-  if [ "$disp" = gtk ] && [ -n "${DISPLAY:-}" ]; then
+  if [[ "$disp" == gtk* ]] && [ -n "${DISPLAY:-}" ]; then
     vmwin=$(host_tool vmwindow "$log.vmwindow") || die "vmwindow did not build (log: $log.vmwindow)"
     qemu_env=(env "GDK_BACKEND=${GDK_BACKEND:-x11}")
     qemu_ready=(--ready "$RUN/vm.ready")
@@ -108,7 +128,7 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
   "${qemu_env[@]+"${qemu_env[@]}"}" "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
-    --display "$disp" "${qemu_ready[@]+"${qemu_ready[@]}"}" --vga none --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on" --no-exit-device --smp 4 --timeout 86400 \
+    --display "$disp" "${qemu_ready[@]+"${qemu_ready[@]}"}" "${gpu_extra[@]+"${gpu_extra[@]}"}" --vga none --device "$gpu_dev" --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
