@@ -97,15 +97,26 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
   port=$(host_ports 1) || die "no free host port for remote management"
+  vmwin=""
+  qemu_env=()
+  qemu_ready=()
+  if [ "$disp" = gtk ] && [ -n "${DISPLAY:-}" ]; then
+    vmwin=$(host_tool vmwindow "$log.vmwindow") || die "vmwindow did not build (log: $log.vmwindow)"
+    qemu_env=(env "GDK_BACKEND=${GDK_BACKEND:-x11}")
+    qemu_ready=(--ready "$RUN/vm.ready")
+  fi
   echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
-    --display "$disp" --vga none --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on" --no-exit-device --smp 4 --timeout 86400 \
+  "${qemu_env[@]+"${qemu_env[@]}"}" "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
+    --display "$disp" "${qemu_ready[@]+"${qemu_ready[@]}"}" --vga none --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on" --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
     --net "user:$port-22" "${pass[@]+"${pass[@]}"}" --mem "$mem" &
   qemu=$!
+  if [ -n "$vmwin" ]; then
+    "$vmwin" "$RUN/vm.ready" "$w" "$h" "$RUN/serial.log" &
+  fi
   # Install what is not installed, once the machine says its key (made on
   # the machine; its owner learns it from the machine's console).
   if [ ${#installs[@]} -gt 0 ]; then

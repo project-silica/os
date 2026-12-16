@@ -66,6 +66,10 @@ path = "src/icongen.rs"
 name = "tzgen"
 path = "src/tzgen.rs"
 
+[[bin]]
+name = "vmwindow"
+path = "src/vmwindow.rs"
+
 # The remote session's client is written on the machine's own crates: the
 # framing and the cryptography it shares with the machine's service, and
 # the generated bindings of the protocols it calls (the workshop layout is
