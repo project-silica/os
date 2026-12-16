@@ -172,7 +172,7 @@ fi
 # The monitor socket is addressed relative to $RUN (QEMU and socat run there):
 # a unix socket path is limited to about 100 bytes and deep run directories exceed it.
 mon=monitor.sock
-for v in image serial shot stamp nvme disk2 hotplug tpm; do # the guest runs in $RUN, so every other path must be absolute
+for v in image serial shot stamp nvme disk2 hotplug tpm cport; do # the guest runs in $RUN, so every other path must be absolute
   case "${!v}" in ''|/*) ;; *) printf -v "$v" '%s' "$PWD/${!v}" ;; esac
 done
 for k in "${!drives[@]}"; do
@@ -216,8 +216,17 @@ case "$arch" in
       extra+=(-device intel-iommu,aw-bits=48,intremap=on,eim=on)
       [ "${accel[1]}" = q35,accel=kvm ] && accel[1]=q35,accel=kvm,kernel-irqchip=split
     fi
-    [ -z "$cport" ] || extra+=(-chardev "pipe,id=cport,path=$RUN/cport"
-      -device "virtio-serial-pci,disable-legacy=on${iommu:+,iommu_platform=on}" -device virtconsole,chardev=cport,nr=0)
+    if [ -n "$cport" ]; then
+      # virtconsole can discard output when a nonblocking pipe fills.
+      # Binary frame captures must not depend on a second process keeping
+      # up with the guest. Only interactive tests need the input pipe.
+      if [ ${#port_typing[@]} -eq 0 ]; then
+        extra+=(-chardev "file,id=cport,path=${cport//,/,,}")
+      else
+        extra+=(-chardev "pipe,id=cport,path=$RUN/cport")
+      fi
+      extra+=(-device "virtio-serial-pci,disable-legacy=on${iommu:+,iommu_platform=on}" -device virtconsole,chardev=cport,nr=0)
+    fi
     [ -z "$disk2" ] || extra+=(-drive "format=raw,file=$disk2,if=none,id=disk2" -device "virtio-blk-pci,drive=disk2,disable-legacy=on${iommu:+,iommu_platform=on}")
     [ -z "$hotplug" ] || extra+=(-global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -device pcie-root-port,id=hp0,chassis=1,slot=1,mem-reserve=8M,pref64-reserve=64M
       -drive "format=raw,file=$hotplug,if=none,id=hot")
@@ -303,10 +312,10 @@ if [ "$arch" = aarch64 ]; then
 fi
 # Why the emulator stops, in the same log: each shutdown request with its
 # cause, each change of run state, and a watchdog acting.
-# The console port: two pipes QEMU holds open (what is typed in, what the
+# Interactive console: two pipes QEMU holds open (what is typed in, what the
 # guest sends out), the second copied to the caller's file as it comes.
 cport_copy=""
-if [ -n "$cport" ]; then
+if [ -n "$cport" ] && [ ${#port_typing[@]} -gt 0 ]; then
   mkfifo "$RUN/cport.in" "$RUN/cport.out" || die "cannot make the console port's pipes"
   : >"$cport"
   { cat <"$RUN/cport.out" >>"$cport"; } &

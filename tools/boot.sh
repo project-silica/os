@@ -91,10 +91,8 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'sdl'; then
     disp="sdl"
   fi
-  # A display whose mode is the one asked for (--resolution), every boot:
-  # the firmware sets the screen to the mode the display's EDID prefers,
-  # and the mode a display driver finds is the one it keeps. (virtio-gpu
-  # takes the size of the host's window instead, 640x480 when it opens.)
+  # Seed the virtual head from --resolution. Later changes arrive through
+  # the GPU's configuration interrupt or the active session's Displays pane.
   w=${resolution%x*} h=${resolution#*x}
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
@@ -102,7 +100,7 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
-    --display "$disp" --vga none --device "VGA,xres=$w,yres=$h,edid=on" --no-exit-device --smp 4 --timeout 86400 \
+    --display "$disp" --vga none --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on" --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \

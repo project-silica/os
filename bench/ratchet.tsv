@@ -18,10 +18,10 @@ ipc_roundtrip_p99	434	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 ctx_switch_p99	228	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 timer_overshoot	1297	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 insns_null_syscall	91.2	value	-
-insns_ipc_roundtrip	796.9	value	-
-insns_ctx_switch	343.8	value	-
+insns_ipc_roundtrip	796.8	value	-
+insns_ctx_switch	342.8	value	-
 insns_page_fault	1538.6	value	-
-insns_notify_roundtrip	1297.6	value	-
+insns_notify_roundtrip	1297.3	value	-
 blk_read4k_qd1	3544	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 blk_read4k_qd1_p99	3952	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 blk_read4k_qd32	541745	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
