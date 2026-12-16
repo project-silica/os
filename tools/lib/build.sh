@@ -452,6 +452,46 @@ build_system_image_locked() {
       cp "$m" "$stage/$app_id/silica-app.toml" && cp "$sys/$app_id.elf" "$stage/$app_id/bin/$app_id" || { rm -rf "$stage"; return 1; }
       sys_specs+=("$app_id=$stage/$app_id")
     done
+    # Signed OS WebPKI CA trust bundle (`silica-certs` -> granted via `certs:ro`).
+    local certs_src="$(checkout_of os)/assets/certs/ca-certificates.pem"
+    if [ -f "$certs_src" ]; then
+      mkdir -p "$stage/silica-certs" && cp "$certs_src" "$stage/silica-certs/ca-certificates.pem" || { rm -rf "$stage"; return 1; }
+      sys_specs+=("silica-certs=$stage/silica-certs")
+    fi
+    # Signed OS font bundle (`silica-fonts` -> granted via `fonts:ro`): in-tree Noto fonts
+    # plus any extended Noto Sans/Serif/Mono/CJK/Emoji installed on the build host.
+    local ui_fonts="$(checkout_of system)/desktop/ui/fonts"
+    mkdir -p "$stage/silica-fonts" || { rm -rf "$stage"; return 1; }
+    for ff in "$ui_fonts"/*.ttf; do
+      [ -f "$ff" ] || continue
+      cp "$ff" "$stage/silica-fonts/$(basename "$ff")" || { rm -rf "$stage"; return 1; }
+    done
+    local fdir fname cand
+    for fname in \
+      NotoSans-Italic.ttf NotoSans-BoldItalic.ttf \
+      NotoSerif-Regular.ttf NotoSerif-Bold.ttf NotoSerif-Italic.ttf NotoSerif-BoldItalic.ttf \
+      NotoSansMono-Bold.ttf NotoColorEmoji.ttf \
+      NotoSansCJK-Regular.ttc NotoSansCJKsc-Regular.otf; do
+      [ -f "$stage/silica-fonts/$fname" ] && continue
+      for fdir in "${SILICA_FONT_DIR:-}" /usr/share/fonts/noto /usr/share/fonts/truetype/noto /usr/share/fonts/opentype/noto /usr/share/fonts/noto-cjk; do
+        [ -n "$fdir" ] && cand="$fdir/$fname" && [ -f "$cand" ] || continue
+        cp "$cand" "$stage/silica-fonts/$fname" || { rm -rf "$stage"; return 1; }
+        break
+      done
+    done
+    if [ -n "$(ls -A "$stage/silica-fonts" 2>/dev/null)" ]; then
+      sys_specs+=("silica-fonts=$stage/silica-fonts")
+    fi
+    # Signed capability-scoped dynamic runtime bundle (`silica-runtime`) when native sysroot is built.
+    local rt_sysroot="$WS/target/sysroot-$arch-unknown-silica/lib"
+    if [ -f "$rt_sysroot/ld-silica.so" ] && [ -f "$rt_sysroot/libc.so" ]; then
+      mkdir -p "$stage/silica-runtime" || { rm -rf "$stage"; return 1; }
+      for rlib in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
+        [ -f "$rt_sysroot/$rlib" ] || continue
+        strip_debug "$(readlink -f "$rt_sysroot/$rlib")" "$stage/silica-runtime/$rlib" "$log" || { rm -rf "$stage"; return 1; }
+      done
+      sys_specs+=("silica-runtime=$stage/silica-runtime")
+    fi
     if [ ${#sys_specs[@]} -gt 0 ]; then
       "$pkgmake" syspack "$(boot_seed)" "$sys/syspkgs" "$sys/system.keys" "${sys_specs[@]}" >>"$log" 2>&1 || { rm -rf "$stage"; return 1; }
       entries+=(--ramdisk-entry "system.keys=$sys/system.keys" --ramdisk-entry "syspkgs=$sys/syspkgs")
@@ -494,9 +534,17 @@ build_system_image_locked() {
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
   fi
   # $SYSTEM_IMAGE_ARGS: words for the image tool (`--installed`: an
-  # installed disk, the system in a slot).
+  # installed disk, the system in a slot). Desktop images ship signed system
+  # apps, OS fonts, WebPKI CA certs, and runtime libs under the 128 MiB ceiling.
+  local -a img_extra=()
+  if [ "$is_desktop" = 1 ]; then
+    case " ${SYSTEM_IMAGE_ARGS:-} " in
+      *" --esp-mib "*) ;;
+      *) img_extra=(--esp-mib 108) ;;
+    esac
+  fi
   # shellcheck disable=SC2086
-  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "${img_extra[@]}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
