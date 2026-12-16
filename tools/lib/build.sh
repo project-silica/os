@@ -438,6 +438,11 @@ build_system_image_locked() {
     [ -n "$prod_progs" ] && ! grep -qx "$n" "$prod_progs" && continue
     entries+=(--ramdisk-entry "$n=$f")
   done
+  n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
+  elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
+  mkdir -p "$out" || return 1
   if [ "$is_desktop" = 1 ]; then
     local pkgmake stage app_dir app_id
     local -a sys_specs=()
@@ -492,9 +497,15 @@ build_system_image_locked() {
       done
       sys_specs+=("silica-runtime=$stage/silica-runtime")
     fi
+    if [ -z "$profile_name" ] && [ -n "${SILICA_EXTRA_SYSPKGS:-}" ]; then
+      local extra_pkg
+      for extra_pkg in $SILICA_EXTRA_SYSPKGS; do
+        sys_specs+=("$extra_pkg")
+      done
+    fi
     if [ ${#sys_specs[@]} -gt 0 ]; then
-      "$pkgmake" syspack "$(boot_seed)" "$sys/syspkgs" "$sys/system.keys" "${sys_specs[@]}" >>"$log" 2>&1 || { rm -rf "$stage"; return 1; }
-      entries+=(--ramdisk-entry "system.keys=$sys/system.keys" --ramdisk-entry "syspkgs=$sys/syspkgs")
+      "$pkgmake" syspack "$(boot_seed)" "$out/syspkgs" "$out/system.keys" "${sys_specs[@]}" >>"$log" 2>&1 || { rm -rf "$stage"; return 1; }
+      entries+=(--ramdisk-entry "system.keys=$out/system.keys" --ramdisk-entry "syspkgs=$out/syspkgs")
     fi
     rm -rf "$stage"
   fi
@@ -524,11 +535,6 @@ build_system_image_locked() {
   # words), as an installer would put them in its archive: a service
   # declared with `files=` is given them (the remote service's keys).
   for f in ${SYSTEM_FILES:-}; do entries+=(--ramdisk-entry "$f"); done
-  n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" | cksum | cut -d' ' -f1)
-  if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
-  elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
-  mkdir -p "$out" || return 1
   if [ -n "$cmdline" ]; then
     printf '%s\n' "$cmdline" >"$out/SYSTEM-CMDLINE.TXT" || return 1
     extra=("SILICA/CMDLINE.TXT=$out/SYSTEM-CMDLINE.TXT")
@@ -537,6 +543,11 @@ build_system_image_locked() {
   # installed disk, the system in a slot). Desktop images ship signed system
   # apps, OS fonts, WebPKI CA certs, and runtime libs under the 128 MiB ceiling.
   local -a img_extra=()
+  n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
+  elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
+  mkdir -p "$out" || return 1
   if [ "$is_desktop" = 1 ]; then
     case " ${SYSTEM_IMAGE_ARGS:-} " in
       *" --esp-mib "*) ;;

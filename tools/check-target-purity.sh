@@ -50,6 +50,13 @@ USERLAND_TOOLS=(
   "$WS/media/cmake"
   "$WS/media/crates"
   "$WS/media/patches"
+  "$WS/gpu/.cargo"
+  "$WS/gpu/crates"
+  "$WS/gpu/include"
+  "$WS/gpu/patches"
+  "$WS/gpu/src"
+  "$WS/gpu/tests"
+  "$WS/gpu/tools"
 )
 
 # 1. No Hermit target masquerade anywhere in Silica targets or userland tooling.
@@ -75,7 +82,7 @@ scan_forbidden 'Linux/GNU macro lie (-D__linux__ / -D_GNU_SOURCE)' \
 # 5. No build-time network fetches in offline sysroot/toolchain builders.
 scan_forbidden 'build-time network fetch (git clone / curl / wget)' \
   '\bgit[[:space:]]+clone\b|\bcurl\b|\bwget\b' \
-  "$WS/mlibc/tools" "$O/tools/toolchain.sh"
+  "$WS/mlibc/tools" "$O/tools/toolchain.sh" "$WS/gpu/tools"
 
 # 6. No hardcoded developer home paths in checked-in build drivers or target specs.
 scan_forbidden 'hardcoded /home/ path' \
@@ -84,7 +91,8 @@ scan_forbidden 'hardcoded /home/ path' \
   "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs" \
   "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs" \
   "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs" \
-  "$WS/media/.cargo" "$WS/media/cmake" "$WS/media/crates" "$WS/media/patches"
+  "$WS/media/.cargo" "$WS/media/cmake" "$WS/media/crates" "$WS/media/patches" \
+  "$WS/gpu/.cargo" "$WS/gpu/crates" "$WS/gpu/include" "$WS/gpu/patches" "$WS/gpu/src" "$WS/gpu/tests" "$WS/gpu/tools"
 
 # 7. Verify built sysroots contain zero dummy stub archives.
 for arch in x86_64 aarch64; do
