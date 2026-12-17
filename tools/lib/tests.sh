@@ -3440,20 +3440,43 @@ run_virtio_gpu_venus() {
 # desktop over `virtio-gpu-gl-pci,venus=on,blob=on`. Skips cleanly when the
 # `gpu` shared-library bundle has not been built yet or host lacks Venus/EGL.
 run_gpu_e2e() {
-  local arch=$1 suite=$2 log img gptdisk disk dir serial text why
-  local gdist="$WS/target/gpu-dist"
-  if [ ! -f "$gdist/usr/local/lib/libvulkan_silica.so" ] || [ ! -f "$gdist/gpu-e2e-test" ]; then
-    record skip "$suite" gpu_e2e "gpu bundle not built (run gpu/tools/build.sh)"
-    return 0
-  fi
+  local why
   why=$(host_3d) || {
-    record skip "$suite" gpu_e2e "$why"
+    record skip "$2" gpu_e2e "$why"
     return 0
   }
-  log=$(logfile "$suite" build.gpu_e2e)
-  dir=${UNIT_DIR:-$RUN}/gpu_e2e; rm -rf "$dir"; mkdir -p "$dir/silica-gpu" "$dir/gpu-e2e/bin"
+  _run_gpu_e2e "$1" "$2" gpu_e2e libvulkan_silica.so "" "" \
+    --display egl-headless --gpu-3d max_outputs=2,xres=1280,yres=800
+}
+
+# run_gpu_software <arch> <suite>: the same Vulkan + OpenGL ES 3.0+ checks on a
+# machine without 3D: the loader finds no GPU device and takes the software
+# driver (lavapipe, LLVM compiled for Silica), which must be what answers. It
+# is installed with the GPU package, not shipped in the desktop image; here it
+# is put in the test's image, which takes a larger ESP for it. The session
+# manager holds it (64 MiB) for the programs that share it and refuses it
+# beyond half of what it has, which a 1 GiB machine does not leave: 2 GiB.
+run_gpu_software() {
+  _run_gpu_e2e "$1" "$2" gpu_software libvulkan_lvp.so llvmpipe 192 --mem 2048 \
+    --vga none --device virtio-gpu-pci,xres=1280,yres=800,disable-legacy=on,iommu_platform=on
+}
+
+# _run_gpu_e2e <arch> <suite> <name> <driver> <device> <esp MiB> <qemu args...>:
+# boot the desktop with the GPU libraries and the Vulkan driver <driver> (in
+# an ESP of <esp MiB>, if given), run gpu-e2e-test, and pass on its PASS lines
+# (and, given <device>, on Vulkan and GL naming that device).
+_run_gpu_e2e() {
+  local arch=$1 suite=$2 test=$3 driver=$4 device=$5 esp=$6 log img gptdisk disk dir serial text
+  shift 6
+  local gdist="$WS/target/gpu-dist"
+  if [ ! -f "$gdist/usr/local/lib/$driver" ] || [ ! -f "$gdist/gpu-e2e-test" ]; then
+    record skip "$suite" "$test" "gpu bundle not built (run gpu/tools/build.sh)"
+    return 0
+  fi
+  log=$(logfile "$suite" "build.$test")
+  dir=${UNIT_DIR:-$RUN}/$test; rm -rf "$dir"; mkdir -p "$dir/silica-gpu" "$dir/gpu-e2e/bin"
   cp "$gdist/usr/local/lib/libvulkan.so.1" "$dir/silica-gpu/libvulkan.so.1"
-  cp "$gdist/usr/local/lib/libvulkan_silica.so" "$dir/silica-gpu/libvulkan_silica.so"
+  cp "$gdist/usr/local/lib/$driver" "$dir/silica-gpu/$driver"
   cp "$gdist/usr/local/lib/libEGL.so.1.0.0" "$dir/silica-gpu/libEGL.so.1"
   cp "$gdist/usr/local/lib/libGLESv2.so.2.0.0" "$dir/silica-gpu/libGLESv2.so.2"
   cp "$gdist/usr/local/lib/libgallium-25.3.6.so" "$dir/silica-gpu/libgallium-25.3.6.so"
@@ -3473,29 +3496,39 @@ caps = ["gpu:render"]
 libs = ["silica-runtime", "silica-gpu"]
 EOF
   img=$(SILICA_EXTRA_SYSPKGS="silica-gpu=$dir/silica-gpu gpu-e2e=$dir/gpu-e2e" \
+    SYSTEM_IMAGE_ARGS="${esp:+--esp-mib $esp}" \
     build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
-    record fail "$suite" gpu_e2e "image build failed: $(first_error "$log") (log: $log)"
+    record fail "$suite" "$test" "image build failed: $(first_error "$log") (log: $log)"
     return 1
   }
-  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" gpu_e2e "gptdisk did not build"; return 1; }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" "$test" "gptdisk did not build"; return 1; }
   disk=$dir/data.img
-  "$gptdisk" "$disk" data 128 >/dev/null || { record fail "$suite" gpu_e2e "gptdisk failed"; return 1; }
-  serial=$(logfile "$suite" gpu_e2e)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 1024 \
-    --display egl-headless --gpu-3d max_outputs=2,xres=1280,yres=800 \
+  "$gptdisk" "$disk" data 128 >/dev/null || { record fail "$suite" "$test" "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" "$test")
+  # <qemu args> come last: a --mem of theirs is the one taken.
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 1024 "$@" \
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-90}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     >"$serial.qemu" 2>&1 || true
   text=$(tr -d '\r\0' <"$serial")
-  local name
+  local name prefix=gpu
+  [ "$test" = gpu_e2e ] || prefix=$test
   for name in vulkan gles3 e2e; do
     if grep -qx "TEST gpu.$name PASS" <<<"$text"; then
-      record pass "$suite" "gpu_$name"
+      record pass "$suite" "${prefix}_$name"
     else
-      record fail "$suite" "gpu_$name" "no PASS line (serial: $serial)"
+      record fail "$suite" "${prefix}_$name" "no PASS line (serial: $serial)"
     fi
   done
+  if [ -n "$device" ]; then
+    if grep -q "^gpu-e2e: vulkan physical device='[^']*$device" <<<"$text" &&
+      grep -q "^gpu-e2e: GL_VENDOR=.*GL_RENDERER='[^']*$device" <<<"$text"; then
+      record pass "$suite" "${prefix}_device"
+    else
+      record fail "$suite" "${prefix}_device" "Vulkan and GL are not both $device (serial: $serial)"
+    fi
+  fi
   rm -rf "$dir"
 }
 
