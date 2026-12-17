@@ -994,6 +994,12 @@ run_hosted() {
   local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
   local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
   if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+    # A hosted runner has no Silica toolchain and cannot build one in its
+    # time; anywhere else nothing would say that std is not tested.
+    if [ -z "${CI:-}" ]; then
+      record fail "$suite" hosted "native Silica C/C++/Rust toolchain not installed (run ./tools/toolchain.sh)"
+      return 1
+    fi
     record skip "$suite" hosted "native Silica C/C++/Rust toolchain not installed (run ./tools/toolchain.sh)"
     return 0
   fi

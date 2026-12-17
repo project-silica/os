@@ -177,8 +177,11 @@ build_hosted() {
   # Build hosted-std natively on the first-class <arch>-unknown-silica Rust + mlibc toolchain (zero hermit shim).
   local std_target="$arch-unknown-silica"
   local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
-  local sysroot_libc="$WS/target/sysroot-$std_target/lib/libc.a"
-  if [ -f "$sysroot_libc" ] && [ "$sysroot_libc" -nt "$built" ]; then
+  # Cargo takes the installed std and C library for part of the compiler and
+  # sees a new one only by a new version, which a rebuild of ours is not.
+  local std_lib; std_lib=$(rustc +silica-x86_64 --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
+  [ -d "$std_lib" ] || { echo "error: the Silica toolchain has no std for $std_target: run ./tools/toolchain.sh" >>"$log"; return 1; }
+  if [ -f "$built" ] && [ -n "$(find "$std_lib" -type f -newer "$built" -print -quit)" ]; then
     CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 clean --release -p hosted-std \
       --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   fi

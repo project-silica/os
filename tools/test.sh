@@ -961,6 +961,11 @@ system_test() {
   # alone: GIN is shared by the units declared after this one), found from
   # what the test's function calls, so no test can be left off a list.
   case "$t" in faults.*) ;; *) uses_host_tools "run_$t" && host=(crate:os:silica-host) ;; esac
+  # What is built outside the checkouts and put in the image.
+  case "$t" in
+    hosted) host+=(host:silica-x86_64) ;;
+    gpu_e2e) host+=("file:$WS/target/gpu-dist") ;;
+  esac
   case "$t" in
     faults.*) unit any "system.x86_64/$t" "${GIN[@]}" -- run_faults x86_64 system.x86_64 "${t#faults.}" ;;
     *) unit "$q" "system.x86_64/$t" "${GIN[@]}" "${host[@]+"${host[@]}"}" -- "run_$t" x86_64 system.x86_64 ;;
@@ -1018,7 +1023,7 @@ guests() {
       unit any system.aarch64/nvme "${GIN[@]}" -- run_nvme aarch64 system.aarch64
       # Programs built for other systems, where the thread pointer is
       # TPIDR_EL0 and thread-local data lies above it.
-      unit any system.aarch64/hosted "${GIN[@]}" -- run_hosted aarch64 system.aarch64
+      unit any system.aarch64/hosted "${GIN[@]}" host:silica-aarch64 -- run_hosted aarch64 system.aarch64
       unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
     fi
     # aarch64's in-OS tests run under --arch all / --deep / --only aarch64.
