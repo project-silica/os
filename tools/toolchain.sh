@@ -96,7 +96,7 @@ for a in "${ARCHES[@]}"; do
     aarch64) march="-march=armv8-a -ffreestanding"; rt_args=(-DCOMPILER_RT_BAREMETAL_BUILD=ON) ;;
   esac
   rt_build="$WS/target/compiler-rt-$a"
-  cmake -G Ninja \
+  cmake --fresh -G Ninja \
     -S "$LLVM_SRC/compiler-rt/lib/builtins" \
     -B "$rt_build" \
     -DCMAKE_MODULE_PATH="$LLVM_SRC/silica/cmake" \
@@ -124,7 +124,7 @@ done
 
 echo "[toolchain] 3/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"
 for a in "${ARCHES[@]}"; do
-  build_sysroot --arch "$a" --with-cxx
+  build_sysroot --arch "$a" --with-cxx --check-abi "$RUST_SRC/library/std/src/sys/pal/silica/abi.rs"
 done
 
 if [ "$SKIP_RUST" = 0 ]; then
