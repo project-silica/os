@@ -3424,23 +3424,15 @@ run_virtio_gpu() {
 # run_virtio_gpu_venus <arch> <suite>: Virtio 1.2 3D/Venus GPU live hardware
 # verification (Venus capsets, delegated contexts, IOMMU-backed blobs,
 # export/attach, hostile OOM/malformed submit refusal, live CapRevoke, and
-# restart). Skips cleanly on hosts whose QEMU lacks virtio-gpu-gl-pci or EGL.
+# restart). Skipped where the host has none (host_3d).
 run_virtio_gpu_venus() {
-  local arch=$1 suite="$2.venus"
-  if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-gl-pci"'; then
-    record skip "$suite" virtio_gpu "QEMU lacks virtio-gpu-gl-pci"
+  local arch=$1 suite="$2.venus" why
+  why=$(host_3d) || {
+    record skip "$suite" virtio_gpu "$why"
     return 0
-  fi
-  local rc=0
-  timeout 2 qemu-system-x86_64 -machine q35 -m 64M -display egl-headless \
-      -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=64M -serial none -monitor none >/dev/null 2>&1 || rc=$?
-  if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then
-    record skip "$suite" virtio_gpu "host lacks EGL/Venus backend for virtio-gpu-gl-pci"
-    return 0
-  fi
+  }
   _run_devcheck "$arch" "$suite" virtio_gpu "outputs present gpu3d restart" -- \
-    --mem 512 --display egl-headless \
-    --device virtio-gpu-gl-pci,max_outputs=2,venus=on,blob=on,hostmem=256M,edid=on,disable-legacy=on,iommu_platform=on
+    --mem 512 --display egl-headless --gpu-3d max_outputs=2
 }
 
 # run_gpu_e2e <arch> <suite>: Full live hardware Vulkan (Mesa Venus ICD) +
@@ -3448,23 +3440,16 @@ run_virtio_gpu_venus() {
 # desktop over `virtio-gpu-gl-pci,venus=on,blob=on`. Skips cleanly when the
 # `gpu` shared-library bundle has not been built yet or host lacks Venus/EGL.
 run_gpu_e2e() {
-  local arch=$1 suite=$2 log img gptdisk disk dir serial text
+  local arch=$1 suite=$2 log img gptdisk disk dir serial text why
   local gdist="$WS/target/gpu-dist"
   if [ ! -f "$gdist/usr/local/lib/libvulkan_silica.so" ] || [ ! -f "$gdist/gpu-e2e-test" ]; then
     record skip "$suite" gpu_e2e "gpu bundle not built (run gpu/tools/build.sh)"
     return 0
   fi
-  if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-gl-pci"'; then
-    record skip "$suite" gpu_e2e "QEMU lacks virtio-gpu-gl-pci"
+  why=$(host_3d) || {
+    record skip "$suite" gpu_e2e "$why"
     return 0
-  fi
-  local rc=0
-  timeout 2 qemu-system-x86_64 -machine q35 -m 64M -display egl-headless \
-      -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=64M -serial none -monitor none >/dev/null 2>&1 || rc=$?
-  if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then
-    record skip "$suite" gpu_e2e "host lacks EGL/Venus backend for virtio-gpu-gl-pci"
-    return 0
-  fi
+  }
   log=$(logfile "$suite" build.gpu_e2e)
   dir=${UNIT_DIR:-$RUN}/gpu_e2e; rm -rf "$dir"; mkdir -p "$dir/silica-gpu" "$dir/gpu-e2e/bin"
   cp "$gdist/usr/local/lib/libvulkan.so.1" "$dir/silica-gpu/libvulkan.so.1"
@@ -3497,8 +3482,7 @@ EOF
   "$gptdisk" "$disk" data 128 >/dev/null || { record fail "$suite" gpu_e2e "gptdisk failed"; return 1; }
   serial=$(logfile "$suite" gpu_e2e)
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --mem 1024 \
-    --memfd-share --display egl-headless \
-    --device virtio-gpu-gl-pci,max_outputs=2,venus=on,blob=on,hostmem=256M,xres=1280,yres=800,edid=on,disable-legacy=on,iommu_platform=on \
+    --display egl-headless --gpu-3d max_outputs=2,xres=1280,yres=800 \
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-90}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \

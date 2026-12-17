@@ -107,6 +107,17 @@ cache_of() { # build cache for one checkout of one repo (keyed by real path)
   echo "$OUTBASE/cache/$1-$(printf '%s' "$d" | sha256sum | cut -c1-16)"
 }
 
+# host_3d: whether QEMU here gives a guest a 3D GPU whose memory the guest
+# maps as that GPU says it must be (a device made without
+# honor-guest-pat shows the guest stale memory); else prints why not.
+host_3d() {
+  local rc=0 why
+  [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] || { echo "no KVM here"; return 1; }
+  why=$(timeout 2 qemu-system-x86_64 -machine q35 -accel kvm,honor-guest-pat=on -m 64M -display egl-headless \
+    -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=64M -serial none -monitor none 2>&1) || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 124 ] || { echo "QEMU has no 3D GPU here: $(tail -n 1 <<<"$why")"; return 1; }
+}
+
 # ---- cargo ----------------------------------------------------------------
 SYSROOT_VENDOR() { echo "$(cd "$1" && rustc --print sysroot)/lib/rustlib/src/rust/library/vendor"; }
 # A Cargo invocation keeps one immutable directory of links for its entire

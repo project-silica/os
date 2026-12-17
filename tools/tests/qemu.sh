@@ -151,6 +151,12 @@ run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --memfd-
 expect "--memfd-share" 0 0
 printf '%s\n' "$(cat "$FX/argv")" | grep -q 'memory-backend=mem0' || bad "--memfd-share did not set memory-backend=mem0 on -machine"
 printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' || bad "--memfd-share did not add memory-backend-memfd object"
+# --gpu-3d is the host's GPU with its memory shared, and what it says of how that is cached kept
+run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --gpu-3d xres=1280
+expect "--gpu-3d" 0 0
+grep -q '^virtio-gpu-gl-pci,venus=on,.*,xres=1280$' "$FX/argv" || bad "--gpu-3d did not add the GPU"
+grep -q 'memory-backend=mem0' "$FX/argv" || bad "--gpu-3d did not share the memory"
+! grep -q 'accel=kvm' "$FX/argv" || bad "--gpu-3d left the guest's memory types ignored under KVM"
 
 # ---- screendump ---------------------------------------------------------------
 P=$FX/shot.ppm
