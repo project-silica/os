@@ -466,27 +466,11 @@ build_system_image_locked() {
       mkdir -p "$stage/silica-certs" && cp "$certs_src" "$stage/silica-certs/ca-certificates.pem" || { rm -rf "$stage"; return 1; }
       sys_specs+=("silica-certs=$stage/silica-certs")
     fi
-    # Signed OS font bundle (`silica-fonts` -> granted via `fonts:ro`): in-tree Noto fonts
-    # plus any extended Noto Sans/Serif/Mono/CJK/Emoji installed on the build host.
-    local ui_fonts="$(checkout_of system)/desktop/ui/fonts"
+    # Signed OS font bundle (`silica-fonts` -> granted via `fonts:ro`): the desktop's own
+    # fonts, and those only documents need. What is in it does not depend on who builds it.
     mkdir -p "$stage/silica-fonts" || { rm -rf "$stage"; return 1; }
-    for ff in "$ui_fonts"/*.ttf; do
-      [ -f "$ff" ] || continue
-      cp "$ff" "$stage/silica-fonts/$(basename "$ff")" || { rm -rf "$stage"; return 1; }
-    done
-    local fdir fname cand
-    for fname in \
-      NotoSans-Italic.ttf NotoSans-BoldItalic.ttf \
-      NotoSerif-Regular.ttf NotoSerif-Bold.ttf NotoSerif-Italic.ttf NotoSerif-BoldItalic.ttf \
-      NotoSansMono-Bold.ttf NotoColorEmoji.ttf \
-      NotoSansCJK-Regular.ttc NotoSansCJKsc-Regular.otf; do
-      [ -f "$stage/silica-fonts/$fname" ] && continue
-      for fdir in "${SILICA_FONT_DIR:-}" /usr/share/fonts/noto /usr/share/fonts/truetype/noto /usr/share/fonts/opentype/noto /usr/share/fonts/noto-cjk; do
-        [ -n "$fdir" ] && cand="$fdir/$fname" && [ -f "$cand" ] || continue
-        cp "$cand" "$stage/silica-fonts/$fname" || { rm -rf "$stage"; return 1; }
-        break
-      done
-    done
+    cp "$(checkout_of system)"/desktop/ui/fonts/*.ttf "$(checkout_of os)"/assets/fonts/*.ttf "$stage/silica-fonts/" ||
+      { rm -rf "$stage"; return 1; }
     if [ -n "$(ls -A "$stage/silica-fonts" 2>/dev/null)" ]; then
       sys_specs+=("silica-fonts=$stage/silica-fonts")
     fi
