@@ -933,7 +933,7 @@ run_fs() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" --until '^fscheck: committed 450$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch restart_under_load; do
+  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch locks restart_under_load; do
     if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
     else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
