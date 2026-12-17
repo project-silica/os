@@ -177,8 +177,11 @@ build_hosted() {
   # Build hosted-std natively on the first-class <arch>-unknown-silica Rust + mlibc toolchain (zero hermit shim).
   local std_target="$arch-unknown-silica"
   local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
-  local sysroot_libc="$WS/target/sysroot-$std_target/lib/libc.a"
-  if [ -f "$sysroot_libc" ] && [ "$sysroot_libc" -nt "$built" ]; then
+  # Cargo takes the installed std and C library for part of the compiler and
+  # sees a new one only by a new version, which a rebuild of ours is not.
+  local std_lib; std_lib=$(rustc +silica-x86_64 --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
+  [ -d "$std_lib" ] || { echo "error: the Silica toolchain has no std for $std_target: run ./tools/toolchain.sh" >>"$log"; return 1; }
+  if [ -f "$built" ] && [ -n "$(find "$std_lib" -type f -newer "$built" -print -quit)" ]; then
     CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 clean --release -p hosted-std \
       --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   fi
@@ -463,27 +466,11 @@ build_system_image_locked() {
       mkdir -p "$stage/silica-certs" && cp "$certs_src" "$stage/silica-certs/ca-certificates.pem" || { rm -rf "$stage"; return 1; }
       sys_specs+=("silica-certs=$stage/silica-certs")
     fi
-    # Signed OS font bundle (`silica-fonts` -> granted via `fonts:ro`): in-tree Noto fonts
-    # plus any extended Noto Sans/Serif/Mono/CJK/Emoji installed on the build host.
-    local ui_fonts="$(checkout_of system)/desktop/ui/fonts"
+    # Signed OS font bundle (`silica-fonts` -> granted via `fonts:ro`): the desktop's own
+    # fonts, and those only documents need. What is in it does not depend on who builds it.
     mkdir -p "$stage/silica-fonts" || { rm -rf "$stage"; return 1; }
-    for ff in "$ui_fonts"/*.ttf; do
-      [ -f "$ff" ] || continue
-      cp "$ff" "$stage/silica-fonts/$(basename "$ff")" || { rm -rf "$stage"; return 1; }
-    done
-    local fdir fname cand
-    for fname in \
-      NotoSans-Italic.ttf NotoSans-BoldItalic.ttf \
-      NotoSerif-Regular.ttf NotoSerif-Bold.ttf NotoSerif-Italic.ttf NotoSerif-BoldItalic.ttf \
-      NotoSansMono-Bold.ttf NotoColorEmoji.ttf \
-      NotoSansCJK-Regular.ttc NotoSansCJKsc-Regular.otf; do
-      [ -f "$stage/silica-fonts/$fname" ] && continue
-      for fdir in "${SILICA_FONT_DIR:-}" /usr/share/fonts/noto /usr/share/fonts/truetype/noto /usr/share/fonts/opentype/noto /usr/share/fonts/noto-cjk; do
-        [ -n "$fdir" ] && cand="$fdir/$fname" && [ -f "$cand" ] || continue
-        cp "$cand" "$stage/silica-fonts/$fname" || { rm -rf "$stage"; return 1; }
-        break
-      done
-    done
+    cp "$(checkout_of system)"/desktop/ui/fonts/*.ttf "$(checkout_of os)"/assets/fonts/*.ttf "$stage/silica-fonts/" ||
+      { rm -rf "$stage"; return 1; }
     if [ -n "$(ls -A "$stage/silica-fonts" 2>/dev/null)" ]; then
       sys_specs+=("silica-fonts=$stage/silica-fonts")
     fi

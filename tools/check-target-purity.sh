@@ -24,8 +24,10 @@ scan_forbidden() {
     [ -e "$p" ] && paths+=("$p")
   done
   [ "${#paths[@]}" -gt 0 ] || return 0
-  local hits
-  hits=$(grep -rnE --exclude='check-target-purity.sh' "$pattern" "${paths[@]}" 2>/dev/null || true)
+  local hits status=0
+  hits=$(grep -rnE --exclude='check-target-purity.sh' -e "$pattern" -- "${paths[@]}") || status=$?
+  # 1: nothing found. More: it did not look, which is not a pass.
+  [ "$status" -le 1 ] || fail "$label: the search failed"
   if [ -n "$hits" ]; then
     fail "$label:"
     echo "$hits" >&2
@@ -82,10 +84,17 @@ scan_forbidden 'CMake Generic/Linux masquerade' \
   'CMAKE_SYSTEM_NAME=(Generic|Linux)|set\(CMAKE_SYSTEM_NAME[[:space:]]+(Generic|Linux)\)' \
   "${USERLAND_TOOLS[@]}"
 
-# 4. No -D__linux__ or -D_GNU_SOURCE macro lies in Silica userland build drivers.
-scan_forbidden 'Linux/GNU macro lie (-D__linux__ / -D_GNU_SOURCE)' \
-  '-D__linux__|-D_GNU_SOURCE' \
+# 4. No macro that says it is another system, or asks for another's extensions.
+scan_forbidden 'another system'"'"'s macro (-D__linux__ / -D_*_SOURCE)' \
+  '-D__linux__|-D__unix__|-D_(GNU|DEFAULT|BSD|XOPEN|POSIX_C)_SOURCE' \
   "${USERLAND_TOOLS[@]}"
+
+# 4a. Silica's C library has Silica's ABI: its headers are its own files.
+borrowed=$(find "$WS/mlibc/sysdeps/silica/include" -type l -printf '%P -> %l\n' 2>/dev/null || true)
+if [ -n "$borrowed" ]; then
+  fail "the C library's headers are another system's:"
+  echo "$borrowed" >&2
+fi
 
 # 5. No build-time network fetches in offline sysroot/toolchain builders.
 scan_forbidden 'build-time network fetch (git clone / curl / wget)' \

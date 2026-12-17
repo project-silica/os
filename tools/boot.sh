@@ -11,13 +11,14 @@
 # launches an interactive QEMU desktop VM with display, USB input, audio, and network.
 # That machine is kept in target/desktop-vm across boots (its data disk: what
 # is installed stays installed), its screen is --resolution (1920x1080 unless
-# given), and every signed bundle in target/bundles ($SILICA_BUNDLES) is
+# given), its GPU the host's where the host has one to share (--gpu-3d: or
+# fail; --gpu-2d: a plain display), and every signed bundle in target/bundles ($SILICA_BUNDLES) is
 # trusted and installed on it, servo's silica-browser.pkg among them.
 # --bare-metal-image writes a production image (zero `harness`, DMAR RMRR
 # reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-cmdline="" pass=() builder=build_image root=init arch=x86_64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=${SILICA_GPU_3D:-0}
+cmdline="" pass=() builder=build_image root=init arch=x86_64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cmdline) [ $# -ge 2 ] || die "--cmdline needs a value"; cmdline=$2; shift 2 ;;
@@ -96,23 +97,22 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   # Seed the virtual head from --resolution. Later changes arrive through
   # the GPU's configuration interrupt or the active session's Displays pane.
   w=${resolution%x*} h=${resolution#*x}
-  gpu_dev="virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on"
-  gpu_extra=()
+  # The host's GPU, unless it has none for guests or --gpu-2d says not to.
+  why="asked for"
+  if [ "$gpu_3d" != 0 ]; then
+    if why=$(host_3d); then gpu_3d=1
+    elif [ "$gpu_3d" = 1 ]; then die "--gpu-3d: $why"
+    else gpu_3d=0; fi
+  fi
   if [ "$gpu_3d" = 1 ]; then
-    if qemu-system-x86_64 -device virtio-gpu-gl-pci,help 2>&1 | grep -q 'venus='; then
-      case "$disp" in
-        gtk|sdl)
-          disp="$disp,gl=on"
-          gpu_dev="virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on"
-          gpu_extra=(--memfd-share)
-          ;;
-        *)
-          echo "boot.sh: --gpu-3d requested with non-GL display ($disp); falling back to 2D virtio-gpu-pci" >&2
-          ;;
-      esac
-    else
-      echo "boot.sh: host QEMU lacks virtio-gpu-gl-pci Venus support; falling back to 2D virtio-gpu-pci" >&2
-    fi
+    gpu=(--gpu-3d "xres=$w,yres=$h")
+    case "$disp" in
+      vnc=*) gpu+=(--display egl-headless --vnc "${disp#vnc=}") ;;
+      *) gpu+=(--display "$disp,gl=on") ;;
+    esac
+  else
+    echo "boot.sh: a machine without 3D graphics ($why)"
+    gpu=(--display "$disp" --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on")
   fi
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
@@ -128,7 +128,7 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
   "${qemu_env[@]+"${qemu_env[@]}"}" "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
-    --display "$disp" "${qemu_ready[@]+"${qemu_ready[@]}"}" "${gpu_extra[@]+"${gpu_extra[@]}"}" --vga none --device "$gpu_dev" --no-exit-device --smp 4 --timeout 86400 \
+    "${gpu[@]}" "${qemu_ready[@]+"${qemu_ready[@]}"}" --vga none --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \

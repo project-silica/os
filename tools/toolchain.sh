@@ -62,9 +62,12 @@ if [ "$SKIP_LLVM" = 0 ]; then
     -DLLVM_LINK_LLVM_DYLIB=ON \
     -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DLLVM_INCLUDE_BENCHMARKS=OFF \
-    -DLLVM_INCLUDE_TESTS=OFF
+    -DLLVM_INCLUDE_TESTS=ON \
+    -DCLANG_INCLUDE_TESTS=ON \
+    -DLLD_INCLUDE_TESTS=ON
   ninja -C "$LLVM_BUILD" -j"$JOBS" \
     install-clang install-clang-cpp install-clang-resource-headers install-lld \
+    install-libclang install-libclang-headers \
     install-LLVM install-llvm-headers install-llvm-config \
     install-llvm-ar install-llvm-ranlib install-llvm-nm install-llvm-objcopy \
     install-llvm-objdump install-llvm-readelf install-llvm-readobj \
@@ -76,15 +79,24 @@ fi
 CLANG_VER=$("$LLVM_PREFIX/bin/clang" -dumpversion | cut -d. -f1)
 CLANG_RES="$LLVM_PREFIX/lib/clang/$CLANG_VER"
 
+build_sysroot() {
+  (
+    cd "$MLIBC_SRC"
+    CARGO_TARGET_DIR="$WS/target/mlibc-tools" \
+      cargo run --release --offline --manifest-path tools/build-sysroot/Cargo.toml -- "$@"
+  )
+}
+
 echo "[toolchain] 2/4 building native compiler-rt builtins"
 for a in "${ARCHES[@]}"; do
   triple="$a-unknown-silica"
+  build_sysroot --arch "$a" --headers-only
   case "$a" in
-    x86_64) march="-march=x86-64-v3" ;;
-    aarch64) march="-march=armv8-a" ;;
+    x86_64) march="-march=x86-64-v3"; rt_args=() ;;
+    aarch64) march="-march=armv8-a -ffreestanding"; rt_args=(-DCOMPILER_RT_BAREMETAL_BUILD=ON) ;;
   esac
   rt_build="$WS/target/compiler-rt-$a"
-  cmake -G Ninja \
+  cmake --fresh -G Ninja \
     -S "$LLVM_SRC/compiler-rt/lib/builtins" \
     -B "$rt_build" \
     -DCMAKE_MODULE_PATH="$LLVM_SRC/silica/cmake" \
@@ -100,9 +112,10 @@ for a in "${ARCHES[@]}"; do
     -DCMAKE_AR="$LLVM_PREFIX/bin/llvm-ar" \
     -DCMAKE_RANLIB="$LLVM_PREFIX/bin/llvm-ranlib" \
     -DCMAKE_NM="$LLVM_PREFIX/bin/llvm-nm" \
-    -DCMAKE_C_FLAGS="$march -O2 -fPIC -ffreestanding" \
+    -DCMAKE_SYSROOT="$WS/target/sysroot-$triple" \
+    -DCMAKE_C_FLAGS="$march -O2 -fPIC" \
     -DCMAKE_ASM_FLAGS="$march -O2 -fPIC" \
-    -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+    "${rt_args[@]}" \
     -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
     -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
     -DCMAKE_INSTALL_PREFIX="$CLANG_RES"
@@ -111,11 +124,7 @@ done
 
 echo "[toolchain] 3/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"
 for a in "${ARCHES[@]}"; do
-  (
-    cd "$MLIBC_SRC"
-    CARGO_TARGET_DIR="$WS/target/mlibc-tools" \
-      cargo run --release --offline --manifest-path tools/build-sysroot/Cargo.toml -- --arch "$a" --with-cxx
-  )
+  build_sysroot --arch "$a" --with-cxx --check-abi "$RUST_SRC/library/std/src/sys/pal/silica/abi.rs"
 done
 
 if [ "$SKIP_RUST" = 0 ]; then

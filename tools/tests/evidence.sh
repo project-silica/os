@@ -50,6 +50,7 @@ cat "$RES"
 [ "$PLAN" = 1 ] && plan_summary
 units_summary
 EOF
+chmod +x "$OS/tools/drive.sh" # common.sh runs a tool again, by its path, in a scope of its own
 for r in "$OS" "$LIBR"; do gx -C "$r" init -q && gx -C "$r" add -A && gx -C "$r" commit -qm one; done
 echo x >"$WS/bootstrap.pins"; printf '/os/\n/lib/\n/target/\n' >"$WS/.gitignore"
 gx -C "$WS" init -q && gx -C "$WS" add -A && gx -C "$WS" commit -qm one

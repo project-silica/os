@@ -8,11 +8,14 @@
 #           [--nvme-disk <disk image>] [--nvme-props <k=v,...>] [--nvme-ns <k=v,...>]... [--drive <id>=<disk image>]...
 #           [--on '<extended regex>=<monitor command>']... [--type '<extended regex>=<text>']...
 #           [--console-port <file>] [--port-type '<extended regex>=<text>']...
-#           [--trace <QEMU trace event>]... [--vars <file>]
+#           [--trace <QEMU trace event>]... [--vars <file>] [--display <display>] [--vnc <address>] [--gpu-3d <props>]
 # The x86_64 machine has an IOMMU (Intel VT-d) and its boot disk does its
 # DMA through it, which is the machine Silica confines drivers on;
 # --no-iommu boots the machine without one. --device adds a device, --object
 # an object one may name (a backend: rng-random,id=zero,filename=/dev/zero).
+# --gpu-3d gives it the host's GPU (Vulkan, over virtio-gpu) with these
+# properties more (xres=1280,yres=800), for a --display that has OpenGL
+# (egl-headless; gtk,gl=on); --vnc shows what such a display does.
 # --maxcpus <n> has the firmware describe n processors, --smp of them present
 # (the rest hot-plug slots, listed but not enabled).
 # --cpu <model> boots an emulated processor of that model (TCG) instead of
@@ -94,15 +97,19 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vga|--ready)
+    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
     --arch) arch=$2; shift 2 ;;
     --display) display_arg=$2; shift 2 ;;
+    --vnc) devices+=(-vnc "$2"); shift 2 ;;
+    --gpu-3d)
+      gpu_3d=1 memfd_share=1
+      devices+=(-device "virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M,edid=on,disable-legacy=on,iommu_platform=on${2:+,$2}"); shift 2 ;;
     --vga) vga_arg=$2; shift 2 ;;
     --ready) ready=$2; shift 2 ;;
     --el2) el2=1; shift ;;
@@ -264,6 +271,11 @@ case "$arch" in
   *) die "unsupported architecture $arch" ;;
 esac
 command -v "$bin" >/dev/null || die "$bin is not installed (run tools/init.sh)"
+# The GPU's memory is the host's: the guest's word on how it is cached counts.
+if [ -n "$gpu_3d" ] && [[ "${accel[1]}" == q35,accel=kvm* ]]; then
+  accel[1]=${accel[1]/,accel=kvm/}
+  accel+=(-accel kvm,honor-guest-pat=on)
+fi
 if [ -n "$memfd_share" ]; then
   accel[1]+=",memory-backend=mem0"
   extra+=(-object "memory-backend-memfd,id=mem0,size=${mem}M,share=on")

@@ -33,7 +33,8 @@
 #                     The unit's own command is always one of its inputs.
 #   host:<name>       qemu-<arch> (the emulator, its firmware, whether it
 #                     has KVM), kani, actionlint, cpu (the processor model
-#                     and microcode, the host's kernel)
+#                     and microcode, the host's kernel), silica-<arch> (the
+#                     installed Silica compilers, C library and std for <arch>)
 #   env:<NAME>        a variable that changes what the unit does
 #   anything else     itself (a machine's options, a duration, a milestone)
 #
@@ -189,13 +190,18 @@ crate_hash() {
   printf '%s' "$out" | sha256sum | cut -c1-40
 }
 host_hash() {
-  local a f
+  local a f s
   case "$1" in
     qemu-*)
       a=${1#qemu-}; f=$(firmware_of "$a" code)
       { "qemu-system-$a" --version 2>/dev/null | head -n 1
         [ -n "$f" ] && sha256sum <"$f"
         [ "$a" = x86_64 ] && [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && echo kvm
+      } | sha256sum | cut -c1-40 ;;
+    silica-*)
+      a=${1#silica-}; s=$(rustc +silica-x86_64 --print sysroot 2>/dev/null)
+      { for f in "$WS/target/llvm-silica/bin/clang" "$WS"/target/llvm-silica/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
+        plain_hash "$s/lib/rustlib/$a-unknown-silica/lib"
       } | sha256sum | cut -c1-40 ;;
     kani) { cargo kani --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
     actionlint) { actionlint --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
