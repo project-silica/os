@@ -13,7 +13,9 @@
 # is installed stays installed), its screen is --resolution (1920x1080 unless
 # given), its GPU the host's where the host has one to share (--gpu-3d: or
 # fail; --gpu-2d: a plain display), and every signed bundle in target/bundles ($SILICA_BUNDLES) is
-# trusted and installed on it, servo's silica-browser.pkg among them.
+# trusted and installed on it, servo's silica-browser.pkg among them. Its first
+# boot is set up with the demo login: user silica, passphrase silica (typed
+# into the first-boot screen once the session manager says it is unset).
 # --bare-metal-image writes a production image (zero `harness`, DMAR RMRR
 # reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
@@ -86,9 +88,13 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     die "desktop image build failed (logs: $log*)"
   }
   [ -f "$vm/data.img" ] || "$gptdisk" "$vm/data.img" data 4096 >/dev/null || die "cannot make the data disk $vm/data.img"
+  # On a Wayland desktop the screen is QEMU's headless one, shown in a
+  # window of its own (vmview): QEMU's GTK window cannot show GL output there.
   disp="vnc=127.0.0.1:0"
   if [ -n "$vnc_addr" ]; then
     disp="vnc=$vnc_addr"
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    disp="view"
   elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'gtk'; then
     disp="gtk"
   elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'sdl'; then
@@ -108,32 +114,44 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     gpu=(--gpu-3d "xres=$w,yres=$h")
     case "$disp" in
       vnc=*) gpu+=(--display egl-headless --vnc "${disp#vnc=}") ;;
+      view) gpu+=(--display egl-headless --vnc "unix:$RUN/vnc.sock,lock-key-sync=off") ;;
       *) gpu+=(--display "$disp,gl=on") ;;
     esac
   else
     echo "boot.sh: a machine without 3D graphics ($why)"
-    gpu=(--display "$disp" --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on")
+    case "$disp" in
+      view) gpu=(--display none --vnc "unix:$RUN/vnc.sock,lock-key-sync=off") ;;
+      *) gpu=(--display "$disp") ;;
+    esac
+    gpu+=(--device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on")
   fi
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
   port=$(host_ports 1) || die "no free host port for remote management"
-  vmwin=""
+  vmwin="" vmview=""
   qemu_env=()
   qemu_ready=()
-  if [[ "$disp" == gtk* ]] && [ -n "${DISPLAY:-}" ]; then
+  if [ "$disp" = view ]; then
+    vmview=$(host_tool vmview "$log.vmview") || die "vmview did not build (log: $log.vmview)"
+    qemu_ready=(--ready "$RUN/vm.ready")
+  elif [[ "$disp" == gtk* ]] && [ -n "${DISPLAY:-}" ]; then
     vmwin=$(host_tool vmwindow "$log.vmwindow") || die "vmwindow did not build (log: $log.vmwindow)"
     qemu_env=(env "GDK_BACKEND=${GDK_BACKEND:-x11}")
     qemu_ready=(--ready "$RUN/vm.ready")
   fi
-  echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
+  echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (log in: user silica, passphrase silica)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
   "${qemu_env[@]+"${qemu_env[@]}"}" "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
     "${gpu[@]}" "${qemu_ready[@]+"${qemu_ready[@]}"}" --vga none --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
+    --type 'sessiond: ready \(configured.false=silica\nsilica\n' \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
     --net "user:$port-22" "${pass[@]+"${pass[@]}"}" --mem "$mem" &
   qemu=$!
+  if [ -n "$vmview" ]; then
+    "$vmview" "$RUN/vm.ready" "$RUN/vnc.sock" "Silica" &
+  fi
   if [ -n "$vmwin" ]; then
     "$vmwin" "$RUN/vm.ready" "$w" "$h" "$RUN/serial.log" &
   fi

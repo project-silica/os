@@ -497,8 +497,7 @@ while kill -0 "$pid" 2>/dev/null; do
     rule=${typing[$k]}
     if serial_has "$serial" -E "${rule%%=*}"; then
       unset "typing[$k]"
-      text=${rule#*=} enter=""
-      [ "${text: -2}" = '\n' ] && { text=${text%\\n}; enter=1; }
+      text=${rule#*=}
       # One monitor connection per command, a key every 15 ms held for 10:
       # QEMU's input queue sends each key's press and release in order (it
       # drops input past 100 queued events, which a key every 15 ms never
@@ -509,13 +508,14 @@ while kill -0 "$pid" 2>/dev/null; do
       ( cd "$RUN" && {
           for ((c = 0; c < ${#text}; c++)); do
             ch=${text:c:1}
+            [ "$ch${text:c+1:1}" = '\n' ] && { ch=ret; c=$((c + 1)); }
             case "$ch" in
+              ret) key=ret ;;
               [a-z0-9]) key=$ch ;; [A-Z]) key=shift-${ch,,} ;; ' ') key=spc ;; '-') key=minus ;; '.') key=dot ;;
               '/') key=slash ;; ':') key=shift-semicolon ;; '_') key=shift-minus ;; '@') key=shift-2 ;; *) continue ;;
             esac
             printf 'sendkey %s 10\n' "$key"; sleep 0.015
           done
-          [ -z "$enter" ] || printf 'sendkey ret 10\n'
           sleep 0.1
         } | timeout 30 socat -t1 - "UNIX-CONNECT:$mon" >/dev/null 2>&1 ) &
     fi
