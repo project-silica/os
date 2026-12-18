@@ -201,6 +201,7 @@ host_hash() {
     silica-*)
       a=${1#silica-}; s=$(rustc +silica-x86_64 --print sysroot 2>/dev/null)
       { for f in "$WS/target/llvm-silica/bin/clang" "$WS"/target/llvm-silica/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
+        plain_hash "$WS/target/sysroot-$a-unknown-silica"
         plain_hash "$s/lib/rustlib/$a-unknown-silica/lib"
       } | sha256sum | cut -c1-40 ;;
     kani) { cargo kani --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;

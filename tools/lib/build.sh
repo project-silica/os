@@ -163,7 +163,7 @@ build_hosted() {
   local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
   case $arch in
     x86_64) march=(-march=x86-64-v3) ;;
-    aarch64) march=(-march=armv8-a); link+=(--fix-cortex-a53-843419) ;;
+    aarch64) march=(-march=armv8-a -mno-outline-atomics); link+=(--fix-cortex-a53-843419) ;;
   esac
   local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
   if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
@@ -442,7 +442,7 @@ build_system_image_locked() {
     entries+=(--ramdisk-entry "$n=$f")
   done
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -517,7 +517,14 @@ build_system_image_locked() {
     local tmp; tmp=$(mktemp "$drivers.XXXXXX") || return 1
     { printf '%s\n' "$SYSTEM_DRIVERS"; cat "$sys/drivers.list"; } >"$tmp" && mv "$tmp" "$drivers" || { rm -f "$tmp"; return 1; }
   fi
-  entries+=(--ramdisk-entry "drivers=$drivers" --ramdisk-entry "services=$services")
+  local services_out=$services
+  if [ -n "${SYSTEM_SERVICES_EXTRA:-}" ]; then
+    [ -z "$profile_name" ] || { echo "a production image's services are its own: SYSTEM_SERVICES_EXTRA is for test images" >"$log"; return 1; }
+    services_out=$out/services-$(printf '%s' "$SYSTEM_SERVICES_EXTRA" | cksum | cut -d' ' -f1).list
+    local tmp; tmp=$(mktemp "$services_out.XXXXXX") || return 1
+    { cat "$services"; printf '%s\n' "$SYSTEM_SERVICES_EXTRA"; } >"$tmp" && mv "$tmp" "$services_out" || { rm -f "$tmp"; return 1; }
+  fi
+  entries+=(--ramdisk-entry "drivers=$drivers" --ramdisk-entry "services=$services_out")
   # Files provisioned for this machine ($SYSTEM_FILES: "<name>=<host file>"
   # words), as an installer would put them in its archive: a service
   # declared with `files=` is given them (the remote service's keys).
@@ -531,7 +538,7 @@ build_system_image_locked() {
   # apps, OS fonts, WebPKI CA certs, and runtime libs under the 128 MiB ceiling.
   local -a img_extra=()
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1

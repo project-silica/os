@@ -92,8 +92,8 @@ for a in "${ARCHES[@]}"; do
   triple="$a-unknown-silica"
   build_sysroot --arch "$a" --headers-only
   case "$a" in
-    x86_64) march="-march=x86-64-v3"; rt_args=() ;;
-    aarch64) march="-march=armv8-a -ffreestanding"; rt_args=(-DCOMPILER_RT_BAREMETAL_BUILD=ON) ;;
+    x86_64) march="-march=x86-64-v3" ;;
+    aarch64) march="-march=armv8-a" ;;
   esac
   rt_build="$WS/target/compiler-rt-$a"
   cmake --fresh -G Ninja \
@@ -115,7 +115,6 @@ for a in "${ARCHES[@]}"; do
     -DCMAKE_SYSROOT="$WS/target/sysroot-$triple" \
     -DCMAKE_C_FLAGS="$march -O2 -fPIC" \
     -DCMAKE_ASM_FLAGS="$march -O2 -fPIC" \
-    "${rt_args[@]}" \
     -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
     -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
     -DCMAKE_INSTALL_PREFIX="$CLANG_RES"

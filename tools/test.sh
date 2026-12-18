@@ -94,7 +94,7 @@ evidence_init
 SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
+  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_restart fs "
 # Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
 # pre-merge.yml on pull_request events only; push to main always runs all).
@@ -964,6 +964,7 @@ system_test() {
   # What is built outside the checkouts and put in the image.
   case "$t" in
     hosted) host+=(host:silica-x86_64) ;;
+    toolchain) host+=(host:silica-x86_64 "file:$WS/mlibc/tests/silica") ;;
     gpu_e2e|gpu_software) host+=("file:$WS/target/gpu-dist") ;;
   esac
   case "$t" in
@@ -1024,6 +1025,7 @@ guests() {
       # Programs built for other systems, where the thread pointer is
       # TPIDR_EL0 and thread-local data lies above it.
       unit any system.aarch64/hosted "${GIN[@]}" host:silica-aarch64 -- run_hosted aarch64 system.aarch64
+      unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64
       unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
     fi
     # aarch64's in-OS tests run under --arch all / --deep / --only aarch64.
@@ -1061,12 +1063,20 @@ if [ "${#guests[@]}" -gt 0 ]; then
         done
       fi
       # The system image's own tests, by name.
-      case " ${SYSTEM_TESTS[*]} desktop_virtio faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [ "$guest" = systest ]; then
             [ "$PHASE" = rest ] && { gin x86_64 system; unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64; }
-          else system_test "$guest"; fi
+          elif [ "$guest" = toolchain_aarch64 ]; then
+            [ "$PHASE" = rest ] && { gin aarch64 system; unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64; }
+          else
+            system_test "$guest"
+            if [ "$guest" = toolchain ] && [ "$arch_scope" = all ] && [ "$PHASE" = rest ]; then
+              gin aarch64 system
+              unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64
+            fi
+          fi
           continue ;;
       esac
       # The boot matrix, the processor models and the boots that must fail,
