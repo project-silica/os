@@ -292,6 +292,11 @@ struct View {
     seat_version: u32,
     pointer: Option<u32>,
     keyboard: Option<u32>,
+    /// The surface the pointer shows, its shape (buffer, hotspot), and the
+    /// serial of the pointer's entering the window, which shows it.
+    cursor_surface: u32,
+    cursor: Option<(u32, i32, i32)>,
+    enter_serial: Option<u32>,
     input: Input,
     vnc: Arc<Mutex<UnixStream>>,
     monitor: PathBuf,
@@ -395,6 +400,70 @@ impl View {
         self.send(self.toplevel, 7, &[Arg::I(w as i32), Arg::I(h as i32)]);
         self.send(self.toplevel, 8, &[Arg::I(w as i32), Arg::I(h as i32)]);
         self.file = Some(file);
+        self.wl.flush()
+    }
+
+    /// A new shape for the pointer, from the machine. Each shape gets memory
+    /// of its own, which the compositor holds once the buffer exists.
+    fn set_cursor(&mut self, hx: u32, hy: u32, w: u32, h: u32, argb: &[u8]) -> io::Result<()> {
+        let old = self.cursor.take();
+        if w > 0 && h > 0 {
+            let dir = env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(env::temp_dir);
+            let path = dir.join(format!("silica-vmview-cursor-{}-{}", std::process::id(), self.wl.next));
+            let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+            let _ = fs::remove_file(&path);
+            file.write_all_at(argb, 0)?;
+            let pool = self.new_obj(Obj::Other);
+            self.send(
+                self.shm,
+                0,
+                &[Arg::U(pool), Arg::Fd(file.as_raw_fd()), Arg::I(argb.len() as i32)],
+            );
+            let buf = self.new_obj(Obj::Other);
+            // wl_shm_pool.create_buffer: ARGB8888 (format 0); then the pool goes.
+            self.send(
+                pool,
+                0,
+                &[
+                    Arg::U(buf),
+                    Arg::I(0),
+                    Arg::I(w as i32),
+                    Arg::I(h as i32),
+                    Arg::I(w as i32 * 4),
+                    Arg::U(0),
+                ],
+            );
+            self.send(pool, 1, &[]);
+            let surface = self.cursor_surface;
+            self.send(surface, 1, &[Arg::U(buf), Arg::I(0), Arg::I(0)]);
+            self.send(surface, 9, &[Arg::I(0), Arg::I(0), Arg::I(w as i32), Arg::I(h as i32)]);
+            self.send(surface, 6, &[]);
+            self.cursor = Some((buf, hx as i32, hy as i32));
+            // The descriptor goes with this flush, before the file closes.
+            self.wl.flush()?;
+        }
+        if let Some((buf, _, _)) = old {
+            self.send(buf, 0, &[]);
+        }
+        match self.pointer {
+            Some(pointer) => self.show_cursor(pointer),
+            None => self.wl.flush(),
+        }
+    }
+
+    /// Shows the machine's pointer shape while the pointer is in the window
+    /// (no shape: the machine hides its pointer).
+    fn show_cursor(&mut self, pointer: u32) -> io::Result<()> {
+        let Some(serial) = self.enter_serial else {
+            return self.wl.flush();
+        };
+        let (surface, hx, hy) = match self.cursor {
+            Some((_, hx, hy)) => (self.cursor_surface, hx, hy),
+            None => (0, 0, 0),
+        };
+        self.send(pointer, 0, &[Arg::U(serial), Arg::U(surface), Arg::I(hx), Arg::I(hy)]);
         self.wl.flush()
     }
 
@@ -547,16 +616,18 @@ impl View {
         };
         let p = &mut self.input;
         match op {
-            // enter: hide the host's cursor; the machine draws its own.
+            // enter: the pointer takes the machine's shape.
             0 => {
                 let serial = a.u();
                 let _surface = a.u();
                 let (x, y) = (a.f(), a.f());
                 (p.x, p.y) = place(x, y);
-                self.wl.send(obj, 0, &[Arg::U(serial), Arg::U(0), Arg::I(0), Arg::I(0)]);
-                self.wl.flush()?;
-                send_pointer(&self.vnc, p.buttons, p.x, p.y)?;
+                let (buttons, px, py) = (p.buttons, p.x, p.y);
+                self.enter_serial = Some(serial);
+                self.show_cursor(obj)?;
+                send_pointer(&self.vnc, buttons, px, py)?;
             }
+            1 => self.enter_serial = None,
             2 => {
                 let _time = a.u();
                 let (x, y) = (a.f(), a.f());
@@ -814,8 +885,10 @@ fn rfb_handshake<S: Read + Write>(s: &mut S) -> io::Result<(u32, u32)> {
     // 32 bits a pixel, little-endian, red at bit 16: BGRX in memory, which is
     // Wayland's XRGB8888.
     s.write_all(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])?;
-    // Raw, CopyRect, DesktopSize (-223), QEMU extended key events (-258).
-    let encodings: [i32; 4] = [0, 1, -223, -258];
+    // Raw, CopyRect, DesktopSize (-223), QEMU extended key events (-258), and
+    // the pointer's shape (Cursor, -239): the machine's pointer is a plane of
+    // its own, not in the screen's pixels, and is drawn as the host's pointer.
+    let encodings: [i32; 5] = [0, 1, -223, -258, -239];
     let mut m = vec![2u8, 0];
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -829,6 +902,26 @@ enum Update {
     Raw(Rect, Vec<u8>),
     Copy(Rect, u32, u32),
     Size(u32, u32),
+    /// The machine's pointer: hotspot, size, premultiplied ARGB8888.
+    Cursor(u32, u32, u32, u32, Vec<u8>),
+}
+
+/// The RFB cursor (pixels in this window's BGRX format, and a bitmask of
+/// those shown, rows padded to bytes) as premultiplied ARGB8888.
+fn cursor_argb(w: u32, h: u32, px: &[u8], mask: &[u8]) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let row = w.div_ceil(8);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * row + x / 8] & (0x80 >> (x % 8)) != 0 {
+                let i = (y * w + x) * 4;
+                out[i..i + 3].copy_from_slice(&px[i..i + 3]);
+                out[i + 3] = 255;
+            }
+        }
+    }
+    out
 }
 
 /// Reads one server message; `Ok(None)` for those that change nothing shown.
@@ -854,6 +947,12 @@ fn read_message<R: Read>(r: &mut R) -> io::Result<Option<Vec<Update>>> {
                     }
                     -223 => out.push(Update::Size(w.into(), h.into())),
                     -258 => {}
+                    -239 => {
+                        let px = read_n(r, usize::from(w) * usize::from(h) * 4)?;
+                        let mask = read_n(r, usize::from(w).div_ceil(8) * usize::from(h))?;
+                        let argb = cursor_argb(w.into(), h.into(), &px, &mask);
+                        out.push(Update::Cursor(x.into(), y.into(), w.into(), h.into(), argb));
+                    }
                     e => {
                         return Err(io::Error::other(format!(
                             "VNC sent encoding {e}, which was not asked for"
@@ -912,6 +1011,7 @@ fn vnc_loop(mut rd: BufReader<UnixStream>, view: Arc<Mutex<View>>) -> io::Result
                     v.damage = vec![Rect { x: 0, y: 0, w, h }];
                     v.make_buffers()?;
                 }
+                Update::Cursor(hx, hy, w, h, argb) => v.set_cursor(hx, hy, w, h, &argb)?,
             }
         }
         v.present()?;
@@ -1033,6 +1133,9 @@ fn run() -> Result<(), String> {
         seat_version: 0,
         pointer: None,
         keyboard: None,
+        cursor_surface: 0,
+        cursor: None,
+        enter_serial: None,
         input: Input::default(),
         vnc: Arc::new(Mutex::new(vnc)),
         monitor,
@@ -1068,6 +1171,9 @@ fn run() -> Result<(), String> {
         v.surface = v.new_obj(Obj::Other);
         let (compositor, surface) = (v.compositor, v.surface);
         v.send(compositor, 0, &[Arg::U(surface)]);
+        v.cursor_surface = v.new_obj(Obj::Other);
+        let cursor_surface = v.cursor_surface;
+        v.send(compositor, 0, &[Arg::U(cursor_surface)]);
         v.xdg_surface = v.new_obj(Obj::XdgSurface);
         let xdg_surface = v.xdg_surface;
         v.send(wm, 2, &[Arg::U(xdg_surface), Arg::U(surface)]);
@@ -1206,6 +1312,20 @@ mod tests {
         assert!(
             read_message(&mut &bad[..]).is_err(),
             "an encoding not asked for is an error"
+        );
+    }
+
+    #[test]
+    fn the_pointer_shape_keeps_only_its_masked_pixels() {
+        let mut m = vec![0u8, 0, 0, 1];
+        // a 2x1 cursor, hotspot (1, 0): one pixel shown (mask 0b1000_0000)
+        m.extend_from_slice(&[0, 1, 0, 0, 0, 2, 0, 1]);
+        m.extend_from_slice(&(-239i32).to_be_bytes());
+        m.extend_from_slice(&[10, 20, 30, 0, 40, 50, 60, 0, 0x80]);
+        let u = read_message(&mut &m[..]).unwrap().unwrap();
+        assert!(
+            matches!(&u[0], Update::Cursor(1, 0, 2, 1, argb) if argb == &[10, 20, 30, 255, 0, 0, 0, 0]),
+            "the shown pixel is opaque, the other clear"
         );
     }
 }

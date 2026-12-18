@@ -13,7 +13,9 @@
 # is installed stays installed), its screen is --resolution (1920x1080 unless
 # given), its GPU the host's where the host has one to share (--gpu-3d: or
 # fail; --gpu-2d: a plain display), and every signed bundle in target/bundles ($SILICA_BUNDLES) is
-# trusted and installed on it, servo's silica-browser.pkg among them.
+# trusted and installed on it, servo's silica-browser.pkg among them. Its first
+# boot is set up with the demo login: user silica, passphrase silica (typed
+# into the first-boot screen once the session manager says it is unset).
 # --bare-metal-image writes a production image (zero `harness`, DMAR RMRR
 # reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
@@ -137,11 +139,12 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     qemu_env=(env "GDK_BACKEND=${GDK_BACKEND:-x11}")
     qemu_ready=(--ready "$RUN/vm.ready")
   fi
-  echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (user silica; the first boot asks for its passphrase)"
+  echo "SILICA DESKTOP VM: display=$disp ${w}x${h}, ${mem} MiB, kept in $vm (log in: user silica, passphrase silica)"
   case "$disp" in vnc=*) echo "  Connect VNC viewer to ${disp#vnc=} (port 5900 for :0)" ;; esac
   "${qemu_env[@]+"${qemu_env[@]}"}" "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$RUN/serial.log" \
     "${gpu[@]}" "${qemu_ready[@]+"${qemu_ready[@]}"}" --vga none --no-exit-device --smp 4 --timeout 86400 \
     --vars "$vm/vars.fd" --disk "$vm/data.img" \
+    --type 'sessiond: ready \(configured.false=silica\nsilica\n' \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
     --net "user:$port-22" "${pass[@]+"${pass[@]}"}" --mem "$mem" &
