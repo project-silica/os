@@ -86,9 +86,13 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     die "desktop image build failed (logs: $log*)"
   }
   [ -f "$vm/data.img" ] || "$gptdisk" "$vm/data.img" data 4096 >/dev/null || die "cannot make the data disk $vm/data.img"
+  # On a Wayland desktop the screen is QEMU's headless one, shown in a
+  # window of its own (vmview): QEMU's GTK window cannot show GL output there.
   disp="vnc=127.0.0.1:0"
   if [ -n "$vnc_addr" ]; then
     disp="vnc=$vnc_addr"
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    disp="view"
   elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'gtk'; then
     disp="gtk"
   elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'sdl'; then
@@ -108,19 +112,27 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     gpu=(--gpu-3d "xres=$w,yres=$h")
     case "$disp" in
       vnc=*) gpu+=(--display egl-headless --vnc "${disp#vnc=}") ;;
+      view) gpu+=(--display egl-headless --vnc "unix:$RUN/vnc.sock,lock-key-sync=off") ;;
       *) gpu+=(--display "$disp,gl=on") ;;
     esac
   else
     echo "boot.sh: a machine without 3D graphics ($why)"
-    gpu=(--display "$disp" --device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on")
+    case "$disp" in
+      view) gpu=(--display none --vnc "unix:$RUN/vnc.sock,lock-key-sync=off") ;;
+      *) gpu=(--display "$disp") ;;
+    esac
+    gpu+=(--device "virtio-gpu-pci,xres=$w,yres=$h,edid=on,disable-legacy=on,iommu_platform=on")
   fi
   mem=4096
   for ((i = 0; i < ${#pass[@]}; i++)); do [ "${pass[i]}" = --mem ] && mem=${pass[i + 1]}; done
   port=$(host_ports 1) || die "no free host port for remote management"
-  vmwin=""
+  vmwin="" vmview=""
   qemu_env=()
   qemu_ready=()
-  if [[ "$disp" == gtk* ]] && [ -n "${DISPLAY:-}" ]; then
+  if [ "$disp" = view ]; then
+    vmview=$(host_tool vmview "$log.vmview") || die "vmview did not build (log: $log.vmview)"
+    qemu_ready=(--ready "$RUN/vm.ready")
+  elif [[ "$disp" == gtk* ]] && [ -n "${DISPLAY:-}" ]; then
     vmwin=$(host_tool vmwindow "$log.vmwindow") || die "vmwindow did not build (log: $log.vmwindow)"
     qemu_env=(env "GDK_BACKEND=${GDK_BACKEND:-x11}")
     qemu_ready=(--ready "$RUN/vm.ready")
@@ -134,6 +146,9 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
     --net "user:$port-22" "${pass[@]+"${pass[@]}"}" --mem "$mem" &
   qemu=$!
+  if [ -n "$vmview" ]; then
+    "$vmview" "$RUN/vm.ready" "$RUN/vnc.sock" "Silica" &
+  fi
   if [ -n "$vmwin" ]; then
     "$vmwin" "$RUN/vm.ready" "$w" "$h" "$RUN/serial.log" &
   fi
