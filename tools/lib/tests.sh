@@ -1039,6 +1039,236 @@ run_hosted() {
   rm -rf "$dir"
 }
 
+# Little-endian binary integer emitters for packing test bundles without
+# disallowed host scripting runtimes.
+tc_le32() {
+  local v=$1
+  printf "\\x$(printf '%02x' $((v & 255)))\\x$(printf '%02x' $(((v >> 8) & 255)))\\x$(printf '%02x' $(((v >> 16) & 255)))\\x$(printf '%02x' $(((v >> 24) & 255)))"
+}
+tc_le64() {
+  local v=$1
+  tc_le32 $((v & 0xffffffff))
+  tc_le32 $(((v >> 32) & 0xffffffff))
+}
+tc_pack_bundle() {
+  local out=$1; shift
+  {
+    tc_le32 $#
+    local spec name path sz
+    for spec in "$@"; do
+      name=${spec%%=*}
+      path=${spec#*=}
+      sz=$(stat -c %s "$path") || return 1
+      tc_le32 "${#name}"
+      printf '%s' "$name"
+      tc_le64 "$sz"
+      cat "$path" || return 1
+    done
+  } >"$out"
+}
+
+# run_toolchain <arch> <suite>: end-to-end verification of Silica's first-class
+# C and C++ toolchain (Clang, LLD, compiler-rt, libunwind, libc++abi, libc++,
+# ld-silica.so, mlibc, and CMake). Runs host identity/search-path/CMake/ELF
+# checks, then boots unmodified Silica in QEMU to execute Dynamic PIE C++20,
+# Static PIE C11, and zero-capability C++ programs against live FS grants +
+# revocation, silica.pkg.Loader + dlopen + W^X rejection, TCP/UDP/DNS, JIT
+# RW->RX, threads, TLS, C++ exceptions, and Silica fault handling.
+run_toolchain() {
+  local arch=$1 suite=$2 log dir sysroot cc cxx readelf strip tsrc
+  cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
+  cxx=${SILICA_CXX:-$WS/target/llvm-silica/bin/clang++}
+  readelf=$WS/target/llvm-silica/bin/llvm-readelf
+  strip=$WS/target/llvm-silica/bin/llvm-strip
+  sysroot=$WS/target/sysroot-$arch-unknown-silica
+  tsrc=$WS/mlibc/tests/silica
+  if [ ! -x "$cc" ] || [ ! -x "$cxx" ] || [ ! -d "$sysroot/lib" ] || [ ! -d "$tsrc" ]; then
+    if [ -z "${CI:-}" ]; then
+      record fail "$suite" toolchain "native Silica C/C++ toolchain or sysroot for $arch not installed (run ./tools/toolchain.sh --arch all)"
+      return 1
+    fi
+    record skip "$suite" toolchain "native Silica C/C++ toolchain or sysroot for $arch not installed"
+    return 0
+  fi
+
+  log=$(logfile "$suite" build.toolchain)
+  : >"$log"
+  dir=${UNIT_DIR:-$RUN}/toolchain-$arch; rm -rf "$dir"; mkdir -p "$dir"
+
+  # 1. Predefined macro purity across all Silica triples (C and C++).
+  local m_ok=1 ta lang defs
+  for ta in x86_64 aarch64 riscv64; do
+    for lang in c c++; do
+      local tool=$cc; [ "$lang" = c++ ] && tool=$cxx
+      defs=$("$tool" --target="$ta-unknown-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
+      grep -qx '#define __silica__ 1' <<<"$defs" || { echo "missing __silica__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
+      grep -qx '#define __ELF__ 1' <<<"$defs" || { echo "missing __ELF__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
+      if grep -qE '^#define (__linux__|linux|__linux|__gnu_linux__|__unix__|unix|__unix|_GNU_SOURCE)\b' <<<"$defs"; then
+        echo "forbidden macro ($ta $lang): $(grep -E '^#define (__linux__|linux|__linux|__gnu_linux__|__unix__|unix|__unix|_GNU_SOURCE)\b' <<<"$defs")" >>"$log"
+        m_ok=0; break 2
+      fi
+    done
+  done
+  if [ "$m_ok" = 1 ]; then record pass "$suite" toolchain_macros
+  else record fail "$suite" toolchain_macros "predefined macro purity failed (log: $log)"; fi
+
+  # 2. Header search path purity (no /usr/* or host LLVM include fallback).
+  local sp
+  sp=$("$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -E -v -x c++ /dev/null 2>&1 >/dev/null)
+  if grep -qF "$sysroot/include/c++/v1" <<<"$sp" \
+     && grep -qF "$sysroot/include" <<<"$sp" \
+     && ! grep -qE '^[[:space:]]+/usr/' <<<"$sp" \
+     && ! grep -qF "$WS/target/llvm-silica/include" <<<"$sp"; then
+    record pass "$suite" toolchain_search_paths
+  else
+    printf '%s\n' "$sp" >>"$log"
+    record fail "$suite" toolchain_search_paths "header search path leak or missing sysroot path (log: $log)"
+  fi
+
+  # 3. CMake cross-configure + build using llvm-project/silica/cmake/silica-$arch.cmake.
+  local cm_ok=0
+  if command -v cmake >/dev/null 2>&1 && [ -f "$WS/llvm-project/silica/cmake/silica-$arch.cmake" ]; then
+    mkdir -p "$dir/cm-src" "$dir/cm-bld"
+    cat >"$dir/cm-src/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(silica_cmake_probe LANGUAGES C CXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Silica")
+  message(FATAL_ERROR "CMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}, expected Silica")
+endif()
+if(NOT SILICA)
+  message(FATAL_ERROR "SILICA variable is not set")
+endif()
+if(UNIX)
+  message(FATAL_ERROR "UNIX must not be true on Silica")
+endif()
+if(LINUX)
+  message(FATAL_ERROR "LINUX must not be true on Silica")
+endif()
+add_executable(probe main.cpp)
+EOF
+    cat >"$dir/cm-src/main.cpp" <<'EOF'
+#if !defined(__silica__) || defined(__linux__) || defined(__unix__)
+#error "bad macros"
+#endif
+#include <iostream>
+int main() { std::cout << "ok\n"; return 0; }
+EOF
+    if cmake -S "$dir/cm-src" -B "$dir/cm-bld" -G Ninja \
+         -DCMAKE_TOOLCHAIN_FILE="$WS/llvm-project/silica/cmake/silica-$arch.cmake" \
+         -DSILICA_LLVM_BIN="$WS/target/llvm-silica/bin" \
+         -DSILICA_SYSROOT="$sysroot" >>"$log" 2>&1 \
+       && cmake --build "$dir/cm-bld" >>"$log" 2>&1 \
+       && [ -f "$dir/cm-bld/probe" ]; then
+      cm_ok=1
+    fi
+  fi
+  if [ "$cm_ok" = 1 ]; then record pass "$suite" toolchain_cmake
+  else record fail "$suite" toolchain_cmake "CMake Silica cross-build failed (log: $log)"; fi
+
+  # 4. Compile guest test suite directly to <arch>-unknown-silica.
+  local b_ok=1
+  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -shared -fPIC \
+    "$tsrc/libplugin.cpp" -o "$dir/libplugin.so" >>"$log" 2>&1 || b_ok=0
+  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
+    "$tsrc/libdirplugin.c" -o "$dir/libdirplugin.so" >>"$log" 2>&1 || b_ok=0
+  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 \
+    "$tsrc/test_cxx20.cpp" -o "$dir/test-cxx-dyn" >>"$log" 2>&1 || b_ok=0
+  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
+    "$tsrc/test_c11.c" -o "$dir/test-c-static-pie" >>"$log" 2>&1 || b_ok=0
+  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+    "$tsrc/test_zero_cap.cpp" -o "$dir/test-zero-cap" >>"$log" 2>&1 || b_ok=0
+  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+    "$tsrc/toolchaincheck.cpp" -o "$dir/toolchaincheck" >>"$log" 2>&1 || b_ok=0
+  if [ "$b_ok" != 1 ]; then
+    record fail "$suite" toolchain_build "compiling Silica C/C++ test suite failed: $(first_error "$log") (log: $log)"
+    rm -rf "$dir"
+    return 1
+  fi
+  record pass "$suite" toolchain_build
+
+  # 5. ELF identity & security hardening verification.
+  local elf_ok=1 f h l d
+  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so"; do
+    h=$("$readelf" -h "$f" 2>>"$log")
+    l=$("$readelf" -lW "$f" 2>>"$log")
+    d=$("$readelf" -d "$f" 2>>"$log")
+    grep -q 'OS/ABI:[[:space:]]*UNIX - System V' <<<"$h" || { echo "$f: bad OS/ABI" >>"$log"; elf_ok=0; }
+    grep -q 'Type:[[:space:]]*DYN' <<<"$h" || { echo "$f: not DYN/PIE" >>"$log"; elf_ok=0; }
+    grep -q 'GNU_RELRO' <<<"$l" || { echo "$f: missing GNU_RELRO" >>"$log"; elf_ok=0; }
+    if [ "$f" != "$dir/test-c-static-pie" ]; then
+      grep -q 'BIND_NOW' <<<"$d" || { echo "$f: missing BIND_NOW" >>"$log"; elf_ok=0; }
+    fi
+    if grep -qE 'LOAD.*RWE' <<<"$l"; then echo "$f: W+X LOAD segment" >>"$log"; elf_ok=0; fi
+    if grep -qE 'GNU_STACK.*E' <<<"$l"; then echo "$f: executable GNU_STACK" >>"$log"; elf_ok=0; fi
+    if grep -qE '\(NEEDED\).*lib(m|pthread|dl|rt|atomic)\.so' <<<"$d"; then
+      echo "$f: dummy NEEDED library" >>"$log"; elf_ok=0
+    fi
+  done
+  "$readelf" -lW "$dir/test-cxx-dyn" | grep -q 'Requesting program interpreter: ld-silica.so' \
+    || { echo "test-cxx-dyn: bad PT_INTERP" >>"$log"; elf_ok=0; }
+  if "$readelf" -lW "$dir/test-c-static-pie" | grep -q 'INTERP'; then
+    echo "test-c-static-pie: unexpected PT_INTERP" >>"$log"; elf_ok=0
+  fi
+  if [ "$elf_ok" = 1 ]; then record pass "$suite" toolchain_elf
+  else record fail "$suite" toolchain_elf "ELF identity/hardening verification failed (log: $log)"; fi
+
+  # 6. Strip artifacts, pack bundle, build test image (zero OS changes), boot QEMU.
+  mkdir -p "$dir/strip"
+  local bin
+  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck; do
+    "$strip" --strip-debug -o "$dir/strip/$bin" "$dir/$bin" >>"$log" 2>&1 || cp "$dir/$bin" "$dir/strip/$bin"
+  done
+  for bin in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
+    "$strip" --strip-debug -o "$dir/strip/$bin" "$(readlink -f "$sysroot/lib/$bin")" >>"$log" 2>&1 \
+      || cp "$(readlink -f "$sysroot/lib/$bin")" "$dir/strip/$bin"
+  done
+  tc_pack_bundle "$dir/toolchain-bundle" \
+    "test-cxx-dyn=$dir/strip/test-cxx-dyn" \
+    "test-c-static-pie=$dir/strip/test-c-static-pie" \
+    "test-zero-cap=$dir/strip/test-zero-cap" \
+    "ld-silica.so=$dir/strip/ld-silica.so" \
+    "libc.so=$dir/strip/libc.so" \
+    "libunwind.so.1=$dir/strip/libunwind.so.1" \
+    "libc++abi.so.1=$dir/strip/libc++abi.so.1" \
+    "libc++.so.1=$dir/strip/libc++.so.1" \
+    "libplugin.so=$dir/strip/libplugin.so" \
+    "libdirplugin.so=$dir/strip/libdirplugin.so" || {
+      record fail "$suite" toolchain "failed to pack toolchain-bundle"
+      rm -rf "$dir"
+      return 1
+    }
+
+  local img gptdisk disk serial text name svc_line
+  svc_line="toolchaincheck program=toolchaincheck memory=27 needs=silica.fs.Directory:read+write+create+delete,silica.net.Tcp:loopback-listen+connect+udp+dns start=check:toolchain files=toolchain-bundle"
+  img=$(SYSTEM_SERVICES_EXTRA="$svc_line" \
+        SYSTEM_FILES="toolchaincheck=$dir/strip/toolchaincheck toolchain-bundle=$dir/toolchain-bundle" \
+        build_system_image "$arch" "$log.img" "checks=toolchain") || {
+    record fail "$suite" toolchain "image build failed: $(first_error "$log.img") (log: $log.img)"
+    rm -rf "$dir"
+    return 1
+  }
+  gptdisk=$(host_tool gptdisk "$log.gpt") || {
+    record fail "$suite" toolchain "gptdisk did not build: $(first_error "$log.gpt")"
+    rm -rf "$dir"
+    return 1
+  }
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" toolchain "gptdisk failed"; rm -rf "$dir"; return 1; }
+  serial=$(logfile "$suite" toolchain)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" \
+    --smp 2 --mem 512 --net user --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
+    --until '^toolchaincheck: done$' >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in cxx_dyn c_static_pie zero_cap; do
+    if grep -qx "TEST toolchain.$name PASS" <<<"$text" && ! grep -q '^PANIC' <<<"$text"; then
+      record pass "$suite" "toolchain_$name"
+    else
+      record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(ERROR|PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"
+    fi
+  done
+  rm -rf "$dir"
+}
+
 # run_wasi <arch> <suite>: WebAssembly programs on the WASI host
 # (spec/MILESTONES.md M5-07): wasicheck starts system/wasi with each module
 # and nothing but what it grants. wasi-files, in a sandbox of two

@@ -89,6 +89,21 @@ scan_forbidden 'another system'"'"'s macro (-D__linux__ / -D_*_SOURCE)' \
   '-D__linux__|-D__unix__|-D_(GNU|DEFAULT|BSD|XOPEN|POSIX_C)_SOURCE' \
   "${USERLAND_TOOLS[@]}"
 
+# 4a2. No #define _GNU_SOURCE in Silica's own toolchain or C library sysdeps/builders.
+scan_forbidden 'another system'"'"'s macro (#define _GNU_SOURCE)' \
+  '#define[[:space:]]+_GNU_SOURCE' \
+  "$O/tools/toolchain.sh" "$WS/mlibc/tools" "$WS/mlibc/sysdeps/silica" "$WS/llvm-project/silica"
+
+# 4b. No baremetal compiler-rt workaround in Silica toolchain builds.
+scan_forbidden 'baremetal compiler-rt workaround (COMPILER_RT_BAREMETAL_BUILD)' \
+  'COMPILER_RT_BAREMETAL_BUILD' \
+  "$O/tools/toolchain.sh" "$WS/llvm-project/silica"
+
+# 4c. No ambient Linux/Unix device or config paths in Silica sysdeps or toolchain files.
+scan_forbidden 'ambient Linux/Unix path in Silica sysdeps/toolchain' \
+  '/etc/(hosts|resolv\.conf|passwd|group|protocols|services|localtime)|/dev/(urandom|ptmx|shm|tty|null)|/proc/self' \
+  "$WS/mlibc/sysdeps/silica" "$WS/llvm-project/silica"
+
 # 4a. Silica's C library has Silica's ABI: its headers are its own files.
 borrowed=$(find "$WS/mlibc/sysdeps/silica/include" -type l -printf '%P -> %l\n' 2>/dev/null || true)
 if [ -n "$borrowed" ]; then
