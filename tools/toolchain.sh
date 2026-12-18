@@ -178,13 +178,21 @@ EOF
   STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
   mkdir -p "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin"
   ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+  rustup toolchain link silica-x86_64 "$STAGE1"
+fi
+
+# The C library Rust programs link is the toolchain's own copy of the
+# sysroot's: it is replaced whenever the sysroot is built, with --skip-rust
+# too, or they would go on linking the one from before.
+STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
+if [ -d "$STAGE1/lib/rustlib" ]; then
   for a in "${ARCHES[@]}"; do
     sc="$STAGE1/lib/rustlib/$a-unknown-silica/lib/self-contained"
+    [ -d "$STAGE1/lib/rustlib/$a-unknown-silica" ] || continue
     mkdir -p "$sc"
     rm -rf "${sc:?}"/*
     cp -a "$WS/target/sysroot-$a-unknown-silica/lib/"{crt1.o,rcrt1.o,Scrt1.o,crti.o,crtn.o,ld-silica.so,libc.a,libc.so,libunwind.a,libunwind.so*,libc++abi.a,libc++abi.so*,libc++.a,libc++.so*} "$sc/"
   done
-  rustup toolchain link silica-x86_64 "$STAGE1"
 fi
 
 "$TOOLS/check-target-purity.sh"
