@@ -3795,7 +3795,7 @@ run_desktop() {
     record fail "$suite" desktop "production desktop.img build failed: $(first_error "$log.prod") (log: $log.prod)"
     return 1
   }
-  if grep -qx 'desktopcheck' "$dimg.entries" || grep -qx 'devcheck' "$dimg.entries"; then
+  if grep -qx 'desktopcheck' "$dimg.entries" || grep -qx 'devcheck' "$dimg.entries" || grep -qx 'browsercheck' "$dimg.entries"; then
     record fail "$suite" desktop "production desktop.img contains check binaries"
     return 1
   fi
@@ -3844,5 +3844,47 @@ run_desktop() {
   fi
   if [ "$rc" != 0 ] || grep -q '^ERROR:' <<<"$text"; then
     record fail "$suite" desktop "desktopcheck did not finish cleanly (exit status $rc) (serial: $serial)"
+  fi
+}
+
+# run_browser_foundations <arch> <suite>: End-to-end verification of Silica's
+# pre-browser foundations on SMP QEMU/KVM with virtio-gpu, virtio-blk, and
+# virtio-net (CPU feature handoff, ThreadControl PI, CapSpace Grow + ThreadRegs
+# SLMD minidump, focus-gated lazy multi-MIME clipboard + privacy HUD, RO shared
+# + SQLite byte-range file locks + map_ro, UDP GSO/path_mtu + RFC 7858 DoT, and
+# sessiond active readiness).
+run_browser_foundations() {
+  local arch=$1 suite=$2 log img serial rc text c pass_re gptdisk disk dir
+  log=$(logfile "$suite" build.browser_foundations)
+  img=$(build_system_image "$arch" "$log" "desktop=1 checks=browser off=console,shell") || {
+    record fail "$suite" browser_foundations "image build failed: $(first_error "$log") (log: $log)"
+    return 1
+  }
+  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" browser_foundations "gptdisk did not build"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/browser_foundations; rm -rf "$dir"; mkdir -p "$dir"
+  disk=$dir/data.img
+  "$gptdisk" "$disk" data 64 || { record fail "$suite" browser_foundations "gptdisk failed"; return 1; }
+  serial=$(logfile "$suite" browser_foundations)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 4 --mem 768 \
+    --vga none --device virtio-gpu-pci,xres=1280,yres=800,disable-legacy=on,iommu_platform=on \
+    --timeout "${SILICA_QEMU_TIMEOUT:-120}" \
+    --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
+    --audiodev none,id=snd0 --device ich9-intel-hda --device hda-duplex,audiodev=snd0 \
+    --net user >"$serial.qemu" 2>&1
+  rc=$?
+  rm -rf "$dir"
+  text=$(tr -d '\r\0' <"$serial")
+  for c in cpu_features_pi grow_and_minidump lazy_clipboard_hud fs_locks_map_ro net_gso_pmtu_dot session_active; do
+    pass_re="^TEST browser\\.${c} PASS\$"
+    if grep -qE "$pass_re" <<<"$text"; then
+      record pass "$suite" "browser.$c"
+    else
+      record fail "$suite" "browser.$c" "no PASS line: $(grep -m1 '^ERROR' <<<"$text" | cut -c1-140) (serial: $serial)"
+    fi
+  done
+  if [ "$rc" = 0 ] && grep -qx 'BROWSERCHECK OK' <<<"$text" && ! grep -q '^ERROR:' <<<"$text"; then
+    record pass "$suite" browser.complete
+  else
+    record fail "$suite" browser.complete "browsercheck did not finish cleanly (exit status $rc) (serial: $serial)"
   fi
 }
