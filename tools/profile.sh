@@ -146,9 +146,11 @@ if [ $kvm = 1 ]; then
       }' "$out/roofline.csv" || die "incomplete guest PMU counters (see $out/roofline.csv)"
     exit 0
   fi
+  PMU_CYCLES="cycles:G"
+  [ -d /sys/devices/cpu_core ] && PMU_CYCLES="cpu_core/cycles/G"
   if [ $system = 2 ]; then
     until serial_has "$out/serial" "fsbench: profile start"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
-    sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
+    sudo -n perf record -q -e "$PMU_CYCLES" -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
     p=$!
     until serial_has "$out/serial" "fsbench: profile end"; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
     sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
@@ -156,13 +158,13 @@ if [ $kvm = 1 ]; then
   elif [ $system = 1 ]; then
     # Only the depth-1 reads: from the check before them to their result.
     until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
-    sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
+    sudo -n perf record -q -e "$PMU_CYCLES" -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
     p=$!
     until serial_has "$out/serial" '^BENCH blk_read4k_qd1 '; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
     sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
     wait "$q"
   else
-    sudo -n perf record -q -e cycles:G -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1
+    sudo -n perf record -q -e "$PMU_CYCLES" -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1
     wait "$q"
   fi
   # Samples taken in the guest kernel carry the guest's address; one line

@@ -1000,6 +1000,7 @@ guests() {
         # services restarted forty times under load, a quiet test of seconds.
         for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
         system_test desktop_virtio
+        system_test browser_foundations
         system_test svcload
         system_test http_load
         system_test http_load_e1000e
@@ -1063,7 +1064,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
         done
       fi
       # The system image's own tests, by name.
-      case " ${SYSTEM_TESTS[*]} desktop_virtio faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [ "$guest" = systest ]; then
