@@ -1209,7 +1209,14 @@ else
     fi
     # The hosted CI definitions test themselves (every workflow parses).
     if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
-      for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
+      for t in "$(checkout_of .github)"/tests/*.sh; do
+        checks=(repo:.github host:actionlint)
+        # Inventory and shard membership depend on every fuzz checkout.
+        if [ "${t##*/}" = nightly_fuzz.sh ]; then
+          while read -r r; do checks+=("repo:$r"); done < <(all_repos)
+        fi
+        held_bg ".github.tests/${t##*/}" "${checks[@]}" -- run_named .github "tests/${t##*/}" .github.tests
+      done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
       held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size

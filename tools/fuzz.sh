@@ -132,14 +132,19 @@ fail_line() { echo "ERROR: fuzz: $1: $2"; fail=$((fail + 1)); }
 first_err() { grep -m1 -E '^(error|ERROR|Error)|panicked|assertion' "$1" | cut -c1-140; }
 
 # coverage_row <id> <edges> <features> <corpus> <execs> <status>
-coverage_row() {
-  local lock; exec {lock}>>"$FUZZ_OUT/.lock"; flock "$lock"
-  local tmp="$COV.$BASHPID"
-  { [ -f "$COV" ] && awk -F'\t' -v id="$1" '$1 != id && $1 != "id"' "$COV"; } >"$tmp" 2>/dev/null
-  { printf 'id\tedges\tfeatures\tcorpus\texecs\tstatus\n'; cat "$tmp"; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; } >"$tmp.2"
-  mv "$tmp.2" "$COV"; rm -f "$tmp"
-  exec {lock}>&-
-}
+coverage_row() (
+  local lock tmp
+  exec {lock}>>"$FUZZ_OUT/.lock" && flock "$lock" || exit 1
+  tmp=$(mktemp "$COV.XXXXXXXX") || exit 1
+  trap 'rm -f -- "$tmp"' EXIT
+  {
+    printf 'id\tedges\tfeatures\tcorpus\texecs\tstatus\n' || exit 1
+    if [ -e "$COV" ]; then
+      [ -f "$COV" ] && awk -F'\t' -v id="$1" '$1 != id && $1 != "id"' "$COV" || exit 1
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"
+  } >"$tmp" && mv -T -- "$tmp" "$COV"
+)
 
 # The cargo that cargo-fuzz invokes: the checkout's patch config and a merged
 # vendor directory (the library's own crates are needed for -Zbuild-std).
@@ -295,9 +300,12 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
     exec {lock}>&-
     floor=$seeded
   fi
+  if ! coverage_row "$id" "$cov" "$ft" "$corp" "$execs" ok; then
+    fail_line "$id" "cannot publish coverage to $COV"
+    return
+  fi
   echo "fuzz: $id: ok execs=$execs cov=$cov ft=$ft corpus=$corp floor=$floor seeds=$seeded time=$(($(date +%s) - t0))s"
   pass=$((pass + 1))
-  coverage_row "$id" "$cov" "$ft" "$corp" "$execs" ok
 }
 
 # Targets run side by side (each libFuzzer process uses one processor), at
@@ -307,17 +315,35 @@ jobs_max=${SILICA_FUZZ_JOBS:-$(($(nproc) / 2))}
 num "$jobs_max" || jobs_max=1
 # Each repository's cargo wrapper is written once, before any target runs.
 for r in $(cut -f2 <<<"$ALL" | sort -u); do make_wrapper "$r"; done
-lines=$(mktemp -d "$FUZZ_OUT/.lines.XXXXXX")
+lines=$(mktemp -d "$FUZZ_OUT/.lines.XXXXXX") || die "cannot create worker result directory"
+ids=()
 n=0
 while IFS=$'\t' read -r id repo fd name; do
   while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do wait -n; done
-  run_target "$id" "$repo" "$fd" "$name" >"$lines/$n" 2>&1 &
+  ids[n]=$id
+  (
+    run_target "$id" "$repo" "$fd" "$name" || exit 1
+    # Publish one outcome only after all the work for this target has
+    # returned. The log can contain multiple reproducers, or stop mid-line.
+    if [ "$pass" = 1 ] && [ "$fail" = 0 ]; then
+      echo pass
+    elif [ "$pass" = 0 ] && [ "$fail" -gt 0 ]; then
+      echo fail
+    fi >"$lines/$n.result"
+  ) >"$lines/$n" 2>&1 &
   n=$((n + 1))
 done <<<"$ALL"
 wait
-for ((i = 0; i < n; i++)); do cat "$lines/$i"; done
-pass=$(cat "$lines"/* | grep -c '^fuzz: .*: ok ')
-fail=$(cat "$lines"/* | grep -c '^ERROR: fuzz: ')
+for ((i = 0; i < n; i++)); do
+  cat "$lines/$i" || die "cannot read worker log for ${ids[i]}"
+  outcome=
+  if [ -f "$lines/$i.result" ]; then read -r outcome <"$lines/$i.result" || outcome=; fi
+  case "$outcome" in
+    pass) pass=$((pass + 1)) ;;
+    fail) fail=$((fail + 1)) ;;
+    *) fail_line "${ids[i]}" "worker ended without a result" ;;
+  esac
+done
 rm -rf -- "$lines"
 echo "RESULT: pass=$pass fail=$fail skipped=0 time=$(($(date +%s) - start))"
 [ "$fail" = 0 ]
