@@ -3,8 +3,8 @@
 #   landed.sh            read the local clones only (no network): each
 #                        repository not on main, every branch but main (local,
 #                        and remote as of the last fetch), every worktree but
-#                        the clone itself, commits main has that origin/main
-#                        lacks, and modified or untracked files
+#                        the clone itself, any difference between main and
+#                        origin/main, and modified or untracked files
 #   landed.sh --remote   fetch and prune first, and name the open pull
 #                        requests (needs the network and gh)
 # One line per finding, `UNLANDED: <repository>: <what>`; exit 1 if there is
@@ -24,7 +24,11 @@ for r in workshop $(all_repos); do
   d=$WS/$r; [ "$r" = workshop ] && d=$WS
   [ -e "$d/.git" ] || continue
   top=$(realdir "$d")
-  if [ $remote = 1 ]; then G -C "$d" fetch --quiet --prune origin 2>/dev/null || say "$r" "cannot fetch origin (no network?)"; fi
+  if [ $remote = 1 ]; then
+    # A single-branch clone's default refspec would hide outstanding work.
+    G -C "$d" fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' ||
+      say "$r" "cannot fetch origin"
+  fi
   cur=$(git -C "$d" symbolic-ref -q --short HEAD || echo "a detached commit")
   [ "$cur" = main ] || say "$r" "is on $cur, not main"
   while read -r b; do
@@ -37,19 +41,28 @@ for r in workshop $(all_repos); do
   while read -r w; do
     [ -n "$w" ] && [ "$w" != "$top" ] && say "$r" "worktree $w"
   done < <(git -C "$d" worktree list --porcelain | sed -n 's/^worktree //p')
-  if git -C "$d" rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
-    n=$(git -C "$d" rev-list --count refs/remotes/origin/main..refs/heads/main 2>/dev/null || echo 0)
-    [ "$n" = 0 ] || say "$r" "main has $n commits origin/main lacks"
+  if counts=$(git -C "$d" rev-list --left-right --count refs/heads/main...refs/remotes/origin/main 2>/dev/null); then
+    read -r ahead behind <<<"$counts"
+    [ "$ahead" = 0 ] || say "$r" "main has $ahead commits origin/main lacks"
+    [ "$behind" = 0 ] || say "$r" "main is behind origin/main by $behind commit(s)"
   else
-    say "$r" "has no origin/main to compare with"
+    say "$r" "cannot compare main with origin/main"
   fi
-  n=$(git -C "$d" status --porcelain --untracked-files=all 2>/dev/null | grep -c .)
-  [ "$n" = 0 ] || say "$r" "$n modified or untracked files"
-  if [ $remote = 1 ] && command -v gh >/dev/null 2>&1; then
-    url=$(git -C "$d" remote get-url origin 2>/dev/null)
+  if ! changes=$(git -C "$d" status --porcelain --untracked-files=all); then
+    say "$r" "cannot inspect working tree"
+  elif [ -n "$changes" ]; then
+    say "$r" "$(wc -l <<<"$changes") modified or untracked files"
+  fi
+  if [ $remote = 1 ]; then
+    if ! url=$(git -C "$d" remote get-url origin) ||
+       ! prs=$(cd "$d" && gh pr list --repo "$url" --state open --limit 1000 \
+          --json number,headRefName,title --jq '.[] | [.number, .headRefName, .title] | @tsv'); then
+      say "$r" "cannot list open pull requests"
+      continue
+    fi
     while IFS=$'\t' read -r num head title; do
       [ -n "$num" ] && say "$r" "open pull request #$num ($head): $title"
-    done < <(cd "$d" && gh pr list --state open --json number,headRefName,title --jq '.[] | [.number, .headRefName, .title] | @tsv' ${url:+--repo "$url"} 2>/dev/null)
+    done <<<"$prs"
   fi
 done
 [ $found = 0 ] || exit 1

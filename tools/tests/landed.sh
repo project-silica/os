@@ -53,6 +53,27 @@ echo more >"$WS/idl/f"; run; want "a modified file" '^UNLANDED: idl: 1 modified 
 G -C "$WS/idl" commit -qam more; run; want "an unpushed commit" '^UNLANDED: idl: main has 1 commits origin/main lacks$'
 G -C "$WS/idl" push -q origin main
 
+# An up-to-date branch name and an empty diff do not prove main is current.
+G clone -q "$UP/idl.git" "$FX/peer"
+echo next >"$FX/peer/f"; G -C "$FX/peer" commit -qam next; G -C "$FX/peer" push -q origin main
+G -C "$WS/idl" fetch -q origin
+run; want "a stale clean checkout" '^UNLANDED: idl: main is behind origin/main by 1 commit'
+G -C "$WS/idl" merge -q --ff-only origin/main
+
+# Remote checks must distinguish an unsuccessful query from zero open PRs.
+mkdir "$FX/bin"
+cat >"$FX/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$PWD" in
+  */idl) exit 1 ;;
+  */os) printf '42\topen-branch\tA pending change\n' ;;
+esac
+GH
+chmod +x "$FX/bin/gh"
+PATH="$FX/bin:$PATH" run --remote
+want "failed query" '^UNLANDED: idl: cannot list open pull requests'
+want "other repositories still checked" '^UNLANDED: os: open pull request #42 \(open-branch\)'
+
 G -C "$WS" checkout -q -b work; run
 want "the workshop on a branch" '^UNLANDED: workshop: is on work, not main$'
 grep -q '^UNLANDED: workshop: branch work ' <<<"$OUT" || bad "the workshop's branch is not named: $OUT"
