@@ -3751,7 +3751,7 @@ run_gpu_software() {
 # an ESP of <esp MiB>, if given), run gpu-e2e-test, and pass on its PASS lines
 # (and, given <device>, on Vulkan and GL naming that device).
 _run_gpu_e2e() {
-  local arch=$1 suite=$2 test=$3 driver=$4 device=$5 esp=$6 log img gptdisk disk dir serial text
+  local arch=$1 suite=$2 test=$3 driver=$4 device=$5 esp=$6 log img gptdisk disk dir serial text rc=0
   shift 6
   local gdist="$WS/target/gpu-dist"
   if [ ! -f "$gdist/usr/local/lib/$driver" ] || [ ! -f "$gdist/gpu-e2e-test" ]; then
@@ -3795,15 +3795,30 @@ EOF
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-90}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
-    >"$serial.qemu" 2>&1 || true
+    >"$serial.qemu" 2>&1 || rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  local name prefix=gpu
+  local name prefix=gpu why=""
   [ "$test" = gpu_e2e ] || prefix=$test
+  # All three results belong to one application invocation. Require the
+  # app to finish successfully and the VM to shut down cleanly too.
+  if [ "$rc" != 0 ]; then
+    why="emulator exit status $rc"
+  elif ! awk -v done="sessiond: app 'gpu-e2e' exited with status 0" '
+    /^TEST (gpu[.]|desktop[.]gpu_e2e )/ || /^sessiond: app .gpu-e2e. (exited|faulted)/ || /^(DESKTOPCHECK OK|BOOT OK)$/ {
+      lines[++n] = $0
+    }
+    /^(ERROR|PANIC)/ { bad = 1 }
+    END { exit !(!bad && n == 7 && lines[1] == "TEST gpu.gles3 PASS" && lines[2] == "TEST gpu.vulkan PASS" &&
+      lines[3] == "TEST gpu.e2e PASS" && lines[4] == done && lines[5] == "TEST desktop.gpu_e2e PASS" &&
+      lines[6] == "DESKTOPCHECK OK" && lines[7] == "BOOT OK") }
+  ' <<<"$text"; then
+    why="incomplete or conflicting GPU results, app exit or shutdown"
+  fi
   for name in vulkan gles3 e2e; do
-    if grep -qx "TEST gpu.$name PASS" <<<"$text"; then
+    if [ -z "$why" ]; then
       record pass "$suite" "${prefix}_$name"
     else
-      record fail "$suite" "${prefix}_$name" "no PASS line (serial: $serial)"
+      record fail "$suite" "${prefix}_$name" "$why (serial: $serial)"
     fi
   done
   if [ -n "$device" ]; then
