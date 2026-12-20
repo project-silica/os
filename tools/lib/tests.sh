@@ -2977,9 +2977,9 @@ run_rogue_end() {
 # it is asked to end does not hold the service manager past its time for a
 # service's end, nor the machine's shutdown with it. endhog is started from
 # the console; once it waits, the power button is pressed: the service
-# manager asks every service to end, endhog reads a page a peer took back,
-# a new one each time, for ever (each fault answered with a page of
-# zeros), and the service manager must end it where it stands after its
+# manager asks every service to end, endhog cycles through more revoked
+# pages than the parent can keep mapped (each fault answered with a page
+# of zeros), and the service manager must end it where it stands after its
 # time (END_WAIT: "did not end within ... ended where it stands") and turn
 # the machine off. Before, each answered fault was a message waiting, which
 # the kernel gives even after a wait's deadline, so the wait never reached

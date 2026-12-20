@@ -79,6 +79,12 @@ if [ -z "$arch_scope" ]; then
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
+# On system's fast tier a cold boot and the quiet network tests used
+# 149 s before the first host check could even start. Keep the first
+# runner for the workspace lint, docs, host tests and image budgets.
+if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#guests[@]}" = 0 ]; then
+  SHARD_HOST_ONLY=1
+fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
 ms=$(milestone)
