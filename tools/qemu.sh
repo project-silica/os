@@ -466,10 +466,13 @@ while kill -0 "$pid" 2>/dev/null; do
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; stop_shot
     # Where the guest stopped: still in the firmware (it never started a
     # boot option), in the loader, or in the kernel or later.
-    where="" after=$timeout
-    if ! grep -aq "BdsDxe: starting\|Booting\|silica:\|ERROR: loader" "$serial" 2>/dev/null; then where=" in the firmware: it never started the loader"; after=$fw_limit
+    where="" after=$timeout firmware_stall=""
+    if ! grep -aq "BdsDxe: starting\|Booting\|silica:\|ERROR: loader" "$serial" 2>/dev/null; then
+      where=" in the firmware: it never started the loader"
+      after=$fw_limit
+      firmware_stall=1
     elif ! grep -aq "^silica:" "$serial" 2>/dev/null; then where=" before the kernel's first line"; fi
-    if [ "$after" = "$fw_limit" ] && [ -z "${SILICA_FW_RETRIED:-}" ]; then
+    if [ -n "$firmware_stall" ] && [ -z "${SILICA_FW_RETRIED:-}" ]; then
       echo "qemu: $arch: the firmware stalled for ${fw_limit}s before starting the loader; booting once more"
       SILICA_FW_RETRIED=1 exec "$0" "${orig_args[@]}"
     fi
