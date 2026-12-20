@@ -2617,6 +2617,20 @@ idle_sample() (
 QMP
 )
 
+# Keep the failing machine's accelerator identity and raw statistics.
+# A name-filtered QMP request can otherwise return an unexplained [].
+idle_diagnose() (
+  local socket=$1
+  cd "${socket%/*}" || exit 1
+  socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP'
+{"execute":"qmp_capabilities"}
+{"execute":"query-kvm"}
+{"execute":"query-cpus-fast"}
+{"execute":"query-stats-schemas","arguments":{"provider":"kvm","target":"vcpu"}}
+{"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm"}]}}
+QMP
+)
+
 # run_idle <arch> <suite>: the idle server makes no periodic wake-ups (M4;
 # spec/TESTING.md: "Idle wakeups over 60 s: 0 on the server image", observed
 # from the host as the virtual processors' wake-ups from halt). The system
@@ -2649,6 +2663,7 @@ run_idle() {
   if [ -z "$socket" ] || ! a=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
      ! sleep 60 || ! b=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
      ! delta=$(idle_delta "$a" "$b"); then
+    if [ -n "$socket" ]; then idle_diagnose "$socket" >>"$serial.qemu" 2>&1 || :; fi
     stop_idle
     record fail "$suite" idle "missing or inconsistent KVM halt_wakeup counters for $cpus running CPUs (log: $serial.qemu)"; return 1
   fi

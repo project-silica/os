@@ -6,6 +6,16 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      guest:
+        description: Run a single guest on the hosted runner or the complete nightly suite
+        type: choice
+        required: true
+        default: nightly
+        options:
+          - nightly
+          - idle
+          - desktop_virtio
   schedule:
     - cron: "17 3 * * *"
 permissions:
@@ -17,5 +27,34 @@ jobs:
     with:
       repo: os
   nightly:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.guest == '' || inputs.guest == 'nightly'))
     uses: project-silica/.github/.github/workflows/nightly.yml@main
+  guest:
+    if: github.event_name == 'workflow_dispatch' && (inputs.guest == 'idle' || inputs.guest == 'desktop_virtio')
+    name: Hosted guest / ${{ inputs.guest }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: setup
+        uses: project-silica/.github/actions/setup@main
+        with:
+          repo: os
+          part: nightly-amd64
+      - name: Verify guest on KVM
+        working-directory: ${{ steps.setup.outputs.ws }}
+        env:
+          GUEST: ${{ inputs.guest }}
+        run: |
+          set -euo pipefail
+          test -r /dev/kvm
+          test -w /dev/kvm
+          uname -r
+          ./tools/test.sh --guest "$GUEST" --fresh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ inputs.guest }}
+          path: |
+            ${{ steps.setup.outputs.ws }}/target/logs/test.*/system.amd64*
+            ${{ steps.setup.outputs.ws }}/target/runs/test.*/*.tsv
