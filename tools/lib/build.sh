@@ -233,6 +233,7 @@ build_system() {
       + (if $s.memory then ["memory=\($s.memory)"] else [] end)
       + (if $s.provides then ["provides=\($s.provides)"] else [] end)
       + (if ($s.needs // []) != [] then ["needs=\($s.needs | join(","))"] else [] end)
+      + (if $s.prefer_contiguous then ["prefer_contiguous"] else [] end)
       + (if $s.machine then ["machine"] else [] end)
       + (if $s.start then ["start=\($s.start)"] else [] end)
       + (if $s.restart then ["restart=\($s.restart)"] else [] end)

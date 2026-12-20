@@ -2172,6 +2172,9 @@ run_remote() {
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1) \
     || step "valid human-approved gated start failed: $out"
   grep -q '"ok":true' <<<"$out" || step "valid human-approved gated start unexpected: $out"
+  out=$(C status) || step "server status after starting httpd failed: $out"
+  jq -e '.data | (.memory_held | numbers) <= 201326592 and (.memory_free | numbers) >= 33554432' <<<"$out" >/dev/null \
+    || step "server memory budget exceeded with httpd running: $out"
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1); crc=$?
   [ $crc = 3 ] || step "replayed approval nonce exited $crc (want 3): $out"
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 2 2>&1) \
