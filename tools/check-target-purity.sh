@@ -129,12 +129,13 @@ scan_forbidden 'hardcoded /home/ path' \
 
 # 7. Verify built sysroots contain zero dummy stub archives.
 for arch in x86_64 aarch64; do
-  libdir="$WS/target/sysroot-$arch-unknown-silica/lib"
-  [ -d "$libdir" ] || continue
-  for stub in libm.a libpthread.a librt.a libdl.a libutil.a libresolv.a libssp.a libssp_nonshared.a libstdc++.a crt0.o; do
-    if [ -e "$libdir/$stub" ]; then
-      fail "forbidden dummy stub archive present in $libdir/$stub"
-    fi
+  for libdir in "$WS/target/sysroot-$arch-"*"-silica/lib"; do
+    [ -d "$libdir" ] || continue
+    for stub in libm.a libpthread.a librt.a libdl.a libutil.a libresolv.a libssp.a libssp_nonshared.a libstdc++.a crt0.o; do
+      if [ -e "$libdir/$stub" ]; then
+        fail "forbidden dummy stub archive present in $libdir/$stub"
+      fi
+    done
   done
 done
 
