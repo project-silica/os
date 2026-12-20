@@ -153,6 +153,7 @@ download-ci-llvm = false
 link-shared = true
 
 [rust]
+omit-git-hash = false
 download-rustc = false
 lld = false
 optimize = true

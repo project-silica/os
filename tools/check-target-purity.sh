@@ -46,8 +46,7 @@ USERLAND_TOOLS=(
   "$WS/mlibc/sysdeps/silica"
   "$WS/llvm-project/silica"
   "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs"
-  "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs"
-  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs"
+  "$WS/rust/compiler/rustc_target/src/spec/targets/"*_silica.rs
   "$WS/media/.cargo"
   "$WS/media/cmake"
   "$WS/media/crates"
@@ -121,8 +120,7 @@ scan_forbidden 'hardcoded /home/ path' \
   '/home/[A-Za-z0-9._-]+/' \
   "$O/tools" "$WS/mlibc/tools" "$WS/llvm-project/silica" \
   "$WS/rust/compiler/rustc_target/src/spec/base/silica.rs" \
-  "$WS/rust/compiler/rustc_target/src/spec/targets/x86_64_unknown_silica.rs" \
-  "$WS/rust/compiler/rustc_target/src/spec/targets/aarch64_unknown_silica.rs" \
+  "$WS/rust/compiler/rustc_target/src/spec/targets/"*_silica.rs \
   "$WS/media/.cargo" "$WS/media/cmake" "$WS/media/crates" "$WS/media/patches" \
   "$WS/gpu/.cargo" "$WS/gpu/crates" "$WS/gpu/include" "$WS/gpu/patches" "$WS/gpu/src" "$WS/gpu/tests" "$WS/gpu/tools" \
   "$WS/servo/.cargo" "$WS/servo/cmake" "$WS/servo/tools" "$WS/servo/patches" \
