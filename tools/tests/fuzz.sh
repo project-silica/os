@@ -156,7 +156,7 @@ run_test() { # run_test <args...>: test.sh in the fake workshop
   RC=$?; SECS=$((SECONDS - t0))
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 expect() { # expect <name> <rc> <ERROR lines>
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 600))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 600))"
@@ -330,7 +330,7 @@ rm -rf "$OS/fuzz/fuzz_targets/crash_root.rs" "$OS/fuzz/corpus/crash_root"; sed -
 SD=$K/kernel-core/fuzz
 echo SEEDCRASH >"$SD/corpus/ok_parse/seed-bad"
 run --target ok_parse --time 1
-[ "$RC" != 0 ] && printf '%s\n' "$OUT" | grep -q '^ERROR: fuzz: kernel/kernel-core::ok_parse: a committed seed fails: .*a seed broke it' ||
+[ "$RC" != 0 ] && grep -q '^ERROR: fuzz: kernel/kernel-core::ok_parse: a committed seed fails: .*a seed broke it' <<<"$OUT" ||
   bad "a failing seed: not said as one: $OUT"
 ls "$SD" | grep -q '^crash-' && bad "a failing seed left a reproducer in the checkout: $(ls "$SD")"
 find "$WS/target/fuzz" -name crash-5eed | grep -q . || bad "a failing seed's reproducer was not kept under target/fuzz"

@@ -79,6 +79,12 @@ if [ -z "$arch_scope" ]; then
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
+# On system's fast tier a cold boot and the quiet network tests used
+# 149 s before the first host check could even start. Keep the first
+# runner for the workspace lint, docs, host tests and image budgets.
+if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#guests[@]}" = 0 ]; then
+  SHARD_HOST_ONLY=1
+fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
 ms=$(milestone)
@@ -97,7 +103,10 @@ SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue n
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
   recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
-QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_restart fs "
+# Each HTTP load checks 2.3 GB before init's 120 s check deadline. Give each
+# the host to itself, as for http_restart. Two loads sharing the host with
+# Miri and emulated guests can exhaust that budget while still making progress.
+QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart fs "
 # Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
 # pre-merge.yml on pull_request events only; push to main always runs all).
 if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
@@ -196,8 +205,13 @@ suite_clippy() {
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The documentation is the interface (a driver or an application is
   # written from it alone): it builds with no broken links or warnings.
+  # On system's pinned nightly, merge all current crate indices once.
+  # Updating one at a time retains stale crates in restored CI caches.
+  # Smaller workspaces also run with stable Cargo in host fixtures.
   log=$(logfile "$s" docs)
-  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps; then record pass "$s" docs
+  local -a docs=(--no-deps)
+  [ "$r" != system ] || docs+=(-Zrustdoc-mergeable-info)
+  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc "${docs[@]}"; then record pass "$s" docs
   else record fail "$s" docs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The system repository's programs only build for Silica: lint them there.
   if [ "$r" = system ] && [ -f "$(checkout_of kernel)/targets/amd64-silica-user.json" ]; then

@@ -120,9 +120,9 @@ done
 reason fail_a | grep -q 'assertion left != right' || bad "outcome: fail_a must carry the guest's FAIL reason: [$(reason fail_a)]"
 reason silent_a | grep -qi 'TEST' || bad "outcome: a guest that prints no TEST line must fail saying so: [$(reason silent_a)]"
 reason hang_a | grep -qi 'timeout' || bad "outcome: a hung guest must fail with timeout: [$(reason hang_a)]"
-printf '%s\n' "$OUT" | grep -q '^ERROR: inos\.amd64::fail_a: .*assertion left != right' || bad "outcome: the ERROR line must name the test and the reason: $(printf '%s\n' "$OUT" | grep fail_a | head -n 1)"
+grep -q '^ERROR: inos\.amd64::fail_a: .*assertion left != right' <<<"$OUT" || bad "outcome: the ERROR line must name the test and the reason: $(printf '%s\n' "$OUT" | grep fail_a | head -n 1)"
 [ "$RC" != 0 ] || bad "outcome: failing in-OS tests must fail the run"
-printf '%s\n' "$OUT" | grep -qE '^RESULT: pass=0 fail=7 ' || bad "outcome: want pass=0 fail=7: $(printf '%s\n' "$OUT" | tail -n 1)"
+grep -qE '^RESULT: pass=0 fail=7 ' <<<"$OUT" || bad "outcome: want pass=0 fail=7: $(printf '%s\n' "$OUT" | tail -n 1)"
 
 # ---- 4. a malformed name never boots ---------------------------------------
 guest_tests "bad name test=evil" "" "a;b"

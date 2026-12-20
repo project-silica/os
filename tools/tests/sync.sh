@@ -53,6 +53,8 @@ milestone = 1
 commit = "$(cat "$FX/later.pin")"
 EOF
 (cd "$OS" && git init -q . && git add -A && git commit -qm fake) || { echo "ERROR: sync-test: cannot create the fake os"; exit 2; }
+(cd "$WS" && git init -q . && printf '/os/\n/alpha/\n/.dot/\n/later/\n/target/\n' >.gitignore &&
+  git add .gitignore MILESTONE bootstrap.pins && git commit -qm workshop) || exit 2
 
 run() { # run <args...>: sync.sh in the fake workshop; output in $OUT, status in $RC
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX/home" TMPDIR="$FX" SILICA_WS="$WS" RUSTUP_HOME="$RUSTUP_HOME" \
@@ -67,8 +69,13 @@ RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 # ---- 1. fresh workspace ------------------------------------------------------
 run
 [ $RC = 0 ] || bad "fresh sync: exit $RC, want 0: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'SYNC: OK' || bad "fresh sync: no 'SYNC: OK' line: $OUT"
+grep -qx 'SYNC: OK' <<<"$OUT" || bad "fresh sync: no 'SYNC: OK' line: $OUT"
 [ "$(errs)" = 0 ] || bad "fresh sync: unexpected ERROR lines: $OUT"
+for r in workshop os alpha .dot; do
+  dir="$WS/$r"; [ "$r" != workshop ] || dir=$WS
+  grep -Fxq "sync: HEAD $r $(head_of "$dir")" <<<"$OUT" || bad "fresh sync: missing $r revision"
+done
+grep -q 'sync: HEAD later ' <<<"$OUT" && bad "fresh sync: reported absent checkout"
 [ "$(head_of "$WS/alpha")" = "$(cat "$FX/alpha.pin")" ] || bad "alpha not at its pin (it has the later commit or is missing)"
 [ "$(head_of "$WS/.dot")" = "$(cat "$FX/.dot.pin")" ] || bad "dotted-name repository not at its pin"
 [ "$(git -C "$WS/alpha" symbolic-ref --short HEAD 2>/dev/null)" = main ] || bad "alpha is not on branch main"
@@ -89,10 +96,12 @@ git -C "$WS/.dot" checkout -q -b topic
 run
 [ $RC = 0 ] || bad "second sync: exit $RC, want 0: $OUT"
 [ "$(head_of "$WS/alpha")" = "$mine" ] || bad "second sync moved alpha's HEAD"
+grep -Fxq "sync: HEAD alpha $mine modified" <<<"$OUT" || bad "second sync: did not identify the actual modified checkout"
+grep -Fq "sync: HEAD alpha $(cat "$FX/alpha.pin")" <<<"$OUT" && bad "second sync: reported the pin in place of HEAD"
 [ -f "$WS/alpha/local.txt" ] || bad "second sync lost a local commit"
 grep -q dirty "$WS/alpha/README.md" || bad "second sync reverted an uncommitted change"
 [ "$(git -C "$WS/.dot" symbolic-ref --short HEAD)" = topic ] || bad "second sync switched a clone off its branch"
-printf '%s\n' "$OUT" | grep -q 'cloned' && bad "second sync claims to have cloned something: $OUT"
+grep -q 'cloned' <<<"$OUT" && bad "second sync claims to have cloned something: $OUT"
 git -C "$WS/alpha" checkout -q -- README.md; git -C "$WS/.dot" checkout -q main
 
 # ---- 3. a clone that lacks its pin is an error --------------------------------
@@ -101,8 +110,8 @@ rm -rf "$WS/.dot"; git clone -q "$FX/lonely" "$WS/.dot"
 run
 [ $RC != 0 ] || bad "clone without its pin: exit 0, want non-zero"
 [ "$(errs)" = 1 ] || bad "clone without its pin: want exactly 1 ERROR line, got $(errs): $OUT"
-printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q '\.dot' || bad "clone without its pin: ERROR does not name the repository"
-printf '%s\n' "$OUT" | grep -qx 'SYNC: OK' && bad "clone without its pin: printed 'SYNC: OK'"
+grep '^ERROR:' <<<"$OUT" | grep '\.dot' >/dev/null || bad "clone without its pin: ERROR does not name the repository"
+grep -qx 'SYNC: OK' <<<"$OUT" && bad "clone without its pin: printed 'SYNC: OK'"
 [ -d "$WS/.dot/.git" ] && [ "$(head_of "$WS/.dot")" = "$(head_of "$FX/lonely")" ] || bad "clone without its pin was modified"
 rm -rf "$WS/.dot"
 
@@ -155,7 +164,7 @@ git -C "$WS/alpha" cat-file -e "$(cat "$FX/alpha.head3")^{commit}" 2>/dev/null |
 mv "$R/alpha" "$R/alpha.away"
 run --update
 [ $RC = 0 ] || bad "--update with an unreachable remote: exit $RC, want 0 (a SKIP): $OUT"
-printf '%s\n' "$OUT" | grep -q '^SKIP:' || bad "--update with an unreachable remote: no SKIP line: $OUT"
+grep -q '^SKIP:' <<<"$OUT" || bad "--update with an unreachable remote: no SKIP line: $OUT"
 [ "$(errs)" = 0 ] || bad "--update with an unreachable remote: ERROR lines: $OUT"
 mv "$R/alpha.away" "$R/alpha"
 

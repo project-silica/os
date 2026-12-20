@@ -31,6 +31,7 @@ echo disk >"$FX/disk.img"
 cat >"$BIN/qemu-system-x86_64" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_ARGV"
+echo $$ >"$FAKE_PID"
 serial="" mon=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -39,16 +40,25 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
+if [ "$FAKE_MODE" = prompt ]; then
+  [ "$serial" = stdio ] || exit 2
+  printf 'silica: ready\r\n\0silica> '
+  exec sleep 300
+fi
 echo "hello from the fake guest" >>"$serial"
 case "$FAKE_MODE" in
   exit:*) exit "${FAKE_MODE#exit:}" ;;
   silent) exit 0 ;;
-  hang) echo "BdsDxe: starting Boot0001" >>"$serial"; echo $$ >"$FAKE_PID"; exec sleep 300 ;;
+  hang) echo "BdsDxe: starting Boot0001" >>"$serial"; exec sleep 300 ;;
   talk)
-    echo "BdsDxe: starting Boot0001" >>"$serial"; echo $$ >"$FAKE_PID"
+    echo "BdsDxe: starting Boot0001" >>"$serial"
     for i in $(seq 12); do echo "still going $i" >>"$serial"; sleep 0.5; done
     exec sleep 300 ;;
-  fwhang) echo $$ >"$FAKE_PID"; exec sleep 300 ;;
+  fwhang) exec sleep 300 ;;
+  trigger)
+    export FAKE_SERIAL=$serial
+    (while [ ! -S "$mon" ]; do sleep 0.01; done; echo 'silica: ready' >>"$serial") &
+    exec socat -T10 "UNIX-LISTEN:$mon,fork" EXEC:monitor-command ;;
   shot:*)
     line=$(socat -T10 "UNIX-LISTEN:$mon" - 2>/dev/null | head -1)
     f=${line#screendump }
@@ -57,16 +67,36 @@ case "$FAKE_MODE" in
 esac
 FAKE
 chmod +x "$BIN/qemu-system-x86_64"
+cat >"$BIN/monitor-command" <<'MONITOR'
+#!/usr/bin/env bash
+read -r cmd
+case "$cmd" in
+  finish) echo done >>"$FAKE_SERIAL" ;;
+  capture) echo captured >>"$FAKE_SERIAL" ;;
+  *) exit 1 ;;
+esac
+MONITOR
+chmod +x "$BIN/monitor-command"
 
 run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, status in $RC, seconds in $SECS
   local mode=$1; shift
   local t0=$SECONDS
+  : >"$FX/argv"
   OUT=$(cd "$FX" && env -i PATH="$BIN:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     SILICA_FW_ROOT="$FW" SILICA_FW_TIMEOUT="${SILICA_FW_TIMEOUT:-}" FAKE_MODE="$mode" FAKE_ARGV="$FX/argv" FAKE_PID="$FX/pid" \
     bash "$OS/tools/qemu.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
+# Inspect the recorded vector directly. With pipefail a successful grep -q
+# can close a pipe before printf writes the last arguments. Check singletons
+# together with their values: -display none must never satisfy -vga none.
+option_is() {
+  awk -v opt="$1" -v want="$2" '
+    $0 == opt { count++; if ((getline) > 0 && $0 == want) matched++ }
+    END { exit (count != 1 || matched != 1) }
+  ' "$FX/argv"
+}
 expect() { # expect <name> <rc> <ERROR lines>
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 500))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 500))"
@@ -74,12 +104,34 @@ expect() { # expect <name> <rc> <ERROR lines>
 
 # ---- outcomes ---------------------------------------------------------------
 S=$FX/serial.log
+# Console prompts wait for input without writing a newline. A stamped
+# run must expose the same bytes to monitor rules before the guest exits.
+run prompt --image "$FX/disk.img" --serial "$S" --timeout 3 --stamp "$FX/times" --until '^silica> $'
+expect "stamped prompt" 0 0
+cmp -s "$S" <(printf 'silica: ready\r\n\0silica> ') || bad "stamping changed the raw serial bytes"
+grep -Eq '^[0-9]+\.[0-9]+ silica> $' "$FX/times" || bad "last partial line was not timed at EOF"
+run exit:33 --image "$FX/disk.img" --serial "$S" --stamp "$S"
+[ "$RC" != 0 ] && [ "$(nerr)" = 1 ] || bad "one file was allowed for both serial and timestamps"
 echo "stale" >"$S"
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20
 expect "success (debug-exit 0x10)" 0 0
 grep -qx 'hello from the fake guest' "$S" || bad "serial output not in the serial file"
 grep -qx stale "$S" && bad "the serial file was not truncated at start"
 [ -z "$OUT" ] || bad "success printed output: $OUT"
+grep -qx -- -qmp "$FX/argv" && bad "ordinary boot exposed QMP"
+
+run exit:33 --image "$FX/disk.img" --serial "$S" --qmp
+expect "QMP without a ready file" 2 1
+run exit:33 --image "$FX/disk.img" --serial "$S" --ready "$FX/ready" --qmp
+expect "private machine monitor" 0 0
+grep -qx -- -qmp "$FX/argv" && grep -Fxq 'unix:qmp.sock,server=on,wait=off' "$FX/argv" ||
+  bad "QMP is not on the private socket"
+grep -Fxq "pid=$(cat "$FX/pid")" "$FX/ready" || bad "wrong emulator PID"
+mon=$(sed -n 's/^monitor=//p' "$FX/ready")
+[ -n "$mon" ] && grep -Fxq "qmp=${mon%/*}/qmp.sock" "$FX/ready" || bad "wrong machine monitor path"
+run exit:33 --image "$FX/disk.img" --serial "$S" --ready "$FX/ready"
+expect "human monitor alone" 0 0
+grep -q '^qmp=' "$FX/ready" && bad "stale machine monitor"
 
 run exit:3 --image "$FX/disk.img" --serial "$S" --timeout 20
 expect "guest failure (debug-exit 0x1)" 1 1
@@ -124,33 +176,32 @@ grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 # ---- default serial file, arguments handed to QEMU ----------------------------
 run exit:33 --image "$FX/disk.img" --timeout 20
 expect "default serial file" 0 0
-a=$(cat "$FX/argv")
-for w in "-display" "none" "-no-reboot" "isa-debug-exit,iobase=0xf4,iosize=0x04" "-nodefaults"; do
-  printf '%s\n' "$a" | grep -qxF -- "$w" || bad "qemu argument missing: $w"
+option_is -display none || bad "missing -display none"
+for w in "-no-reboot" "isa-debug-exit,iobase=0xf4,iosize=0x04" "-nodefaults"; do
+  grep -qxF -- "$w" "$FX/argv" || bad "qemu argument missing: $w"
 done
-printf '%s\n' "$a" | grep -q '^file:.*' || bad "serial is not handed to qemu as a file"
-printf '%s\n' "$a" | grep -qx 'none' || bad "no -vga none without a screendump"
-printf '%s\n' "$a" | grep -qx 'std' && bad "-vga std without a screendump"
-printf '%s\n' "$a" | grep -q "file=$FX/disk.img.*snapshot=on" || bad "the image is not attached read-only (snapshot=on)"
+grep -q '^file:.*' "$FX/argv" || bad "serial is not handed to qemu as a file"
+option_is -vga none || bad "no -vga none without a screendump"
+grep -qx 'std' "$FX/argv" && bad "-vga std without a screendump"
+grep -q "file=$FX/disk.img.*snapshot=on" "$FX/argv" || bad "the image is not attached read-only (snapshot=on)"
 run exit:33 --image "$FX/disk.img" --smp 3 --mem 512 --timeout 20
-a=$(cat "$FX/argv")
-printf '%s\n' "$a" | grep -qx 3 || bad "--smp not passed"
-printf '%s\n' "$a" | grep -qx 512 || bad "--mem not passed"
+option_is -smp 3 || bad "--smp not passed"
+option_is -m 512 || bad "--mem not passed"
 
-m=$(printf '%s\n' "$a" | grep '^unix:' | head -1); m=${m#unix:}; m=${m%%,*}
+m=$(grep -m1 '^unix:' "$FX/argv"); m=${m#unix:}; m=${m%%,*}
 [ -n "$m" ] && [ "${#m}" -le 60 ] || bad "the monitor socket path '$m' is not short (unix socket paths are limited to about 100 bytes)"
 # relative serial and image paths still work (the guest runs in its own directory)
 (cd "$FX" && cp disk.img rel.img)
 run exit:33 --image rel.img --serial rel-serial.log --timeout 20
 expect "relative paths" 0 0
 [ -s "$FX/rel-serial.log" ] || bad "a relative --serial path was not honoured"
-printf '%s\n' "$(cat "$FX/argv")" | grep -q "file=$FX/rel.img" || bad "a relative --image path was not made absolute"
+grep -Fq "file=$FX/rel.img" "$FX/argv" || bad "a relative --image path was not made absolute"
 
 # --memfd-share wires memory-backend-memfd for virtio-gpu-gl-pci Venus blob/hostmem
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --memfd-share
 expect "--memfd-share" 0 0
-printf '%s\n' "$(cat "$FX/argv")" | grep -q 'memory-backend=mem0' || bad "--memfd-share did not set memory-backend=mem0 on -machine"
-printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' || bad "--memfd-share did not add memory-backend-memfd object"
+grep -q 'memory-backend=mem0' "$FX/argv" || bad "--memfd-share did not set memory-backend=mem0 on -machine"
+grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' "$FX/argv" || bad "--memfd-share did not add memory-backend-memfd object"
 # --gpu-3d is the host's GPU with its memory shared, and what it says of how that is cached kept
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --gpu-3d xres=1280
 expect "--gpu-3d" 0 0
@@ -159,11 +210,18 @@ grep -q 'memory-backend=mem0' "$FX/argv" || bad "--gpu-3d did not share the memo
 ! grep -q 'accel=kvm' "$FX/argv" || bad "--gpu-3d left the guest's memory types ignored under KVM"
 
 # ---- screendump ---------------------------------------------------------------
+# A line can arrive after the first trigger was tested but before --until.
+# Make the second monitor command deliver that line, independent of timing.
+run trigger --image "$FX/disk.img" --serial "$S" --timeout 10 \
+  --on '^done$=capture' --on '^silica: ready$=finish' --until '^done$'
+expect "final serial trigger" 0 0
+[ "$(grep -cx captured "$S")" = 1 ] || bad "the final line ended the run before its monitor command"
+
 P=$FX/shot.ppm
 run shot:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 1
 expect "screendump" 0 0
 head -c 2 "$P" 2>/dev/null | grep -q P6 || bad "no screendump written"
-printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'std' || bad "-vga std missing with --screendump"
+option_is -vga std || bad "-vga std missing with --screendump"
 
 rm -f "$P"
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 30

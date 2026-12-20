@@ -40,5 +40,17 @@ done
 if [ -w "$WS/target" ] || mkdir -p "$WS/target" 2>/dev/null; then
   patch_config "$WS/target/cargo-patch.toml" && echo "sync: wrote target/cargo-patch.toml"
 fi
+# CI may supply a checkout from a matching branch before sync runs. A
+# manifest pin only identifies what we would clone, not what will be built.
+if [ "$fail" = 0 ]; then
+  for r in workshop $(all_repos); do
+    dir=$WS/$r; [ "$r" != workshop ] || dir=$WS
+    [ -e "$dir/.git" ] || continue
+    head=$(git -C "$dir" rev-parse --verify HEAD) || die "cannot identify $r"
+    changes=$(git -C "$dir" status --porcelain --untracked-files=normal --ignore-submodules=none) ||
+      die "cannot inspect $r"
+    echo "sync: HEAD $r $head${changes:+ modified}"
+  done
+fi
 [ $fail = 0 ] && echo "SYNC: OK"
 exit $fail

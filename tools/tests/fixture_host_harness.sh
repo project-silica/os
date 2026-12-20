@@ -85,7 +85,7 @@ run() {
     SILICA_WS="$WS" bash "$OS/tools/test.sh" --full --repo kernel 2>&1)
   RC=$?
 }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 
 run
 [ "$RC" = 0 ] || bad "clean crate: exit $RC: $OUT"
