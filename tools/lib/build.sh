@@ -162,7 +162,7 @@ build_hosted() {
   put "$s/hosted/include/silica.h" "$out/silica.h" || return 1
   local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
   case $arch in
-    x86_64) march=(-march=x86-64-v3) ;;
+    amd64) march=(-march=x86-64-v3) ;;
     aarch64) march=(-march=armv8-a -mno-outline-atomics); link+=(--fix-cortex-a53-843419) ;;
   esac
   local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
@@ -304,8 +304,8 @@ boot_keys() {
   echo "$keys"
 }
 build_loader() {
-  local log=$1 arch=${2:-x86_64} vend out e name keys
-  case $arch in x86_64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
+  local log=$1 arch=${2:-amd64} vend out e name keys
+  case $arch in amd64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
   # lld-link stamps the PE header with the build time and, with debug info, a GUID
   # that differs between builds even for identical code: no debug directory, fixed
   # timestamp. Added to RUSTFLAGS from the caller's CARGO_ENV, if any.
@@ -316,9 +316,10 @@ build_loader() {
   keys=$(boot_keys "$log") || return 1
   local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1" "SILICA_BOOT_KEYS=$keys")
   vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
-  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$arch-unknown-uefi" \
+  local uefi; uefi=$(backend_arch "$arch")-unknown-uefi || return 1
+  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$uefi" \
     "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
-  put "$(target_of kernel)/$arch-unknown-uefi/release/boot-uefi.efi" "$out/$name" || return 1
+  put "$(target_of kernel)/$uefi/release/boot-uefi.efi" "$out/$name" || return 1
   echo "$out/$name"
 }
 
@@ -395,12 +396,12 @@ build_system_image_locked() {
   local LC_ALL=C GLOBSORT=name
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
   # As for build_image: the harness hears the status through semihosting on
-  # aarch64, through QEMU's debug-exit port on x86_64.
+  # aarch64, through QEMU's debug-exit port on amd64.
   # UNATTENDED=1: no harness listens, as on a machine nobody watches (a panic resets it).
   # A server image is told of none: nothing in it knows the word.
   production && local UNATTENDED=1
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = x86_64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   if [ -n "${PIECES_ONCE:-}" ]; then
     p=$(run_pieces system "$arch" "$log") || return 1
@@ -639,19 +640,19 @@ system_program() {
 
 # The UEFI removable-media path of the loader for an architecture.
 loader_path() {
-  case $1 in x86_64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; *) return 1 ;; esac
+  case $1 in amd64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; *) return 1 ;; esac
 }
 
 build_image() {
   local arch=$1 log=$2 cmdline=${3:-} k l t r out lp p
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
   # The test harness hears the exit status through semihosting on aarch64
-  # and QEMU's debug-exit port on x86_64, which the loader and kernel use
+  # and QEMU's debug-exit port on amd64, which the loader and kernel use
   # only when told to (on hardware without a debugger the semihosting call
   # is an exception, and port 0xF4 is nobody's to write).
   # UNATTENDED=1: no harness listens, as on a machine nobody watches (a panic resets it).
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = x86_64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   local -a root=() extra=()
   if [ -n "${PIECES_ONCE:-}" ]; then

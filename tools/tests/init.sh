@@ -37,7 +37,7 @@ EOF
 cat "$FAKE_TC_DIR/components"
 EOF
   chmod +x "$e/bin/rustup"
-  printf 'rust-src-x86_64\nclippy-x86_64\nrustfmt-x86_64\nmiri-x86_64\ncargo-x86_64\n' >"$e/components"
+  printf 'rust-src-amd64\nclippy-amd64\nrustfmt-amd64\nmiri-amd64\ncargo-amd64\n' >"$e/components"
   printf '[toolchain]\nchannel = "%s"\n' "$TC" >"$e/ws/kernel/rust-toolchain.toml"
   echo "${2:-0}" >"$e/ws/MILESTONE"
   : >"$e/fw/usr/share/OVMF/OVMF_CODE_4M.fd"

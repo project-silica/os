@@ -2,11 +2,11 @@
 # Canonical single offline entrypoint to build and install the native Silica
 # C/C++/Rust toolchain from sibling repositories:
 #   1. project-silica/llvm-project -> target/llvm-silica (Triple::Silica)
-#   2. compiler-rt builtins -> x86_64-projectsilica-silica & aarch64-projectsilica-silica
+#   2. compiler-rt builtins -> amd64-projectsilica-silica & aarch64-projectsilica-silica
 #   3. project-silica/rust -> stage1 rustc + host and target libraries
 #   4. project-silica/mlibc -> CRT, C and C++ runtimes using stage1
 #
-# Usage: ./tools/toolchain.sh [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]
+# Usage: ./tools/toolchain.sh [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
@@ -23,17 +23,17 @@ while [ $# -gt 0 ]; do
     --skip-llvm) SKIP_LLVM=1; shift ;;
     --skip-rust) SKIP_RUST=1; shift ;;
     -h|--help)
-      echo "usage: $0 [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]"
+      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]"
       exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
 case "$ARCH" in
-  x86_64) ARCHES=(x86_64) ;;
+  amd64) ARCHES=(amd64) ;;
   aarch64) ARCHES=(aarch64) ;;
-  all) ARCHES=(x86_64 aarch64) ;;
-  *) die "unsupported --arch '$ARCH' (expected x86_64, aarch64, or all)" ;;
+  all) ARCHES=(amd64 aarch64) ;;
+  *) die "unsupported --arch '$ARCH' (expected amd64, aarch64, or all)" ;;
 esac
 
 LLVM_SRC="$WS/llvm-project"
@@ -43,7 +43,9 @@ LLVM_BUILD="$WS/target/llvm-build"
 LLVM_PREFIX="${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"
 export SILICA_LLVM_BIN="$LLVM_PREFIX/bin"
 RUST_BUILD="${SILICA_RUST_BUILD:-$WS/target/rust-build}"
-STAGE1="$RUST_BUILD/x86_64-unknown-linux-gnu/stage1"
+HOST=$(rustc -vV | sed -n "s/^host: //p")
+[ -n "$HOST" ] || die "cannot determine bootstrap host"
+STAGE1="$RUST_BUILD/$HOST/stage1"
 export SILICA_RUSTC="$STAGE1/bin/rustc"
 JOBS=$(nproc 2>/dev/null || echo 8)
 
@@ -94,7 +96,7 @@ for a in "${ARCHES[@]}"; do
   triple="$a-projectsilica-silica"
   build_sysroot --arch "$a" --headers-only
   case "$a" in
-    x86_64) march="-march=x86-64-v3" ;;
+    amd64) march="-march=x86-64-v3" ;;
     aarch64) march="-march=armv8-a" ;;
   esac
   rt_build="$WS/target/compiler-rt-$triple"
@@ -127,7 +129,7 @@ done
 if [ "$SKIP_RUST" = 0 ]; then
   echo "[toolchain] 3/4 building stage-1 rustc + std for Silica"
   RUST_CFG="$WS/target/rust-bootstrap.toml"
-  TARGET_LIST="x86_64-unknown-linux-gnu"
+  TARGET_LIST="$HOST"
   for a in "${ARCHES[@]}"; do
     TARGET_LIST="$TARGET_LIST,$a-projectsilica-silica"
   done
@@ -136,8 +138,8 @@ change-id = "ignore"
 
 [build]
 build-dir = "$RUST_BUILD"
-host = ["x86_64-unknown-linux-gnu"]
-target = ["x86_64-unknown-linux-gnu", "x86_64-projectsilica-silica", "aarch64-projectsilica-silica"]
+host = ["$HOST"]
+target = ["$HOST", "amd64-projectsilica-silica", "aarch64-projectsilica-silica"]
 submodules = false
 docs = false
 compiler-docs = false
@@ -161,7 +163,19 @@ incremental = true
 backtrace = false
 rpath = true
 
-[target.x86_64-unknown-linux-gnu]
+[target.amd64-projectsilica-silica]
+cc = "$LLVM_PREFIX/bin/clang"
+cxx = "$LLVM_PREFIX/bin/clang++"
+ar = "$LLVM_PREFIX/bin/llvm-ar"
+ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
+
+[target.aarch64-projectsilica-silica]
+cc = "$LLVM_PREFIX/bin/clang"
+cxx = "$LLVM_PREFIX/bin/clang++"
+ar = "$LLVM_PREFIX/bin/llvm-ar"
+ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
+
+[target.$HOST]
 llvm-config = "$LLVM_PREFIX/bin/llvm-config"
 llvm-has-rust-patches = true
 EOF
@@ -185,8 +199,14 @@ EOF
     fi
   )
 
-  mkdir -p "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin"
-  ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+  mkdir -p "$STAGE1/lib/rustlib/$HOST/bin"
+  ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/$HOST/bin/rust-lld"
+
+  # The SDK's no_std binaries provide their own entry and heap. Keep their
+  # aborting core, alloc and memory intrinsics separate from hosted std.
+  for a in "${ARCHES[@]}"; do
+    "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding"
+  done
 fi
 
 echo "[toolchain] 4/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"

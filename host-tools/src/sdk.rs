@@ -4,7 +4,7 @@
 //! - `silica-sdk new <name> <dir>`:
 //!   Scaffolds a minimal `#![no_std]`, `#![forbid(unsafe_code)]` Silica GUI
 //!   application (`Cargo.toml`, `silica-app.toml`, `src/main.rs`).
-//! - `silica-sdk pack <app-dir> <out-dir> [--seed <seed-file>] [--bin <elf-path>]`:
+//! - `silica-sdk pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]`:
 //!   Validates `silica-app.toml`, collects the ELF binary and optional assets,
 //!   builds the `silica-pkg` binary bundle manifest, and signs its BLAKE2s-256
 //!   identity with Ed25519 + ML-DSA-87 (`silica_formats::pkgsig`).
@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use silica_formats::blake2s::Blake2s;
+use silica_formats::elf::{EM_AARCH64, EM_AMD64, Elf, PF_W, PF_X};
 use silica_formats::pkgsig;
 use silica_pkg::app::{AppCap, AppManifest, DEFAULT_MEMORY_BITS, MANIFEST_FILE};
 
@@ -276,7 +277,15 @@ fn load_seed(seed_file: Option<&Path>) -> Result<([u8; pkgsig::sign::SEED], bool
     }
 }
 
-fn find_app_binary(app_dir: &Path, manifest: &AppManifest, explicit_bin: Option<&Path>) -> Result<PathBuf, String> {
+fn find_app_binary(
+    app_dir: &Path,
+    manifest: &AppManifest,
+    explicit_bin: Option<&Path>,
+    arch: Option<&str>,
+) -> Result<PathBuf, String> {
+    if explicit_bin.is_some() && arch.is_some() {
+        return Err("choose either --bin or --arch".into());
+    }
     if let Some(p) = explicit_bin {
         if p.is_file() {
             return Ok(p.to_path_buf());
@@ -284,25 +293,26 @@ fn find_app_binary(app_dir: &Path, manifest: &AppManifest, explicit_bin: Option<
         return Err(format!("{}: binary not found", p.display()));
     }
     let direct = app_dir.join(&manifest.bin);
-    if direct.is_file() {
+    if arch.is_none() && direct.is_file() {
         return Ok(direct);
     }
-    let bin_name = manifest.bin.rsplit('/').next().unwrap_or(&manifest.id);
-    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let candidate = Path::new(&target_dir).join("x86_64-silica-user/release").join(bin_name);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
+    let arch = arch.unwrap_or("amd64");
+    if !matches!(arch, "amd64" | "aarch64") {
+        return Err(format!("unsupported SDK architecture '{arch}'"));
     }
-    let local_release = app_dir.join("target/x86_64-silica-user/release").join(bin_name);
-    if local_release.is_file() {
-        return Ok(local_release);
+    let bin_name = manifest.bin.rsplit('/').next().unwrap_or(&manifest.id);
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_dir.join("target"));
+    let candidate = target_dir
+        .join(format!("{arch}-projectsilica-silica/release"))
+        .join(bin_name);
+    if candidate.is_file() {
+        return Ok(candidate);
     }
     Err(format!(
-        "could not find built ELF for '{}' (checked {}, target/x86_64-silica-user/release/{}; pass --bin <path> or run `./tools/sdk.sh build` first)",
-        manifest.bin,
-        direct.display(),
-        bin_name
+        "{} missing. Run `./tools/sdk.sh build <app-dir> --arch {arch}` or supply --bin.",
+        candidate.display()
     ))
 }
 
@@ -340,22 +350,56 @@ fn walk_assets(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Re
     Ok(())
 }
 
+// Check the same bytes that will be hashed. A Cargo output directory
+// selects a build, but does not authenticate its ELF class or machine.
+fn native_binary(data: &[u8], arch: Option<&str>) -> bool {
+    let machine = match data.get(18..20) {
+        Some(m) if m == EM_AMD64.to_le_bytes() && arch.is_none_or(|a| a == "amd64") => EM_AMD64,
+        Some(m) if m == EM_AARCH64.to_le_bytes() && arch.is_none_or(|a| a == "aarch64") => EM_AARCH64,
+        _ => return false,
+    };
+    let Ok(elf) = Elf::parse(data, machine) else {
+        return false;
+    };
+    if !matches!(elf.interp(), Ok(None) | Ok(Some("ld-silica.so"))) {
+        return false;
+    }
+    let mut executable = false;
+    for seg in elf.segments().filter(|s| s.flags & PF_X != 0) {
+        if seg.flags & PF_W != 0 {
+            return false;
+        }
+        executable |= elf
+            .entry
+            .checked_sub(seg.vaddr)
+            .is_some_and(|off| off < seg.data.len() as u64);
+    }
+    executable
+}
+
 /// Pack and sign a Silica application directory into a `pkgstore` bundle.
 pub fn cmd_pack(
     app_dir: &Path,
     out_dir: &Path,
     seed_file: Option<&Path>,
     explicit_bin: Option<&Path>,
+    arch: Option<&str>,
 ) -> Result<[u8; 32], String> {
     let manifest_path = app_dir.join(MANIFEST_FILE);
     let manifest_raw = fs::read(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     let app_manifest =
         AppManifest::parse_bytes(&manifest_raw).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
 
-    let bin_src = find_app_binary(app_dir, &app_manifest, explicit_bin)?;
+    let bin_src = find_app_binary(app_dir, &app_manifest, explicit_bin, arch)?;
     let bin_bytes = fs::read(&bin_src).map_err(|e| format!("{}: {e}", bin_src.display()))?;
-    if bin_bytes.is_empty() {
-        return Err(format!("{}: binary is empty", bin_src.display()));
+    let expected =
+        arch.or_else(|| (explicit_bin.is_none() && bin_src != app_dir.join(&app_manifest.bin)).then_some("amd64"));
+    if !native_binary(&bin_bytes, expected) {
+        return Err(format!(
+            "{}: expected an executable Silica ELF64 image for {}",
+            bin_src.display(),
+            expected.unwrap_or("amd64 or aarch64")
+        ));
     }
 
     let (seed, is_dev_seed) = load_seed(seed_file)?;
@@ -431,7 +475,7 @@ pub fn cmd_verify(bundle_dir: &Path, keys_file: &Path) -> Result<AppManifest, St
 
     let files_root = bundle_dir.join("files");
     let mut app_manifest_bytes: Option<Vec<u8>> = None;
-    let mut file_paths: Vec<String> = Vec::new();
+    let mut executables = Vec::new();
     for file in pkg_manifest.files() {
         let full = files_root.join(file.path);
         let data = fs::read(&full).map_err(|e| format!("{}: {e}", full.display()))?;
@@ -449,15 +493,16 @@ pub fn cmd_verify(bundle_dir: &Path, keys_file: &Path) -> Result<AppManifest, St
         }
         if file.path == MANIFEST_FILE {
             app_manifest_bytes = Some(data);
+        } else if native_binary(&data, None) {
+            executables.push(file.path);
         }
-        file_paths.push(String::from(file.path));
     }
 
     let raw_app = app_manifest_bytes.ok_or_else(|| format!("bundle does not contain {MANIFEST_FILE}"))?;
     let app_manifest = AppManifest::parse_bytes(&raw_app).map_err(|e| format!("invalid {MANIFEST_FILE}: {e}"))?;
-    if !file_paths.iter().any(|p| p == &app_manifest.bin) {
+    if !executables.contains(&app_manifest.bin.as_str()) {
         return Err(format!(
-            "{MANIFEST_FILE} bin '{}' not found in bundle files",
+            "{MANIFEST_FILE} bin '{}' is missing or not a Silica ELF64 executable",
             app_manifest.bin
         ));
     }
@@ -521,7 +566,7 @@ pub fn cmd_docs(out_dir: &Path, idl_dir: &Path) -> Result<usize, String> {
 }
 
 fn usage() -> &'static str {
-    "usage:\n  silica-sdk new <name> <dir>\n  silica-sdk pack <app-dir> <out-dir> [--seed <seed-file>] [--bin <elf-path>]\n  silica-sdk verify <bundle-dir> <keys-file>\n  silica-sdk docs <out-dir> [--idl-dir <idl-protocols-dir>]"
+    "usage:\n  silica-sdk new <name> <dir>\n  silica-sdk pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]\n  silica-sdk verify <bundle-dir> <keys-file>\n  silica-sdk docs <out-dir> [--idl-dir <idl-protocols-dir>]"
 }
 
 fn run() -> Result<(), String> {
@@ -532,11 +577,16 @@ fn run() -> Result<(), String> {
         ["pack", app_dir, out_dir, rest @ ..] => {
             let mut seed_file: Option<&Path> = None;
             let mut bin_file: Option<&Path> = None;
+            let mut arch = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i] {
                     "--seed" if i + 1 < rest.len() => {
                         seed_file = Some(Path::new(rest[i + 1]));
+                        i += 2;
+                    }
+                    "--arch" if arch.is_none() && i + 1 < rest.len() => {
+                        arch = Some(rest[i + 1]);
                         i += 2;
                     }
                     "--bin" if i + 1 < rest.len() => {
@@ -546,7 +596,7 @@ fn run() -> Result<(), String> {
                     other => return Err(format!("unknown flag '{other}'\n{}", usage())),
                 }
             }
-            cmd_pack(Path::new(app_dir), Path::new(out_dir), seed_file, bin_file).map(|_| ())
+            cmd_pack(Path::new(app_dir), Path::new(out_dir), seed_file, bin_file, arch).map(|_| ())
         }
         ["verify", bundle_dir, keys_file] => cmd_verify(Path::new(bundle_dir), Path::new(keys_file)).map(|_| ()),
         ["docs", out_dir] => {
@@ -583,6 +633,38 @@ mod tests {
         dir
     }
 
+    fn executable() -> [u8; 121] {
+        let mut f = [0u8; 121];
+        f[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        f[16] = 2;
+        f[18..20].copy_from_slice(&EM_AMD64.to_le_bytes());
+        f[20] = 1;
+        f[24..32].copy_from_slice(&0x400078u64.to_le_bytes());
+        f[32] = 64;
+        f[52] = 64;
+        f[54] = 56;
+        f[56] = 1;
+        f[64] = 1;
+        f[68] = 5;
+        f[80..88].copy_from_slice(&0x400000u64.to_le_bytes());
+        f[96] = 121;
+        f[104] = 121;
+        f[120] = 0xc3;
+        f
+    }
+
+    #[test]
+    fn reject_mislabelled_or_unloadable_images() {
+        let mut f = executable();
+        assert!(native_binary(&f, Some("amd64")));
+        assert!(!native_binary(&f, Some("aarch64")));
+        for (offset, value) in [(4, 1), (18, 3), (68, 7), (68, 4), (96, 120)] {
+            f = executable();
+            f[offset] = value;
+            assert!(!native_binary(&f, None), "accepted bad field at {offset}");
+        }
+    }
+
     #[test]
     fn new_pack_verify_roundtrip_and_tamper_detection() {
         let root = temp_dir("roundtrip");
@@ -597,9 +679,8 @@ mod tests {
         assert!(app_dir.join(MANIFEST_FILE).is_file());
         assert!(app_dir.join("src/main.rs").is_file());
 
-        // Place a dummy built ELF at `bin/notepad` and an optional static asset.
         fs::create_dir_all(app_dir.join("bin")).unwrap();
-        fs::write(app_dir.join("bin/notepad"), b"\x7fELFdummy-silica-app-binary").unwrap();
+        fs::write(app_dir.join("bin/notepad"), executable()).unwrap();
         fs::create_dir_all(app_dir.join("assets")).unwrap();
         fs::write(app_dir.join("assets/welcome.txt"), b"hello silica\n").unwrap();
 
@@ -608,7 +689,7 @@ mod tests {
         fs::write(&keys_path, pkgsig::sign::keys(&seed)).unwrap();
         fs::write(&wrong_keys_path, pkgsig::sign::keys(&[0x99u8; pkgsig::sign::SEED])).unwrap();
 
-        cmd_pack(&app_dir, &bundle_dir, Some(&seed_path), None).expect("pack signed bundle");
+        cmd_pack(&app_dir, &bundle_dir, Some(&seed_path), None, None).expect("pack signed bundle");
         let verified = cmd_verify(&bundle_dir, &keys_path).expect("verify valid bundle");
         assert_eq!(verified.id, "notepad");
         assert_eq!(verified.version, "0.1.0");
@@ -640,7 +721,7 @@ mod tests {
             "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\ncaps = [\"ui\", \"system:power\"]\n",
         )
         .unwrap();
-        let err = cmd_pack(&app_dir, &bundle_dir, None, None).unwrap_err();
+        let err = cmd_pack(&app_dir, &bundle_dir, None, None, None).unwrap_err();
         assert!(err.contains("forbidden"), "unexpected error: {err}");
 
         // Oversized memory budget must fail closed (> MAX_MEMORY_BITS = 36).
@@ -649,7 +730,7 @@ mod tests {
             "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\nmemory_bits = 37\n",
         )
         .unwrap();
-        let err = cmd_pack(&app_dir, &bundle_dir, None, None).unwrap_err();
+        let err = cmd_pack(&app_dir, &bundle_dir, None, None, None).unwrap_err();
         assert!(err.contains("memory_bits"), "unexpected error: {err}");
 
         let _ = fs::remove_dir_all(&root);

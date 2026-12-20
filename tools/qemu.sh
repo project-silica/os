@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Headless QEMU boot (component A04).
-#   qemu.sh --image <disk.img> [--arch x86_64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
+#   qemu.sh --image <disk.img> [--arch amd64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
 #           [--screendump <file.ppm> [--screendump-after <s>]] [--smp <n>] [--mem <MiB>]
 #           [--pin <host cpu list>] [--stamp <file>] [--no-iommu] [--device <qemu -device argument>]...
 #           [--until <extended regex>] [--no-exit-device] [--reboot] [--nvme <disk image>] [--disk <disk image>] [--tpm <directory>]
@@ -9,7 +9,7 @@
 #           [--on '<extended regex>=<monitor command>']... [--type '<extended regex>=<text>']...
 #           [--console-port <file>] [--port-type '<extended regex>=<text>']...
 #           [--trace <QEMU trace event>]... [--vars <file>] [--display <display>] [--vnc <address>] [--gpu-3d <props>]
-# The x86_64 machine has an IOMMU (Intel VT-d) and its boot disk does its
+# The amd64 machine has an IOMMU (Intel VT-d) and its boot disk does its
 # DMA through it, which is the machine Silica confines drivers on;
 # --no-iommu boots the machine without one. --device adds a device, --object
 # an object one may name (a backend: rng-random,id=zero,filename=/dev/zero).
@@ -20,7 +20,7 @@
 # (the rest hot-plug slots, listed but not enabled).
 # --cpu <model> boots an emulated processor of that model (TCG) instead of
 # the host's or QEMU's most capable one: the CPUs the kernel must run on
-# that this host is not (x86_64 without AVX; Armv8.0 cores without PAN).
+# that this host is not (amd64 without AVX; Armv8.0 cores without PAN).
 # --nvme adds an NVMe controller (QEMU's model, id nvme0) whose namespace 1
 # is a snapshot of the given disk image (--nvme-disk: the image itself,
 # written for real, for the host to read afterwards); --nvme-props gives it properties
@@ -44,14 +44,14 @@
 # was told to do, seen from the device's side).
 # --reboot lets a reset start the machine again (a guest that resets after a
 # panic boots once more), where normally a reset ends the emulator.
-# --no-exit-device leaves out the debug-exit device (x86_64): the guest
+# --no-exit-device leaves out the debug-exit device (amd64): the guest
 # must turn the machine off itself (ACPI), and exit status 0 then means the
 # emulator stopped because the guest turned it off or reset it.
 # --console-port gives the machine a virtio console (port 0 of a
 # virtio-serial device, behind the IOMMU): what the guest sends there is
 # written to <file>. --port-type types <text> there (printf escapes: \r)
 # once the serial line matches the regex: the firmware reads the port too,
-# and would swallow what was typed before the system listens (x86_64).
+# and would swallow what was typed before the system listens (amd64).
 # --on sends a command to QEMU's monitor (system_powerdown: the power
 # button) the first time a serial line matches the expression. --type types
 # the text on the keyboard the same way, a key at a time ('\n' is Enter;
@@ -66,7 +66,7 @@
 # emulator's other threads (the main loop, its workers) on the rest, so a
 # guest that watches for work on a virtual processor never takes the host
 # processor the emulator needs to finish that work. --disk-props adds
-# properties to the boot disk's virtio device (x86_64), as a host tuned for
+# properties to the boot disk's virtio device (amd64), as a host tuned for
 # a benchmark sets them. --stamp writes one line per serial line, "<host
 # time in seconds with microseconds> <text>", after a first line "<time>
 # QEMU START", so boot times are measured by the host.
@@ -97,7 +97,7 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=()
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=x86_64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready)
@@ -198,8 +198,8 @@ case "$nic" in
 esac
 nicdev=$nicdev$nicprops
 case "$arch" in
-  x86_64)
-    bin=qemu-system-x86_64
+  amd64)
+    bin=$QEMU_AMD64
     # TCG needs -cpu max: the kernel requires x2APIC, the TSC-deadline timer and XSAVE.
     accel=(-machine q35 -cpu max); [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=(-machine q35,accel=kvm -cpu host)
     # --cpu: an emulated processor of that model (TCG), to boot on what
@@ -286,12 +286,12 @@ for d in "${drives[@]+"${drives[@]}"}"; do extra+=(-drive "format=raw,file=${d#*
 [ -z "$nvme" ] && [ ${#nvme_ns[@]} = 0 ] || extra+=(-device "nvme,id=nvme0,serial=silica-nvme${nvme:+,drive=nvm}${nvme_props:+,$nvme_props}")
 for ns in "${nvme_ns[@]+"${nvme_ns[@]}"}"; do extra+=(-device "nvme-ns,bus=nvme0,$ns"); done
 
-# --tpm <directory>: the machine has a TPM 2.0 (swtpm, x86_64: behind a
+# --tpm <directory>: the machine has a TPM 2.0 (swtpm, amd64: behind a
 # command/response buffer, as firmware TPMs are), its state in <directory>,
 # kept across runs: the same directory is the same TPM, another is another
 # machine's. It dies with this script, as the guest does.
 if [ -n "$tpm" ]; then
-  [ "$arch" = x86_64 ] || die "--tpm: only x86_64 machines have one here"
+  [ "$arch" = amd64 ] || die "--tpm: only amd64 machines have one here"
   command -v swtpm >/dev/null || die "swtpm is not installed (run tools/init.sh)"
   mkdir -p "$tpm" || die "cannot make the TPM's directory $tpm"
   ( cd "$RUN" && exec setpriv --pdeathsig KILL swtpm socket --tpm2 --tpmstate "dir=$tpm" --ctrl type=unixio,path=tpm.sock --terminate ) >"$RUN/swtpm.out" 2>&1 &
@@ -436,7 +436,7 @@ while kill -0 "$pid" 2>/dev/null; do
     # processor's PC an eighth of a second apart (a spin shows the same few
     # PCs, a stop one), then with the VM stopped every processor's registers,
     # the code around the PC and around its caller, and the interrupt
-    # controller's state where QEMU can show it (x86_64).
+    # controller's state where QEMU can show it (amd64).
     # First the emulator's own threads, before the monitor disturbs them:
     # a monitor that does not answer means QEMU itself is stuck (its main
     # loop, or a processor's thread outside the guest), and this says where.
@@ -448,7 +448,7 @@ while kill -0 "$pid" 2>/dev/null; do
       done
       command -v eu-stack >/dev/null && timeout 20 eu-stack -p "$pid" 2>&1; } >"$serial.stacks"
     if [ -S "$RUN/$mon" ] && command -v socat >/dev/null; then
-      # (QEMU's monitor knows $pc on x86_64 only: on aarch64 the samples are
+      # (QEMU's monitor knows $pc on amd64 only: on aarch64 the samples are
       # the same processor's registers, its PC among them.)
       sample='p/x $pc'; [ "$arch" = aarch64 ] && sample='info registers'
       (cd "$RUN" && {

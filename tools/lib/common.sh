@@ -21,6 +21,15 @@ find_ws() { # workshop root: SILICA_WS, else the first ancestor of the tool suit
 }
 WS=$(find_ws) || die "cannot find the workshop root above $TOOLS"
 export SILICA_WS=$WS
+# External tools use the backend ISA spelling for UEFI, cfg and QEMU.
+backend_arch() {
+  case "$1" in
+    amd64) echo x86_64 ;;
+    aarch64|riscv64) echo "$1" ;;
+    *) return 1 ;;
+  esac
+}
+QEMU_AMD64="qemu-system-$(backend_arch amd64)"
 MANIFEST=$TOOLS/../manifest.toml
 realdir() { (cd "$1" 2>/dev/null && pwd -P); }
 # serial_has <file> <grep options and pattern>: whether the log has a line
@@ -113,7 +122,7 @@ cache_of() { # build cache for one checkout of one repo (keyed by real path)
 host_3d() {
   local rc=0 why
   [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] || { echo "no KVM here"; return 1; }
-  why=$(timeout 2 qemu-system-x86_64 -machine q35 -accel kvm,honor-guest-pat=on -m 64M -display egl-headless \
+  why=$(timeout 2 "$QEMU_AMD64" -machine q35 -accel kvm,honor-guest-pat=on -m 64M -display egl-headless \
     -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=64M -serial none -monitor none 2>&1) || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 124 ] || { echo "QEMU has no 3D GPU here: $(tail -n 1 <<<"$why")"; return 1; }
 }
@@ -192,8 +201,8 @@ cargo_run() {
 firmware_of() { # firmware_of <arch> <code|vars>: the UEFI firmware qemu.sh boots
   local f FW=${SILICA_FW_ROOT:-}
   case "$1:$2" in
-    x86_64:code) set -- /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd ;;
-    x86_64:vars) set -- /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2-ovmf/x64/OVMF_VARS.fd ;;
+    amd64:code) set -- /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd ;;
+    amd64:vars) set -- /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2-ovmf/x64/OVMF_VARS.fd ;;
     aarch64:code) set -- /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw /usr/share/qemu-efi-aarch64/QEMU_EFI.fd ;;
     aarch64:vars) set -- /usr/share/AAVMF/AAVMF_VARS.fd /usr/share/edk2/aarch64/vars-template-pflash.raw ;;
     *) return 1 ;;

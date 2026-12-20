@@ -30,7 +30,7 @@ printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\nc
 cat >"$BIN/rustc" <<'EOF'
 #!/bin/bash
 case "$*" in
-  *-vV*) printf 'rustc 1.0.0\nhost: x86_64-unknown-linux-gnu\n' ;;
+  *-vV*) printf 'rustc 1.0.0\nhost: aarch64-unknown-linux-gnu\n' ;;
   *"--print sysroot"*) echo "$FAKE_FX/sysroot" ;;
 esac
 EOF
@@ -190,7 +190,7 @@ has '^RESULT: pass=1 fail=0 skipped=0 time=[0-9]+$' || bad "clean run: no RESULT
 grep -q -- "-max_total_time=5" "$RUNS" || bad "the run is not time-boxed by --time: $(cat "$RUNS")"
 grep -q -- "-artifact_prefix=$F/kernel/" "$RUNS" || bad "reproducers are not stored under target/fuzz/: $(cat "$RUNS")"
 grep -q -- " $F/kernel/[^ ]*/corpus " "$RUNS" || bad "the corpus is not under target/fuzz/: $(cat "$RUNS")"
-grep -q "target=x86_64-unknown-linux-gnu name=ok_parse" "$BUILDS" || bad "the build does not name the host triple and the target: $(cat "$BUILDS")"
+grep -q "target=aarch64-unknown-linux-gnu name=ok_parse" "$BUILDS" || bad "the build does not name the host triple and the target: $(cat "$BUILDS")"
 w=$(sed -n 's/^CARGO=\([^ ]*\) .*/\1/p' "$BUILDS" | head -n 1)
 if [ -x "$w" ]; then
   : >"$FX/cargo.argv"; PATH="$BIN:$PATH" FAKE_FX="$FX" "$w" build -q

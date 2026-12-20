@@ -22,7 +22,7 @@ SH
 mkdir -p "$tmp/compiler/bin"
 cp "$tmp/bin/rustc" "$tmp/compiler/bin/rustc"
 chmod +x "$tmp/bin/"*
-for arch in x86_64 aarch64; do
+for arch in amd64 aarch64; do
   t=$arch-projectsilica-silica
   lib=$tmp/compiler/lib/rustlib/$t/lib/self-contained
   mkdir -p "$tmp/target/sysroot-$t/lib" "$lib" "$tmp/target/sysroot-$t/include"
@@ -31,7 +31,7 @@ for arch in x86_64 aarch64; do
   mkdir -p "$CARGO_TARGET_DIR/$t"
   touch "$CARGO_TARGET_DIR/$t/probe"
 done
-t=x86_64-projectsilica-silica
+t=amd64-projectsilica-silica
 "$src/silica-cargo.sh" build --target="$t"
 test -f "$CARGO_TARGET_DIR/$t/probe"
 lib=$tmp/compiler/lib/rustlib/$t/lib/self-contained/libc.a

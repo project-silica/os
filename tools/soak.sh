@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mixed-workload server soak harness (M4-05):
-#   ./tools/soak.sh [--seconds N | --hours N] [--arch x86_64]
+#   ./tools/soak.sh [--seconds N | --hours N] [--arch amd64]
 #
 # Boots the Silica server image (remote + httpd) under QEMU and continuously
 # exercises HTTP load, remote status/net/logs/crash inspection, and periodic
@@ -25,7 +25,7 @@ host_ports() {
   return 1
 }
 
-ARCH=x86_64
+ARCH=amd64
 DURATION=60
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     --hours)   DURATION=$(( $2 * 3600 )); shift 2 ;;
     --arch)    ARCH=$2; shift 2 ;;
     -h|--help)
-      echo "usage: $0 [--seconds N | --hours N] [--arch x86_64]"
+      echo "usage: $0 [--seconds N | --hours N] [--arch amd64]"
       exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
   esac

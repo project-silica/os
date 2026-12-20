@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host tests, target builds, QEMU guest tests and size checks.
-#   test.sh [--fast | --full | --deep] [--arch x86_64|all] [--repo <repo>]
+#   test.sh [--fast | --full | --deep] [--arch amd64|all] [--repo <repo>]
 #           [--only <axis>]... [--fresh] [--plan]
 #   test.sh --guest NAME [--guest NAME]...
 # A tier says what must hold; what runs is the part of it whose inputs
@@ -10,11 +10,11 @@
 # inputs is read back instead of run: a second run of an unchanged tree
 # takes seconds whatever the tier, and a change to the shell does not run
 # the kernel's Miri again. What does run, runs at once where it can.
-#   --fast   lint, host tests, x86_64 builds, a boot and x86_64 system tests
-#   --full   every x86_64 guest test (or all arches with --arch all), the boot
+#   --fast   lint, host tests, amd64 builds, a boot and amd64 system tests
+#   --full   every amd64 guest test (or all arches with --arch all), the boot
 #            matrix, Miri, loom and the tools' own tests
-#   --deep   x86_64 guest/boot matrix, fuzzing, benchmarks and Kani proofs
-#   --arch   architecture scope: x86_64 (default for all tiers; no aarch64/riscv64
+#   --deep   amd64 guest/boot matrix, fuzzing, benchmarks and Kani proofs
+#   --arch   architecture scope: amd64 (default for all tiers; no aarch64/riscv64
 #            cross-builds or emulation) or all (opt-in aarch64/riscv64 builds + boots).
 #   --repo   limits the scope to one repository
 #   --fresh  holds nothing: every check of the tier runs (a milestone's
@@ -45,8 +45,8 @@ while [ $# -gt 0 ]; do
     --full) tier=full; shift ;;
     --deep) tier=deep; shift ;;
     --arch)
-      [ $# -ge 2 ] || die "--arch needs x86_64 or all"
-      case "$2" in x86_64|all) arch_scope=$2 ;; *) die "unknown --arch $2 (expected x86_64 or all)" ;; esac
+      [ $# -ge 2 ] || die "--arch needs amd64 or all"
+      case "$2" in amd64|all) arch_scope=$2 ;; *) die "unknown --arch $2 (expected amd64 or all)" ;; esac
       shift 2 ;;
     --repo) repo=$2; shift 2 ;;
     --only)
@@ -76,7 +76,7 @@ want_axis() {
 explicit_only() { [ "${#only[@]}" -gt 0 ]; }
 if [ -z "$arch_scope" ]; then
   if explicit_only && want_axis aarch64; then arch_scope=all
-  else arch_scope=x86_64; fi
+  else arch_scope=amd64; fi
 fi
 start=$(date +%s)
 new_run
@@ -200,10 +200,10 @@ suite_clippy() {
   if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps; then record pass "$s" docs
   else record fail "$s" docs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The system repository's programs only build for Silica: lint them there.
-  if [ "$r" = system ] && [ -f "$(checkout_of kernel)/targets/x86_64-silica-user.json" ]; then
+  if [ "$r" = system ] && [ -f "$(checkout_of kernel)/targets/amd64-silica-user.json" ]; then
     local vend; log=$(logfile "$s" programs)
     if vend=$(merged_vendor system) && cargo_run system "$log" clippy --workspace --bins \
-        --target "$(checkout_of kernel)/targets/x86_64-silica-user.json" -Zjson-target-spec "${BUILD_STD_USER[@]}" \
+        --target "$(checkout_of kernel)/targets/amd64-silica-user.json" -Zjson-target-spec "${BUILD_STD_USER[@]}" \
         --config "source.vendored-sources.directory=\"$vend\"" -- -D warnings; then record pass "$s" programs
     else record fail "$s" programs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   fi
@@ -268,7 +268,7 @@ suite_no_python() {
 
 # Architecture-independent code must not branch on target_arch: ISA-specific
 # logic belongs behind the kernel HAL (kernel/arch/*) or explicit userspace
-# arch/DMA seams. Prevents x86_64-primary iteration from leaking x86
+# arch/DMA seams. Prevents amd64-primary iteration from leaking amd64
 # assumptions into portable crates.
 suite_arch_boundary() {
   local s=arch_boundary bad="" dir f
@@ -408,15 +408,15 @@ suite_host() { # every host test of the repo's default members
 }
 
 # suite_builds [server] [arch_scope]: the kernel and UEFI loader for the active
-# architecture scope (`x86_64` by default; `aarch64` and `riscv64` cross-builds
+# architecture scope (`amd64` by default; `aarch64` and `riscv64` cross-builds
 # only when `--arch all` is explicitly requested). With `server`: production
 # profile (no `harness`).
 suite_builds() {
-  local p=${1:-} scope=${2:-x86_64} s=kernel.build${1:+.$1} a log
-  local arches=(x86_64) loader_arches=(x86_64)
+  local p=${1:-} scope=${2:-amd64} s=kernel.build${1:+.$1} a log
+  local arches=(amd64) loader_arches=(amd64)
   if [ "$scope" = all ]; then
-    arches=(x86_64 aarch64 riscv64)
-    loader_arches=(x86_64 ${p:+aarch64})
+    arches=(amd64 aarch64 riscv64)
+    loader_arches=(amd64 ${p:+aarch64})
   fi
   for a in "${arches[@]}"; do
     log=$(logfile "$s" "$a")
@@ -472,7 +472,7 @@ inos_manifest() {
   local a=$1 manifest name missing=""
   manifest="$(checkout_of kernel)/tests/inos-$a.txt"
   # An entry under #[cfg(target_arch = "...")] is that architecture's alone.
-  for name in $(awk -v arch="$a" '/^const TESTS/ { on = 1 } on && /^\];/ { exit }
+  for name in $(awk -v arch="$(backend_arch "$a")" '/^const TESTS/ { on = 1 } on && /^\];/ { exit }
       on && /#\[cfg\(target_arch = "/ { only = $0; sub(/.*target_arch = "/, "", only); sub(/".*/, "", only); next }
       on { if (only == "" || only == arch) print; only = "" }' "$(checkout_of kernel)/roottest/src/main.rs" | grep -o '("[a-z0-9_]*",' | tr -d '(",'); do
     awk -v t="$name" '$1 == t { found = 1 } END { exit !found }' "$manifest" || missing="$missing $name"
@@ -504,11 +504,11 @@ suite_inos() { # in-OS tests on one architecture, each a unit; --fast boots boot
 }
 
 # suite_cpu_models [name]: the processors Silica must refuse, each by
-# name, and the baseline it must run on (kernel_core::x86): emulated, the
+# name, and the baseline it must run on (kernel_core::amd64): emulated, the
 # host being neither (and an Armv8.0 core, without PAN, which the aarch64
 # user programs are built for). With a name (cpu.no_avx), that one alone.
 suite_cpu_models() {
-  # The baseline: the oldest processors Silica runs on, x86-64-v3 with
+  # The baseline: the oldest processors Silica runs on, AMD64 v3 with
   # x2APIC, the TSC-deadline timer and an invariant TSC; a Zen core, not
   # affected by Meltdown. An Intel core of the same generation is (and the
   # emulator does not report RDCL_NO for any): it is refused
@@ -517,49 +517,49 @@ suite_cpu_models() {
   local only=${1:-} base=EPYC,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 intel=Haswell-noTSX,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 label a model want
   while IFS='|' read -r label a model want; do
     [ -z "$only" ] || [ "$only" = "$label" ] || continue
-    [ "$a" = x86_64 ] || { [ "$arch_scope" = all ] && command -v qemu-system-aarch64 >/dev/null; } || continue
+    [ "$a" = amd64 ] || { [ "$arch_scope" = all ] && command -v qemu-system-aarch64 >/dev/null; } || continue
     gin "$a"
     unit any "inos.$a/$label" "${GIN[@]}" -- run_cpu "$a" "inos.$a" "$label" "$model" "$want"
   done <<EOF
-cpu.baseline|x86_64|$base|
+cpu.baseline|amd64|$base|
 cpu.armv8_0|aarch64|cortex-a72|
-cpu.no_avx|x86_64|$base,-avx,-avx2,-fma,-f16c|ERROR: loader: this processor lacks AVX (x86-64-v3), which Silica requires
-cpu.no_nx|x86_64|$base,-nx|ERROR: loader: this processor lacks NX (no-execute pages), which Silica requires
-cpu.meltdown|x86_64|$intel|ERROR: kernel: this processor is affected by Meltdown
-cpu.no_rng|x86_64|$base,-rdrand,-rdseed|ERROR: kernel: the loader found no source of randomness it trusts
+cpu.no_avx|amd64|$base,-avx,-avx2,-fma,-f16c|ERROR: loader: this processor lacks AVX (AMD64 v3), which Silica requires
+cpu.no_nx|amd64|$base,-nx|ERROR: loader: this processor lacks NX (no-execute pages), which Silica requires
+cpu.meltdown|amd64|$intel|ERROR: kernel: this processor is affected by Meltdown
+cpu.no_rng|amd64|$base,-rdrand,-rdseed|ERROR: kernel: the loader found no source of randomness it trusts
 EOF
   # A firmware that lists more processors than are there (hot-plug slots,
   # online-capable but not enabled): only those present are counted, so a
   # thread is placed on each processor and every one of them runs.
   if [ -z "$only" ] || [ "$only" = cpu.hotplug_slots ]; then
-    gin x86_64
-    unit any inos.x86_64/cpu.hotplug_slots "${GIN[@]}" -- inos_on x86_64 inos.x86_64 smp_run cpu.hotplug_slots --smp 4 --maxcpus 8
+    gin amd64
+    unit any inos.amd64/cpu.hotplug_slots "${GIN[@]}" -- inos_on amd64 inos.amd64 smp_run cpu.hotplug_slots --smp 4 --maxcpus 8
   fi
 }
 
 suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [name]: that one alone
   local only=${1:-} c m
-  gin x86_64
+  gin amd64
   # unit, unless a name was given and this is not it.
   want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
   for c in 1 2 8 64; do
     for m in 256 16384; do
-      want "boot_ok.smp$c.mem$m" && unit any "inos.x86_64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on x86_64 inos.x86_64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
+      want "boot_ok.smp$c.mem$m" && unit any "inos.amd64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on amd64 inos.amd64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
     done
   done
   [ -n "$only" ] && [[ $only != cpu.* ]] || suite_cpu_models "$only"
   if [ -z "$only" ]; then
-    unit any inos.x86_64/panic_backtrace "${GIN[@]}" -- run_panic x86_64 inos.x86_64
-    panic_reset_unit x86_64
-    unit any inos.x86_64/null_object_faults "${GIN[@]}" -- run_panic x86_64 inos.x86_64 null
-    unit any inos.x86_64/stall_named "${GIN[@]}" -- run_panic x86_64 inos.x86_64 park
-    unit any inos.x86_64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen x86_64 inos.x86_64
+    unit any inos.amd64/panic_backtrace "${GIN[@]}" -- run_panic amd64 inos.amd64
+    panic_reset_unit amd64
+    unit any inos.amd64/null_object_faults "${GIN[@]}" -- run_panic amd64 inos.amd64 null
+    unit any inos.amd64/stall_named "${GIN[@]}" -- run_panic amd64 inos.amd64 park
+    unit any inos.amd64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen amd64 inos.amd64
   fi
   # Boots that cannot succeed say why.
-  local e=inos.x86_64 boot='EFI/BOOT/BOOTX64.EFI=$L'
-  boot_error() { local label=$1; shift; want "$label" || return 0; unit any "$e/$label" "${GIN[@]}" -- run_boot_error x86_64 $e "$label" "$@"; }
+  local e=inos.amd64 boot='EFI/BOOT/BOOTX64.EFI=$L'
+  boot_error() { local label=$1; shift; want "$label" || return 0; unit any "$e/$label" "${GIN[@]}" -- run_boot_error amd64 $e "$label" "$@"; }
   boot_error error.no_kernel 'ERROR: loader: SILICA\KERNEL.ELF not found' "$boot"
-  boot_error error.kernel_not_elf 'ERROR: loader: SILICA\KERNEL.ELF is not an x86_64 ELF image' "$boot" 'SILICA/KERNEL.ELF=$L'
+  boot_error error.kernel_not_elf 'ERROR: loader: SILICA\KERNEL.ELF is not an amd64 ELF image' "$boot" 'SILICA/KERNEL.ELF=$L'
   boot_error error.kernel_not_ours 'ERROR: loader: kernel image is not position-independent at the kernel base' "$boot" 'SILICA/KERNEL.ELF=$R'
   boot_error error.no_ramdisk 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K'
   boot_error error.no_root_entry 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'other=$R'
@@ -573,7 +573,7 @@ suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [n
   boot_error error.kernel_replaced 'ERROR: loader: the kernel image is not the one that was signed' $good --unsigned 'SILICA/KERNEL.ELF=$R'
   boot_error error.archive_replaced 'ERROR: loader: the boot archive is not the one that was signed' $good --unsigned 'SILICA/RAMDISK.IMG=$R'
   boot_error error.cmdline_replaced 'ERROR: loader: the command line is not the one that was signed' $good --unsigned 'SILICA/CMDLINE.TXT=$C'
-  want error.older_epoch && unit any "$e/error.older_epoch" "${GIN[@]}" -- run_boot_rollback x86_64 $e
+  want error.older_epoch && unit any "$e/error.older_epoch" "${GIN[@]}" -- run_boot_rollback amd64 $e
   # A damaged archive (one byte flipped in a program's code) runs nothing,
   # the root task included (duplicate names and the rest: the shared
   # reader's own tests, silica_formats::ramdisk and image-builder).
@@ -664,7 +664,7 @@ suite_tools() { # tool self-tests (os/tools/tests/*.sh), each a unit: they take 
     in=(path:os:tools path:os:bench crate:os:silica-image)
     grep -q '^# inputs: idl$' "$t" && in+=(repo:idl ws:bootstrap.pins path:os:manifest.toml)
     grep -q '^# inputs: kernel$' "$t" && in+=(repo:os repo+:kernel)
-    grep -q '^# inputs: system$' "$t" && in+=(repo:os repo+:system repo+:kernel host:qemu-x86_64 host:qemu-aarch64)
+    grep -q '^# inputs: system$' "$t" && in+=(repo:os repo+:system repo+:kernel host:qemu-amd64 host:qemu-aarch64)
     if grep -q '^# alone$' "$t"; then
       [ "$alone" = alone ] && held "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
     elif [ "$alone" != alone ]; then
@@ -955,7 +955,7 @@ uses_host_tools() {
 # system_test <name> [arch]: one of the system image's guest tests (or the faults
 # of one driver, "faults.<driver>"), a unit: each boots its own machine.
 system_test() {
-  local t=$1 a=${2:-x86_64} q=any
+  local t=$1 a=${2:-amd64} q=any
   local -a host=()
   gin "$a" system
   case "$QUIET_SYSTEM" in *" $t "*) q=quiet ;; esac
@@ -983,7 +983,7 @@ repo_units() {
   held "$r.clippy" "repo+:$r" "${LIB[@]}" -- suite_clippy "$r"
   held "$r.host" "repo+:$r" "${LIB[@]}" -- suite_host "$r"
 }
-have_kernel=""; [ -f "$(checkout_of kernel)/targets/x86_64-silica.json" ] && have_kernel=1
+have_kernel=""; [ -f "$(checkout_of kernel)/targets/amd64-silica.json" ] && have_kernel=1
 have_system=""; [ -f "$(checkout_of system)/Cargo.toml" ] && have_system=1
 have_aarch64=""; [ -f "$(checkout_of kernel)/targets/aarch64-silica.json" ] && have_aarch64=1
 # guests: every guest test of the tier, for the phase that is on.
@@ -991,7 +991,7 @@ guests() {
   local t
   if want_axis guests; then
     if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-      suite_inos x86_64
+      suite_inos amd64
       [ "$tier" != fast ] && suite_matrix
     fi
     # The system image: the kernel with the system repository's init as root task.
@@ -1014,7 +1014,7 @@ guests() {
         system_test watchdog
         system_test idle
         system_test http_restart
-        unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64
+        unit any systest.amd64/systest "${GIN[@]}" -- run_systest amd64 systest.amd64
       fi
     fi
   fi
@@ -1049,7 +1049,7 @@ fn_hashes   # before anything forks: every unit's command is one of its inputs
 if [ "${#guests[@]}" -gt 0 ]; then
   # Each on the machine its line in the manifest names; those that judge a
   # time first, one at a time.
-  guest_arches=(x86_64)
+  guest_arches=(amd64)
   if [ "$arch_scope" = all ] && [ -n "$have_aarch64" ]; then guest_arches+=(aarch64); fi
   for PHASE in quiet rest; do
     for guest in "${guests[@]}"; do
@@ -1059,8 +1059,8 @@ if [ "${#guests[@]}" -gt 0 ]; then
           fault=${guest#"$prefix"}
           case "$fault" in
             garbage|stuck|spurious|missed|reset|broken|tiny|generation|short)
-              gin x86_64 system
-              unit any "system.x86_64/$guest" "${GIN[@]}" -- run_faults x86_64 system.x86_64 "$driver" "$fault"
+              gin amd64 system
+              unit any "system.amd64/$guest" "${GIN[@]}" -- run_faults amd64 system.amd64 "$driver" "$fault"
               continue 2 ;;
           esac
         done
@@ -1070,7 +1070,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [ "$guest" = systest ]; then
-            [ "$PHASE" = rest ] && { gin x86_64 system; unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64; }
+            [ "$PHASE" = rest ] && { gin amd64 system; unit any systest.amd64/systest "${GIN[@]}" -- run_systest amd64 systest.amd64; }
           elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
             system_test "${guest%_aarch64}" aarch64
           else
@@ -1091,7 +1091,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           continue ;;
       esac
       # The kernel's panic tests, by name (aarch64's secondary panic too: its
-      # processors are stopped by an SGI, x86_64's by an NMI).
+      # processors are stopped by an SGI, amd64's by an NMI).
       case "$guest" in
         panic_backtrace_secondary)
           if [ "$PHASE" = rest ]; then
@@ -1101,13 +1101,13 @@ if [ "${#guests[@]}" -gt 0 ]; then
           continue ;;
         panic_backtrace | panic_reset | null_object_faults | panic_screen | stall_named)
           if [ "$PHASE" = rest ]; then
-            gin x86_64
+            gin amd64
             case "$guest" in
-              panic_backtrace) unit any inos.x86_64/panic_backtrace "${GIN[@]}" -- run_panic x86_64 inos.x86_64 ;;
-              panic_reset) panic_reset_unit x86_64 ;;
-              null_object_faults) unit any inos.x86_64/null_object_faults "${GIN[@]}" -- run_panic x86_64 inos.x86_64 null ;;
-              stall_named) unit any inos.x86_64/stall_named "${GIN[@]}" -- run_panic x86_64 inos.x86_64 park ;;
-              panic_screen) unit any inos.x86_64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen x86_64 inos.x86_64 ;;
+              panic_backtrace) unit any inos.amd64/panic_backtrace "${GIN[@]}" -- run_panic amd64 inos.amd64 ;;
+              panic_reset) panic_reset_unit amd64 ;;
+              null_object_faults) unit any inos.amd64/null_object_faults "${GIN[@]}" -- run_panic amd64 inos.amd64 null ;;
+              stall_named) unit any inos.amd64/stall_named "${GIN[@]}" -- run_panic amd64 inos.amd64 park ;;
+              panic_screen) unit any inos.amd64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen amd64 inos.amd64 ;;
             esac
           fi
           continue ;;
@@ -1116,9 +1116,9 @@ if [ "${#guests[@]}" -gt 0 ]; then
       for a in "${guest_arches[@]}"; do
         manifest="$(checkout_of kernel)/tests/inos-$a.txt"
         opts=""
-        # Standalone guest harnesses can provide named x86 tests without
+        # Standalone guest harnesses can provide named amd64 tests without
         # a manifest. In that case run_inos validates the name and result.
-        if [ "$guest" != boot_ok ] && { [ "$a" != x86_64 ] || [ -f "$manifest" ]; }; then
+        if [ "$guest" != boot_ok ] && { [ "$a" != amd64 ] || [ -f "$manifest" ]; }; then
           opts=$(awk -v t="$guest" '$1 == t { $1 = ""; print; found = 1; exit } END { exit !found }' "$manifest") || continue
         fi
         found=1

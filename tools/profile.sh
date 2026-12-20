@@ -3,7 +3,7 @@
 #   profile.sh [--bench <name>] [--kvm] [--roofline] [--system|--fs|--fs-meta] [--times <n>] [--per <n>] [--top <n>] [--lines]
 #              [--kernel <dir>] [--count] [--out <dir>] [--image <disk image>]
 #
-# Builds the x86_64 image whose root task runs "bench=<name>[:<times>]"
+# Builds the amd64 image whose root task runs "bench=<name>[:<times>]"
 # (default ipc: only the IPC round trip; null, ctx, fault, timer), boots it,
 # and attributes what the kernel did to the function containing each
 # instruction (with --lines: to its source line).
@@ -69,7 +69,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
   esac
 done
-command -v qemu-system-x86_64 >/dev/null || die "qemu-system-x86_64 is not installed"
+command -v "$QEMU_AMD64" >/dev/null || die "$QEMU_AMD64 is not installed"
 command -v addr2line >/dev/null && command -v nm >/dev/null || die "addr2line and nm (binutils) are not installed"
 [ $count = 1 ] && [ $kvm = 1 ] && die "--count is for instruction counts, not --kvm"
 [ -n "$times" ] || { [ $kvm = 1 ] && times=300 || times=1; }
@@ -82,7 +82,7 @@ if [ $kvm = 1 ]; then
   [ -w /dev/kvm ] || die "KVM is not available"
   sudo -n true 2>/dev/null || die "--kvm needs passwordless sudo for perf (guest samples are privileged)"
   if [ $system = 2 ]; then
-    img=$(build_system_image x86_64 "$out/build.log" "checks=fsbench off=netd bench fsbench.profile=$fsprof") || die "image build failed (log: $out/build.log)"
+    img=$(build_system_image amd64 "$out/build.log" "checks=fsbench off=netd bench fsbench.profile=$fsprof") || die "image build failed (log: $out/build.log)"
     gptdisk=$(host_tool gptdisk "$out/build.log") || die "no gptdisk"
     rm -f "$out/fs.disk"; "$gptdisk" "$out/fs.disk" data 256 >/dev/null
     cpu=$(fastest_cpus 2)
@@ -90,20 +90,20 @@ if [ $kvm = 1 ]; then
   elif [ $system = 1 ]; then
     # The system image's block check alone, its disk as bench.sh's (no
     # event indices), on two processors: the driver's and the client's.
-    img=$(build_system_image x86_64 "$out/build.log" "checks=block off=netd bench") || die "image build failed (log: $out/build.log)"
+    img=$(build_system_image amd64 "$out/build.log" "checks=block off=netd bench") || die "image build failed (log: $out/build.log)"
     cpu=$(fastest_cpus 2)
     "$TOOLS/qemu.sh" --image "$img" --serial "$out/serial" --timeout 600 --smp 2 ${cpu:+--pin "$cpu"} --disk-props event_idx=off >"$out/qemu.log" 2>&1 &
   else
-    img=$(build_image x86_64 "$out/build.log" "bench=$mode:$times") || die "image build failed (log: $out/build.log)"
+    img=$(build_image amd64 "$out/build.log" "bench=$mode:$times") || die "image build failed (log: $out/build.log)"
     cpu=$(fastest_cpus 1)
     "$TOOLS/qemu.sh" --image "$img" --serial "$out/serial" --timeout 600 --smp 1 ${cpu:+--pin "$cpu"} >"$out/qemu.log" 2>&1 &
   fi
-  elf=$(art_dir x86_64)/kernel.elf
+  elf=$(art_dir amd64)/kernel.elf
   q=$!
   # qemu.sh starts QEMU itself; find that process among its children.
   pid=""
   for _ in $(seq 100); do
-    pid=$(pgrep -P "$q" -f "qemu-system-x86_64 " || true)
+    pid=$(pgrep -P "$q" -f "$QEMU_AMD64 " || true)
     [ -n "$pid" ] && break
     sleep 0.05
   done
@@ -179,7 +179,7 @@ if [ $kvm = 1 ]; then
   # service is the only other program at work.
   if [ $system = 2 ]; then
     for p in fsd fsbench; do
-      nm -n -C --defined-only "$(art_dir x86_64)/system/$p.elf" | awk -v p=$p '$2 ~ /^[tTwW]$/ { a = $1; $1 = ""; $2 = ""; sub(/^  /, ""); gsub(/ /, "_"); print a "\t" p ":" $0 }'
+      nm -n -C --defined-only "$(art_dir amd64)/system/$p.elf" | awk -v p=$p '$2 ~ /^[tTwW]$/ { a = $1; $1 = ""; $2 = ""; sub(/^  /, ""); gsub(/ /, "_"); print a "\t" p ":" $0 }'
     done | sort >"$out/usyms"
     grep '^u' "$out/counts" | cut -c2- | awk -F'\t' 'NR == FNR { a[n] = strtonum("0x" $1); f[n++] = $2; next }
       { x = strtonum("0x" $1); lo = 0; hi = n - 1; r = "user:??"
@@ -196,17 +196,17 @@ else
   if [ ! -f "$plugin" ] || [ "$TOOLS/profile/insncount.c" -nt "$plugin" ]; then
     gcc -O2 -shared -fPIC -o "$plugin" "$TOOLS/profile/insncount.c" $(pkg-config --cflags --libs glib-2.0) || die "cannot build the plugin"
   fi
-  code=$(firmware_of x86_64 code); vars=$(firmware_of x86_64 vars)
-  [ -n "$code" ] && [ -n "$vars" ] || die "no x86_64 UEFI firmware (run tools/init.sh)"
+  code=$(firmware_of amd64 code); vars=$(firmware_of amd64 vars)
+  [ -n "$code" ] && [ -n "$vars" ] || die "no amd64 UEFI firmware (run tools/init.sh)"
   img=$image
-  [ -n "$img" ] || img=$(build_image x86_64 "$out/build.log" "bench=$mode:$times") || die "image build failed (log: $out/build.log)"
-  elf=$(art_dir x86_64)/kernel.elf
+  [ -n "$img" ] || img=$(build_image amd64 "$out/build.log" "bench=$mode:$times") || die "image build failed (log: $out/build.log)"
+  elf=$(art_dir amd64)/kernel.elf
   # The emulated firmware occasionally hangs before it starts the loader
   # (as in qemu.sh); such a boot is tried once more. Nothing of Silica ran.
   for attempt in 1 2; do
     cp "$vars" "$out/vars.fd"
     rm -f "$out/serial" "$out/counts"
-    timeout 1800 qemu-system-x86_64 -nodefaults -no-reboot -display none -machine q35 -cpu max \
+    timeout 1800 "$QEMU_AMD64" -nodefaults -no-reboot -display none -machine q35 -cpu max \
       -accel tcg,one-insn-per-tb=on -icount shift=0,sleep=off -smp 2 -m 512 -serial "file:$out/serial" \
       -plugin "$plugin,out=$out/counts,cpu=0" \
       -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd" \

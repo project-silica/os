@@ -391,8 +391,8 @@ run_system() {
   if [ -n "$at" ] && [ "$at" -ge $((t0 - 2)) ] && [ "$at" -le $((t1 + 2)) ]; then record pass "$suite" wall_clock
   else record fail "$suite" wall_clock "the wall clock at boot was '${wall:-not said}', the host's between $(date -u -d @$t0 +%H:%M:%S) and $(date -u -d @$t1 +%H:%M:%S) (serial: $serial)"; fi
   if [ $rc = 0 ] && serial_has "$serial" -x 'BOOT OK'; then
-    # The x86_64 machine has an IOMMU: the system must not call itself unconfined there.
-    if [ "$arch" = x86_64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then
+    # The amd64 machine has an IOMMU: the system must not call itself unconfined there.
+    if [ "$arch" = amd64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then
       record fail "$suite" boot "the device manager says it cannot confine DMA on a machine with an IOMMU (serial: $serial)"; return 1
     fi
     record pass "$suite" boot; return 0
@@ -1097,7 +1097,7 @@ run_toolchain() {
 
   # 1. Predefined macro purity across all Silica triples (C and C++).
   local m_ok=1 ta lang defs
-  for ta in x86_64 aarch64 riscv64; do
+  for ta in amd64 aarch64 riscv64; do
     for lang in c c++; do
       local tool=$cc; [ "$lang" = c++ ] && tool=$cxx
       defs=$("$tool" --target="$ta-projectsilica-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
@@ -3647,7 +3647,7 @@ run_virtio_sound() {
 # locally before M6 only when the host QEMU build lacks virtio-gpu-pci.
 run_virtio_gpu() {
   local arch=$1 suite=$2
-  if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
+  if ! "$QEMU_AMD64" -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
     if [ -n "${CI:-}" ] || [ "$(milestone)" -ge 6 ] || [ -n "${SILICA_EXPLICIT_GUEST:-}" ]; then
       record fail "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
       return 1

@@ -5,7 +5,7 @@
 #
 # Columns (tab-separated):
 #   metric  unit  hw_floor  primary_limit
-null_syscall	ns	45	syscall+sysret silicon latency (~40 ns on 5 GHz x86-64) + register save
+null_syscall	ns	45	syscall+sysret silicon latency (~40 ns on 5 GHz AMD64) + register save
 ipc_roundtrip	ns	180	2x syscall+sysret + 2x cap lookup + register switch
 ctx_switch	ns	120	register switch + FPU/XSAVE state + scheduler charge
 page_fault	ns	350	hardware exception + 4-level page-table walk + map + iretq

@@ -4,7 +4,7 @@
 #   repro.sh [--system]
 # With --system, also build and compare the bootable image containing init,
 # the services, their drivers and the manifests (from the same copies).
-# Builds the x86_64 kernel, the UEFI loader and the disk image twice, each time
+# Builds the amd64 kernel, the UEFI loader and the disk image twice, each time
 # from its own copy of the kernel and os checkouts (tracked files and files not
 # ignored, so uncommitted work is checked too) in a different directory with its
 # own build cache, and compares the artifacts byte for byte in the order kernel
@@ -71,18 +71,18 @@ build() (
     fi
   done
   CARGO_ENV=("RUSTFLAGS=$flags")
-  p=$(build_kernel x86_64 "$OUT/build$n.kernel.log") || fail "build $n: kernel: $(first_error "$OUT/build$n.kernel.log")"
+  p=$(build_kernel amd64 "$OUT/build$n.kernel.log") || fail "build $n: kernel: $(first_error "$OUT/build$n.kernel.log")"
   mkdir -p "$RUN/out$n"
   [ -f "$p" ] || fail "build $n: kernel.elf was not produced"
   cp "$p" "$RUN/out$n/kernel.elf"
   p=$(build_loader "$OUT/build$n.loader.log") || fail "build $n: loader: $(first_error "$OUT/build$n.loader.log")"
   [ -f "$p" ] || fail "build $n: BOOTX64.EFI was not produced"
   cp "$p" "$RUN/out$n/BOOTX64.EFI"
-  p=$(build_image x86_64 "$OUT/build$n.image.log") || fail "build $n: disk image: $(first_error "$OUT/build$n.image.log")"
+  p=$(build_image amd64 "$OUT/build$n.image.log") || fail "build $n: disk image: $(first_error "$OUT/build$n.image.log")"
   [ -f "$p" ] || fail "build $n: disk.img was not produced"
   cp "$p" "$RUN/out$n/disk.img" || fail "build $n: cannot keep disk.img"
   if [[ $include_system == yes ]]; then
-    p=$(build_system_image x86_64 "$OUT/build$n.system.log") || fail "build $n: system image: $(first_error "$OUT/build$n.system.log")"
+    p=$(build_system_image amd64 "$OUT/build$n.system.log") || fail "build $n: system image: $(first_error "$OUT/build$n.system.log")"
     cp "$p" "$RUN/out$n/system.img" || fail "build $n: cannot keep system.img"
   fi
 )

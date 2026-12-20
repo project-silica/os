@@ -7,7 +7,7 @@
 # Conventions the kernel follows so the counts are mechanical:
 #   syscalls      variants of `enum Syscall` in abi/src (every kernel operation is its own syscall)
 #   object types  variants of `enum ObjectType` in abi/src
-#   fast path     ELF sections named .text.fast* in the x86_64 kernel
+#   fast path     ELF sections named .text.fast* in the amd64 kernel
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 ms=$(milestone)
@@ -33,23 +33,23 @@ sections() { # sum of section sizes in ELF $1 whose names match regex $2
 # no server image is built yet, the test images' kernel is (the larger).
 if [ -f "$(checkout_of system)/Cargo.toml" ]; then
   mkdir -p "$OUTBASE"
-  build_server_image x86_64 "$OUTBASE/size.server-image.log" >/dev/null || bad "minimal server image: the build failed (log: $OUTBASE/size.server-image.log)"
+  build_server_image amd64 "$OUTBASE/size.server-image.log" >/dev/null || bad "minimal server image: the build failed (log: $OUTBASE/size.server-image.log)"
 fi
-elf=$ART/x86_64/production/kernel.elf
-[ -f "$elf" ] || elf=$ART/x86_64/kernel.elf
+elf=$ART/amd64/production/kernel.elf
+[ -f "$elf" ] || elf=$ART/amd64/kernel.elf
 if [ -f "$elf" ]; then
-  check "kernel text+rodata (x86_64)" "$(sections "$elf" '^[.](text|rodata)')" 262144 1 " bytes"
-  check "kernel data+bss (x86_64)" "$(sections "$elf" '^[.](data|bss)')" 1048576 1 " bytes"
+  check "kernel text+rodata (amd64)" "$(sections "$elf" '^[.](text|rodata)')" 262144 1 " bytes"
+  check "kernel data+bss (amd64)" "$(sections "$elf" '^[.](data|bss)')" 1048576 1 " bytes"
   fast=$(sections "$elf" '^[.]text[.]fast')
   if [ "$fast" -gt 0 ]; then check "IPC fast path + context switch + syscall entry" "$fast" 32768 2 " bytes"
   else missing "IPC fast path section .text.fast" 2; fi
   # The symbols read whole first: grep stops at a match, and nm writing on
   # into the closed pipe would fail the pipeline (pipefail) and hide it.
   if grep -qE '__rust_(alloc|alloc_zeroed|realloc)$|__rg_alloc' <<<"$(nm "$elf" 2>/dev/null)"; then
-    bad "kernel heap: the x86_64 kernel links an allocator (ceiling 0)"
+    bad "kernel heap: the amd64 kernel links an allocator (ceiling 0)"
   fi
 else
-  missing "kernel image (x86_64)" 1
+  missing "kernel image (amd64)" 1
 fi
 for arch in aarch64 riscv64; do
   aelf=$ART/$arch/production/kernel.elf
@@ -65,9 +65,9 @@ done
 missing_or_measure() { # <name> <file> <budget> <from>
   if [ -f "$2" ]; then check "$1" "$(stat -c %s "$2")" "$3" "$4" " bytes"; else missing "$1" "$4"; fi
 }
-missing_or_measure "kernel + core servers resident text" "$ART/x86_64/core-text.bin" 2097152 5
-if [ -f "$ART/x86_64/server.img.files" ]; then check "minimal server image (its files)" "$(cat "$ART/x86_64/server.img.files")" 16777216 4 " bytes"; else missing "minimal server image" 4; fi
-missing_or_measure "desktop image" "$ART/x86_64/desktop.img" 134217728 6
+missing_or_measure "kernel + core servers resident text" "$ART/amd64/core-text.bin" 2097152 5
+if [ -f "$ART/amd64/server.img.files" ]; then check "minimal server image (its files)" "$(cat "$ART/amd64/server.img.files")" 16777216 4 " bytes"; else missing "minimal server image" 4; fi
+missing_or_measure "desktop image" "$ART/amd64/desktop.img" 134217728 6
 
 # Structural TCB ceilings (syscall count, kernel object types, zero kernel heap).
 if [ -d "$K" ]; then
