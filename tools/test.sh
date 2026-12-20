@@ -1104,7 +1104,11 @@ if [ "${#guests[@]}" -gt 0 ]; then
             gin amd64
             case "$guest" in
               panic_backtrace) unit any inos.amd64/panic_backtrace "${GIN[@]}" -- run_panic amd64 inos.amd64 ;;
-              panic_reset) panic_reset_unit amd64 ;;
+              panic_reset)
+                for a in "${guest_arches[@]}"; do
+                  gin "$a"
+                  panic_reset_unit "$a"
+                done ;;
               null_object_faults) unit any inos.amd64/null_object_faults "${GIN[@]}" -- run_panic amd64 inos.amd64 null ;;
               stall_named) unit any inos.amd64/stall_named "${GIN[@]}" -- run_panic amd64 inos.amd64 park ;;
               panic_screen) unit any inos.amd64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen amd64 inos.amd64 ;;
