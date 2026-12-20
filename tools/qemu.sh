@@ -9,6 +9,9 @@
 #           [--on '<extended regex>=<monitor command>']... [--type '<extended regex>=<text>']...
 #           [--console-port <file>] [--port-type '<extended regex>=<text>']...
 #           [--trace <QEMU trace event>]... [--vars <file>] [--display <display>] [--vnc <address>] [--gpu-3d <props>]
+#           [--ready <file> [--qmp]]
+# --ready publishes the PID and monitor path for this run. --qmp also
+# starts a private machine monitor and includes its socket path in the file.
 # The amd64 machine has an IOMMU (Intel VT-d) and its boot disk does its
 # DMA through it, which is the machine Silica confines drivers on;
 # --no-iommu boots the machine without one. --device adds a device, --object
@@ -96,7 +99,7 @@ user_forwards() {
 
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
-traced=()
+traced=() qmp=""
 varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -112,6 +115,7 @@ while [ $# -gt 0 ]; do
       devices+=(-device "virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M,edid=on,disable-legacy=on,iommu_platform=on${2:+,$2}"); shift 2 ;;
     --vga) vga_arg=$2; shift 2 ;;
     --ready) ready=$2; shift 2 ;;
+    --qmp) qmp=qmp.sock; shift ;;
     --el2) el2=1; shift ;;
     --cpu) cpu_model=$2; shift 2 ;;
     --maxcpus) maxcpus=$2; shift 2 ;;
@@ -156,6 +160,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$image" ] || die "--image is required"
+[ -z "$qmp" ] || [ -n "$ready" ] || die "--qmp requires --ready"
 [ -f "$image" ] || die "image $image not found"
 for n in "$timeout" "$quiet" "$shot_after" "$smp" "$mem"; do
   case "$n" in ''|*[!0-9]*) die "not a number: $n" ;; esac
@@ -340,6 +345,7 @@ if [ -n "$cport" ] && [ ${#port_typing[@]} -gt 0 ]; then
   cport_copy=$!
 fi
 why_stopped=(-trace enable=qemu_system_shutdown_request -trace enable=runstate_set -trace enable=watchdog_perform_action -trace enable=tco_timer_expired)
+[ -z "$qmp" ] || extra+=(-qmp "unix:$qmp,server=on,wait=off")
 for t in "${traced[@]+"${traced[@]}"}"; do why_stopped+=(-trace "enable=$t"); done
 # The guest dies with this script, however it ends: the timeout below is
 # this script's to enforce, and a harness killed mid-run (an interrupted
@@ -353,14 +359,17 @@ command -v setpriv >/dev/null || die "setpriv (util-linux) is needed: the guest 
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
   -drive "format=raw,file=$image,if=none,id=boot,snapshot=on,aio=io_uring" "${disk[@]}" "${vga[@]}" "${extra[@]}" "${devices[@]+"${devices[@]}"}" ) 2>"$RUN/qemu.out" &
 pid=$!
-if [ -n "$ready" ]; then
-  printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon" >"$ready.tmp" && mv "$ready.tmp" "$ready"
-fi
 # Stopped from outside (a test that saw what it waited for): the emulator
 # goes first, and this script exits only once it is gone, so its disks'
 # locks are free for the next run (the kernel's kill at this script's exit
 # came after it, and the next emulator found a disk still locked).
 trap 'kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 143' TERM INT
+if [ -n "$ready" ]; then
+  {
+    printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon"
+    if [ -n "$qmp" ]; then printf 'qmp=%s\n' "$RUN/$qmp"; fi
+  } >"$ready.tmp" && mv "$ready.tmp" "$ready" || die "cannot publish $ready"
+fi
 
 # Each virtual processor on its own host processor; of --emulator, the
 # first takes the disk's I/O thread, the second the network's (vhost-net's
@@ -400,9 +409,6 @@ if [ -n "$shot" ]; then
   ( cd "$RUN" && sleep "$shot_after"
     printf 'screendump %s\n' "$shot" | socat -T5 - "UNIX-CONNECT:$mon" >/dev/null 2>&1 ) >/dev/null 2>&1 &
   shotpid=$!
-if [ -n "$ready" ]; then
-  printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon" >"$ready.tmp" && mv "$ready.tmp" "$ready"
-fi
 fi
 stop_shot() { # a screendump still pending, or the console port's copy, must not outlive the run
   [ -z "$cport_copy" ] || { sleep 0.2; kill "$cport_copy" 2>/dev/null; wait "$cport_copy" 2>/dev/null; cport_copy=""; }

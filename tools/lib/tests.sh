@@ -2513,7 +2513,7 @@ run_interop() {
   done
   if ! serial_has "$serial" '^httpd: listening on port 80'; then
     kill $qemu 2>/dev/null; wait $qemu; iop_down
-    record fail "$suite" interop "httpd never listened: $(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (serial: $serial)"
+    record fail "$suite" interop "httpd never listened: $(guest_start_error "$serial") (serial: $serial)"
     return 1
   fi
   phase() { out=$("$tool" "$guest" "$1" 2>&1); printf '%s\n' "$out" >>"${serial%.log}.interop"; [ -n "$why" ] || why=$(grep -m1 '^ERROR' <<<"$out"); return 0; }
@@ -2572,46 +2572,91 @@ run_interop() {
   else record pass "$suite" interop; fi
 }
 
+guest_start_error() {
+  # A failed device open leaves the serial file empty or absent.
+  local reason=""
+  if [ -s "$1" ]; then reason=$(grep -am1 -E '^(ERROR|PANIC)' "$1" | tr -d '\r'); fi
+  if [ -z "$reason" ]; then reason=$(grep -am1 '^ERROR:' "$1.qemu"); fi
+  printf '%.320s' "${reason:-see $1.qemu}"
+}
+
+# Parse one QMP exchange. Notifications may be interleaved with replies.
+# A stopped guest, missing CPU, duplicate sample or unsupported statistic
+# cannot establish zero wake-ups. Keep the QOM identity for both samples.
+idle_counters() {
+  jq -cse --argjson cpus "$1" '
+    def reply($id):
+      map(select(.id == $id)) | select(length == 1) | .[0].return;
+    select(reply("cap") == {} and (reply("status") | .running == true and .status == "running"))
+    | reply("halt")
+    | select(type == "array" and length == $cpus)
+    | map(select(.provider == "kvm" and (."qom-path" | type == "string" and length > 0)
+                 and (.stats | type == "array" and length == 1)
+                 and .stats[0].name == "halt_wakeup"
+                 and (.stats[0].value | type == "number" and . >= 0 and . < 9007199254740992 and . == floor))
+          | {key: ."qom-path", value: .stats[0].value})
+    | from_entries | select(length == $cpus)'
+}
+
+idle_delta() {
+  jq -ne --argjson a "$1" --argjson b "$2" '
+    ($a | keys) as $ids
+    | select($ids == ($b | keys) and all($ids[]; $b[.] >= $a[.]))
+    | [$ids[] | $b[.] - $a[.]] | add'
+}
+
+idle_sample() (
+  set -o pipefail
+  local socket=$1 cpus=$2
+  # Use the same short socket name as qemu.sh, even in a deep workspace.
+  cd "${socket%/*}" || exit 1
+  socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP' | tee -a /dev/stderr | idle_counters "$cpus"
+{"execute":"qmp_capabilities","id":"cap"}
+{"execute":"query-status","id":"status"}
+{"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm","names":["halt_wakeup"]}]},"id":"halt"}
+QMP
+)
+
 # run_idle <arch> <suite>: the idle server makes no periodic wake-ups (M4;
 # spec/TESTING.md: "Idle wakeups over 60 s: 0 on the server image", observed
 # from the host as the virtual processors' wake-ups from halt). The system
 # boots with its services and the network (netd has its lease and the
 # router answers), settles for 10 s, and KVM's count of halt wake-ups for the
-# machine (debugfs, read with sudo) must not move over the next 60 s. On
+# machine (per-vCPU KVM statistics via QMP) must not move over the next 60 s. On
 # 2026-11-24 it moved by 200 a second: every device client looked every
 # 10 ms for its driver's end; the kernel now tells it (CapNotice).
 run_idle() {
-  local arch=$1 suite=$2 log img serial qemu pid dir a b i
+  local arch=$1 suite=$2 log img serial qemu socket a b delta i cpus=2
   log=$(logfile "$suite" build.idle)
   img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" idle "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" idle)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout 180 --net user >"$serial.qemu" 2>&1 &
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "$cpus" --timeout 180 --net user \
+    --ready "$serial.ready" --qmp >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
     serial_has "$serial" '^netd: the router 10\.0\.2\.2 answers a ping' && break
     kill -0 $qemu 2>/dev/null || break
     sleep 0.1
   done
-  # The machine is ended by ending QEMU itself: qemu.sh then sees its
-  # emulator gone and returns (killing qemu.sh alone left the emulator
-  # running, the guest idling for ever; two were found an hour on).
-  stop() { pkill -f "qemu-system-[a-z0-9_]*.*$serial" 2>/dev/null; wait $qemu 2>/dev/null; }
+  # qemu.sh traps TERM and reaps its own emulator.
+  stop_idle() { kill "$qemu" 2>/dev/null || :; wait "$qemu" 2>/dev/null || :; }
   if ! serial_has "$serial" '^netd: the router 10\.0\.2\.2 answers a ping'; then
-    stop
-    record fail "$suite" idle "the network never came up: $(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (serial: $serial)"; return 1
+    stop_idle
+    record fail "$suite" idle "the network never came up: $(guest_start_error "$serial") (serial: $serial)"; return 1
   fi
   sleep 10
-  pid=$(pgrep -f "qemu-system-[a-z0-9_]*.*$serial" | head -1)
-  dir=$(sudo -n ls /sys/kernel/debug/kvm/ 2>/dev/null | grep "^$pid-" | head -1)
-  if [ -z "$pid" ] || [ -z "$dir" ]; then
-    stop
-    record fail "$suite" idle "cannot read KVM's statistics of the machine (needs KVM and sudo for /sys/kernel/debug/kvm; pid '${pid}')"; return 1
+  socket=$(sed -n 's/^qmp=//p' "$serial.ready")
+  if [ -z "$socket" ] || ! a=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
+     ! sleep 60 || ! b=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
+     ! delta=$(idle_delta "$a" "$b"); then
+    stop_idle
+    record fail "$suite" idle "missing or inconsistent KVM halt_wakeup counters for $cpus running CPUs (log: $serial.qemu)"; return 1
   fi
-  a=$(sudo -n cat "/sys/kernel/debug/kvm/$dir/halt_wakeup"); sleep 60; b=$(sudo -n cat "/sys/kernel/debug/kvm/$dir/halt_wakeup")
-  stop
-  echo "idle: $((b - a)) wake-ups from halt in 60 s" >>"$serial.qemu"
-  if [ "$((b - a))" = 0 ]; then record pass "$suite" idle
-  else record fail "$suite" idle "$((b - a)) wake-ups from halt in 60 s of an idle system, not 0 (serial: $serial)"; fi
+  stop_idle
+  echo "idle: $delta wake-ups from halt in 60 s ($a -> $b)" >>"$serial.qemu"
+  if serial_has "$serial" -E '^(ERROR|PANIC)'; then record fail "$suite" idle "$(guest_start_error "$serial") (serial: $serial)"
+  elif [ "$delta" = 0 ]; then record pass "$suite" idle
+  else record fail "$suite" idle "$delta wake-ups from halt in 60 s of an idle system, not 0 (serial: $serial)"; fi
 }
 
 # run_ntp <arch> <suite>: the wall clock set from a time server (M4: "syncs

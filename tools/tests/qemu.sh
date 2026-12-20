@@ -31,6 +31,7 @@ echo disk >"$FX/disk.img"
 cat >"$BIN/qemu-system-x86_64" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_ARGV"
+echo $$ >"$FAKE_PID"
 serial="" mon=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,12 +44,12 @@ echo "hello from the fake guest" >>"$serial"
 case "$FAKE_MODE" in
   exit:*) exit "${FAKE_MODE#exit:}" ;;
   silent) exit 0 ;;
-  hang) echo "BdsDxe: starting Boot0001" >>"$serial"; echo $$ >"$FAKE_PID"; exec sleep 300 ;;
+  hang) echo "BdsDxe: starting Boot0001" >>"$serial"; exec sleep 300 ;;
   talk)
-    echo "BdsDxe: starting Boot0001" >>"$serial"; echo $$ >"$FAKE_PID"
+    echo "BdsDxe: starting Boot0001" >>"$serial"
     for i in $(seq 12); do echo "still going $i" >>"$serial"; sleep 0.5; done
     exec sleep 300 ;;
-  fwhang) echo $$ >"$FAKE_PID"; exec sleep 300 ;;
+  fwhang) exec sleep 300 ;;
   shot:*)
     line=$(socat -T10 "UNIX-LISTEN:$mon" - 2>/dev/null | head -1)
     f=${line#screendump }
@@ -80,6 +81,20 @@ expect "success (debug-exit 0x10)" 0 0
 grep -qx 'hello from the fake guest' "$S" || bad "serial output not in the serial file"
 grep -qx stale "$S" && bad "the serial file was not truncated at start"
 [ -z "$OUT" ] || bad "success printed output: $OUT"
+grep -qx -- -qmp "$FX/argv" && bad "ordinary boot exposed QMP"
+
+run exit:33 --image "$FX/disk.img" --serial "$S" --qmp
+expect "QMP without a ready file" 2 1
+run exit:33 --image "$FX/disk.img" --serial "$S" --ready "$FX/ready" --qmp
+expect "private machine monitor" 0 0
+grep -qx -- -qmp "$FX/argv" && grep -Fxq 'unix:qmp.sock,server=on,wait=off' "$FX/argv" ||
+  bad "QMP is not on the private socket"
+grep -Fxq "pid=$(cat "$FX/pid")" "$FX/ready" || bad "wrong emulator PID"
+mon=$(sed -n 's/^monitor=//p' "$FX/ready")
+[ -n "$mon" ] && grep -Fxq "qmp=${mon%/*}/qmp.sock" "$FX/ready" || bad "wrong machine monitor path"
+run exit:33 --image "$FX/disk.img" --serial "$S" --ready "$FX/ready"
+expect "human monitor alone" 0 0
+grep -q '^qmp=' "$FX/ready" && bad "stale machine monitor"
 
 run exit:3 --image "$FX/disk.img" --serial "$S" --timeout 20
 expect "guest failure (debug-exit 0x1)" 1 1
