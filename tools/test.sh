@@ -900,6 +900,12 @@ schedule_fuzz() {
 # measured under its own inputs, so an unchanged tree boots nothing.
 suite_bench() {
   in_scope kernel || return 0   # the benchmarks boot the kernel
+  # bench.sh owns its per-metric cache. Plan the driver as a single unit
+  # without probing the desktop, booting guests or updating measurements.
+  if [ "$PLAN" = 1 ]; then
+    printf 'plan\tbench/run\t- benchmark driver\n' >>"$RUN/units.tsv"
+    return 0
+  fi
   local s=bench log l rest id rc n=0
   local -a args=()
   [ "$FRESH" != 1 ] || args=(--fresh)
