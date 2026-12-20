@@ -40,6 +40,11 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
+if [ "$FAKE_MODE" = prompt ]; then
+  [ "$serial" = stdio ] || exit 2
+  printf 'silica: ready\r\n\0silica> '
+  exec sleep 300
+fi
 echo "hello from the fake guest" >>"$serial"
 case "$FAKE_MODE" in
   exit:*) exit "${FAKE_MODE#exit:}" ;;
@@ -99,6 +104,14 @@ expect() { # expect <name> <rc> <ERROR lines>
 
 # ---- outcomes ---------------------------------------------------------------
 S=$FX/serial.log
+# Console prompts wait for input without writing a newline. A stamped
+# run must expose the same bytes to monitor rules before the guest exits.
+run prompt --image "$FX/disk.img" --serial "$S" --timeout 3 --stamp "$FX/times" --until '^silica> $'
+expect "stamped prompt" 0 0
+cmp -s "$S" <(printf 'silica: ready\r\n\0silica> ') || bad "stamping changed the raw serial bytes"
+grep -Eq '^[0-9]+\.[0-9]+ silica> $' "$FX/times" || bad "last partial line was not timed at EOF"
+run exit:33 --image "$FX/disk.img" --serial "$S" --stamp "$S"
+[ "$RC" != 0 ] && [ "$(nerr)" = 1 ] || bad "one file was allowed for both serial and timestamps"
 echo "stale" >"$S"
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20
 expect "success (debug-exit 0x10)" 0 0

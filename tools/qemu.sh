@@ -306,19 +306,15 @@ if [ -n "$tpm" ]; then
 fi
 
 vga=(-vga none); [ -n "$shot" ] && vga=(-vga std); [ -n "$vga_arg" ] && vga=(-vga "$vga_arg")
-: >"$serial"
+: >"$serial" || die "cannot write $serial"
 run=(); [ -n "$pin" ] && command -v taskset >/dev/null && run=(taskset -c "$pin${emulator:+,$emulator}")
 serial_arg="file:$serial" stamper=""
-if [ -n "$stamp" ]; then
-  # The serial port goes through a pipe to a reader that notes when each line arrived.
-  mkfifo "$RUN/serial.fifo" || die "cannot create a fifo in $RUN"
-  ( while IFS= read -r line || [ -n "$line" ]; do
-      printf '%s %s\n' "$EPOCHREALTIME" "$line" >>"$stamp"; printf '%s\n' "$line" >>"$serial"
-    done <"$RUN/serial.fifo" ) &
-  stamper=$!
-  serial_arg=stdio
-  printf '%s QEMU START\n' "$EPOCHREALTIME" >"$stamp"
-fi
+[ -z "$stamp" ] || serial_arg=stdio
+drain_serial() {
+  [ -n "$stamper" ] || return 0
+  wait "$stamper" || die "cannot record $serial and $stamp"
+  stamper=""
+}
 # The serial port's output: on aarch64 a multiplexed character device that
 # semihosting writes to as well, so a test program's semihosting console and
 # the UART end up in one log, in order.
@@ -353,17 +349,33 @@ for t in "${traced[@]+"${traced[@]}"}"; do why_stopped+=(-trace "enable=$t"); do
 # host processors from every measurement made after it. The kernel kills
 # the emulator when its parent (this script) exits, by any signal.
 command -v setpriv >/dev/null || die "setpriv (util-linux) is needed: the guest must die with its harness"
-( cd "$RUN" && [ -z "$stamp" ] || exec >"$RUN/serial.fifo"
+if [ -n "$stamp" ]; then
+  [ ! "$serial" -ef "$stamp" ] || die "--serial and --stamp need different files"
+  mkfifo "$RUN/serial.fifo" || die "cannot create a fifo in $RUN"
+  printf '%s QEMU START\n' "$EPOCHREALTIME" >"$stamp" || die "cannot write $stamp"
+  # Monitor rules must see the original bytes immediately, including a
+  # prompt waiting for input. Only the timestamp log waits for a newline.
+  ( tee -a -- "$serial" <"$RUN/serial.fifo" |
+      while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s %s\n' "$EPOCHREALTIME" "$line" || exit 1
+      done >>"$stamp" ) &
+  stamper=$!
+  # Pair the ends before publishing a PID. Even a guest stopped as soon
+  # as --ready appears must leave a reader that can observe EOF.
+  exec {serial_fd}>"$RUN/serial.fifo" || die "cannot open the serial pipe"
+fi
+( if [ -n "$stamp" ]; then exec >&"$serial_fd"; exec {serial_fd}>&-; fi
   cd "$RUN" && TMPDIR=$RUN exec setpriv --pdeathsig KILL "${run[@]+"${run[@]}"}" "$bin" -nodefaults ${noreboot} -display "$display_arg" -d cpu_reset -D "$RUN/qemu-reset.log" "${why_stopped[@]}" "${accel[@]}" -smp "$smp${maxcpus:+,maxcpus=$maxcpus}" -m "$mem" \
   "${serial_dev[@]}" -monitor "unix:$mon,server,nowait" \
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
   -drive "format=raw,file=$image,if=none,id=boot,snapshot=on,aio=io_uring" "${disk[@]}" "${vga[@]}" "${extra[@]}" "${devices[@]+"${devices[@]}"}" ) 2>"$RUN/qemu.out" &
 pid=$!
+[ -z "$stamp" ] || exec {serial_fd}>&-
 # Stopped from outside (a test that saw what it waited for): the emulator
 # goes first, and this script exits only once it is gone, so its disks'
 # locks are free for the next run (the kernel's kill at this script's exit
 # came after it, and the next emulator found a disk still locked).
-trap 'kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 143' TERM INT
+trap 'kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; drain_serial; exit 143' TERM INT
 if [ -n "$ready" ]; then
   {
     printf 'pid=%s\nmonitor=%s\n' "$pid" "$RUN/$mon"
@@ -470,6 +482,7 @@ while kill -0 "$pid" 2>/dev/null; do
       sed -i '/\x1b\[K/d' "$serial.monitor"
     fi
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; stop_shot
+    drain_serial
     # Where the guest stopped: still in the firmware (it never started a
     # boot option), in the loader, or in the kernel or later.
     where="" after=$timeout firmware_stall=""
@@ -537,7 +550,7 @@ while kill -0 "$pid" 2>/dev/null; do
   done
   if [ -n "$until" ] && grep -aqE -- "$until" <<<"$sample"; then
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; stop_shot
-    [ -z "$stamper" ] || wait "$stamper" 2>/dev/null
+    drain_serial
     exit 0
   fi
   sleep 0.1; waited=$((waited + 1))
@@ -545,8 +558,7 @@ done
 wait "$pid"; rc=$?
 for t in "${traced[@]+"${traced[@]}"}"; do grep -a "^$t" "$RUN/qemu-reset.log" 2>/dev/null; done >"$serial.trace"
 stop_shot
-[ -z "$stamper" ] || wait "$stamper" 2>/dev/null
-stop_shot
+drain_serial
 # Without the exit device, the guest turned the machine off (or reset it,
 # which -no-reboot also ends the emulator on).
 if [ -z "$exitdev" ] && [ "$rc" = 0 ]; then exit 0; fi
