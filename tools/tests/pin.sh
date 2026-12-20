@@ -60,12 +60,12 @@ snap() { # everything that must not change on an error or a read-only run
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 want_err() { # want_err <label> <regex>: nonzero, an ERROR: line matches, nothing changed ($S)
   [ "$RC" != 0 ] || bad "$1: exit 0, want an error: $OUT"
-  printf '%s\n' "$OUT" | grep -E '^ERROR:' | grep -qE -- "$2" || bad "$1: no ERROR line matching '$2': $(printf '%s' "$OUT" | head -n 3 | tr '\n' '|')"
+  grep -E '^ERROR:' <<<"$OUT" | grep -E -- "$2" >/dev/null || bad "$1: no ERROR line matching '$2': $(printf '%s' "$OUT" | head -n 3 | tr '\n' '|')"
   [ "$(snap)" = "$S" ] || bad "$1: something changed on an error"
 }
 want_ok() { # want_ok <label> <last-line regex>
   [ "$RC" = 0 ] || bad "$1: exit $RC, want 0: $(printf '%s' "$OUT" | tail -n 3 | tr '\n' '|')"
-  printf '%s\n' "$OUT" | tail -n 1 | grep -qE -- "$2" || bad "$1: last line '$(printf '%s\n' "$OUT" | tail -n 1)' does not match '$2'"
+  tail -n 1 <<<"$OUT" | grep -E -- "$2" >/dev/null || bad "$1: last line '$(printf '%s\n' "$OUT" | tail -n 1)' does not match '$2'"
   [ "$(nerr)" = 0 ] || bad "$1: an ERROR: line on success: $OUT"
 }
 nc() { G -C "$OS" rev-list --count HEAD; }
@@ -141,14 +141,14 @@ run pin.sh --check; want_ok "check detached at pin" '^PIN: CHECK OK$'
 commit "$WS/idl" f five; S=$(snap)
 run pin.sh --check; want_err "clone ahead" '^ERROR: pin: idl is at [0-9a-f]{12}, pinned [0-9a-f]{12}'
 [ "$(nerr)" = 1 ] || bad "clone ahead: want one ERROR line, got $(nerr)"
-printf '%s\n' "$OUT" | grep -q "CHECK OK" && bad "clone ahead: printed CHECK OK"
+grep -q "CHECK OK" <<<"$OUT" && bad "clone ahead: printed CHECK OK"
 G -C "$WS/idl" reset -q --hard HEAD~1
 # modified and untracked files, in two repositories and in os: one line each
 echo m >>"$WS/spec/f"; echo u >"$WS/.github/untracked"; echo u >"$OS/untracked"; S=$(snap)
 run pin.sh --check; want_err "dirty" '^ERROR: pin: spec has modified'
 [ "$(nerr)" = 3 ] || bad "dirty: want 3 ERROR lines, got $(nerr): $OUT"
-printf '%s\n' "$OUT" | grep -q '^ERROR: pin: \.github has modified' || bad "dirty: untracked file in .github not reported"
-printf '%s\n' "$OUT" | grep -q '^ERROR: pin: os has modified' || bad "dirty: untracked file in os not reported"
+grep -q '^ERROR: pin: \.github has modified' <<<"$OUT" || bad "dirty: untracked file in .github not reported"
+grep -q '^ERROR: pin: os has modified' <<<"$OUT" || bad "dirty: untracked file in os not reported"
 G -C "$WS/spec" checkout -q -- f; rm -f "${WS:?}/.github/untracked" "${OS:?}/untracked"
 # a modified manifest in os
 echo "# x" >>"$MF"; S=$(snap); run pin.sh --check; want_err "manifest modified" '^ERROR: pin: os has modified'; G -C "$OS" checkout -q -- manifest.toml
@@ -172,7 +172,7 @@ printf '# pins\nspec %s\nidl %s\nos %s\nother keepme\n' "$ZERO40" "$ZERO40" "$ZE
 bp() { awk -v r="$1" '$1 == r { print $2 }' "$WS/bootstrap.pins"; }
 run pin.sh
 [ "$RC" = 0 ] && [ "$(nerr)" = 0 ] || bad "bootstrap: pin failed: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'PIN: bootstrap.pins spec idl os' || bad "bootstrap: no line naming the moved pins: $OUT"
+grep -qx 'PIN: bootstrap.pins spec idl os' <<<"$OUT" || bad "bootstrap: no line naming the moved pins: $OUT"
 for r in spec idl; do [ "$(bp "$r")" = "$(pinned "$r")" ] || bad "bootstrap: $r is $(bp "$r"), manifest pins $(pinned "$r")"; done
 [ "$(bp os)" = "$(G -C "$OS" rev-parse HEAD)" ] || bad "bootstrap: os is $(bp os), want the head of os"
 [ "$(bp other)" = keepme ] && grep -qx '# pins' "$WS/bootstrap.pins" || bad "bootstrap: unrelated lines were not kept"

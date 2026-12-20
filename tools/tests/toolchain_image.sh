@@ -83,7 +83,7 @@ run() { # run <args...>: output in $OUT, status in $RC (run from outside any rep
     bash "$OS/tools/toolchain-image.sh" "$@" 2>&1); RC=$?
 }
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-ok_line() { printf '%s\n' "$OUT" | grep -qx 'TOOLCHAIN-IMAGE: OK'; }
+ok_line() { grep -qx 'TOOLCHAIN-IMAGE: OK' <<<"$OUT"; }
 
 # ---- 1. the check: a good definition passes -----------------------------------
 run check
@@ -96,7 +96,7 @@ defect() { # defect <name> <error count or "any"> <pattern>: expects exit 1, tha
   [ $RC = 1 ] || bad "$name: exit $RC, want 1: $OUT"
   if [ "$n" = any ]; then [ "$(errs)" -ge 1 ] || bad "$name: no ERROR line: $OUT"
   else [ "$(errs)" = "$n" ] || bad "$name: want $n ERROR line(s), got $(errs): $OUT"; fi
-  printf '%s\n' "$OUT" | grep '^ERROR:' | grep -Eq -- "$pat" || bad "$name: no ERROR line matching /$pat/: $OUT"
+  grep '^ERROR:' <<<"$OUT" | grep -E -- "$pat" >/dev/null || bad "$name: no ERROR line matching /$pat/: $OUT"
   ok_line && bad "$name: printed 'TOOLCHAIN-IMAGE: OK'"
   reset_good
 }
@@ -159,7 +159,7 @@ defect "a package named in a comment" 1 'package jq.*not installed'
 
 # ---- 3. the image tag ----------------------------------------------------------
 run tag
-[ $RC = 0 ] && printf '%s\n' "$OUT" | grep -Eq '^[0-9a-f]{12}$' && [ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] || bad "tag: want one 12-hex line, exit 0, got exit $RC: $OUT"
+[ $RC = 0 ] && grep -Eq '^[0-9a-f]{12}$' <<<"$OUT" && [ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] || bad "tag: want one 12-hex line, exit 0, got exit $RC: $OUT"
 T1=$OUT; run tag; [ "$OUT" = "$T1" ] || bad "tag is not deterministic: $T1 then $OUT"
 echo "# changed" >>"$CF"; run tag; [ "$OUT" != "$T1" ] || bad "tag does not change with the Containerfile"
 reset_good; run tag; [ "$OUT" = "$T1" ] || bad "tag does not return when the Containerfile does: $T1 then $OUT"
@@ -223,7 +223,7 @@ reset_good
 
 # a repository with no lock file cannot be keyed
 rm -f "$IDL/Cargo.lock" "$IDL/crates/a/Cargo.lock" "$IDL/vendor/x/Cargo.lock" "$IDL/target/debug/Cargo.lock"
-run key idl; [ $RC = 1 ] && [ "$(errs)" = 1 ] && printf '%s\n' "$OUT" | grep -q 'idl.*no Cargo.lock' || bad "key of a repository with no lock file: want exit 1 and 1 ERROR naming idl, got exit $RC: $OUT"
+run key idl; [ $RC = 1 ] && [ "$(errs)" = 1 ] && grep -q 'idl.*no Cargo.lock' <<<"$OUT" || bad "key of a repository with no lock file: want exit 1 and 1 ERROR naming idl, got exit $RC: $OUT"
 run key nosuch; [ $RC != 0 ] && [ "$(errs)" -ge 1 ] || bad "key of an unknown repository: exit $RC: $OUT"
 w "$IDL" Cargo.lock 'version = 3'
 
@@ -233,18 +233,18 @@ for args in "" "bogus" "check extra" "tag extra" "key" "key a b" "restore-key"; 
   # shellcheck disable=SC2086
   run $args; [ $RC = 2 ] && [ "$(errs)" = 1 ] || bad "usage '$args': want exit 2 and 1 ERROR line, got exit $RC: $OUT"
 done
-run bogus; printf '%s\n' "$OUT" | grep -q bogus || bad "unknown argument is not named: $OUT"
+run bogus; grep -q bogus <<<"$OUT" || bad "unknown argument is not named: $OUT"
 
 # ---- 6. the real repositories --------------------------------------------------
 REAL_OS=$(cd "$SRC/.." && pwd -P)
 if [ -f "$REAL_OS/tools/image/Containerfile" ]; then
   RUN_REAL() { OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" "$SRC/toolchain-image.sh" "$@" 2>&1); RC=$?; }
   RUN_REAL check
-  [ $RC = 0 ] && printf '%s\n' "$OUT" | grep -qx 'TOOLCHAIN-IMAGE: OK' || bad "real repositories: check: exit $RC: $(printf '%s\n' "$OUT" | head -n 5 | tr '\n' ' ')"
+  [ $RC = 0 ] && grep -qx 'TOOLCHAIN-IMAGE: OK' <<<"$OUT" || bad "real repositories: check: exit $RC: $(printf '%s\n' "$OUT" | head -n 5 | tr '\n' ' ')"
   RUN_REAL key os
-  [ $RC = 0 ] && printf '%s\n' "$OUT" | grep -Eq '^silica-os-[A-Za-z0-9_]+-[0-9a-f]{12}-[0-9a-f]{16}$' || bad "real os: key: exit $RC: $OUT"
+  [ $RC = 0 ] && grep -Eq '^silica-os-[A-Za-z0-9_]+-[0-9a-f]{12}-[0-9a-f]{16}$' <<<"$OUT" || bad "real os: key: exit $RC: $OUT"
   RUN_REAL tag
-  [ $RC = 0 ] && printf '%s\n' "$OUT" | grep -Eq '^[0-9a-f]{12}$' || bad "real os: tag: exit $RC: $OUT"
+  [ $RC = 0 ] && grep -Eq '^[0-9a-f]{12}$' <<<"$OUT" || bad "real os: tag: exit $RC: $OUT"
   # the real definition pins exactly the channel of os/rust-toolchain.toml and names QEMU and both firmwares
   want=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$REAL_OS/rust-toolchain.toml" | head -n 1)
   [ -n "$want" ] && grep -q "^ARG RUST_CHANNEL=$want\$" "$REAL_OS/tools/image/Containerfile" || bad "real Containerfile: ARG RUST_CHANNEL is not '$want'"

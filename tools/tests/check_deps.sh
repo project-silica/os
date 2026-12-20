@@ -99,14 +99,14 @@ run() { # run <args...>: check-deps.sh in the fake workshop; output in $OUT, sta
   RC=$?
 }
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-ok_line() { printf '%s\n' "$OUT" | grep -qx 'CHECK-DEPS: OK'; }
+ok_line() { grep -qx 'CHECK-DEPS: OK' <<<"$OUT"; }
 
 # violation <label> <repo> <extra manifest text> <regex the one ERROR line must match>
 violation() {
   write "$2" "$3"; run
   [ $RC = 1 ] || bad "$1: exit $RC, want 1: $OUT"
   [ "$(errs)" = 1 ] || bad "$1: want exactly 1 ERROR line, got $(errs): $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR:' | grep -Eq "$4" || bad "$1: the ERROR line does not match /$4/: $OUT"
+  grep '^ERROR:' <<<"$OUT" | grep -E "$4" >/dev/null || bad "$1: the ERROR line does not match /$4/: $OUT"
   ok_line && bad "$1: printed 'CHECK-DEPS: OK' for a violation"
   write "$2" ""
 }
@@ -122,7 +122,7 @@ run
 [ $RC = 0 ] || bad "clean workspace: exit $RC, want 0: $OUT"
 ok_line || bad "clean workspace: no 'CHECK-DEPS: OK' line: $OUT"
 [ "$(errs)" = 0 ] || bad "clean workspace: unexpected ERROR lines: $OUT"
-printf '%s\n' "$OUT" | grep -q '^WARNING:' && bad "clean workspace: unexpected WARNING: $OUT"
+grep -q '^WARNING:' <<<"$OUT" && bad "clean workspace: unexpected WARNING: $OUT"
 
 # ---- 2. the dependency direction ---------------------------------------------
 violation "idl on kernel" idl "libsys = { git = \"$ORG/kernel\" }" 'idl.*kernel/libsys'
@@ -187,7 +187,7 @@ mkcrate "$WS/idl/fuzz" fuzz "[dependencies]
 libsys = { git = \"$ORG/kernel\" }
 [workspace]"
 run
-[ $RC = 1 ] && [ "$(errs)" = 1 ] && printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q 'idl.*fuzz.*kernel/libsys' ||
+[ $RC = 1 ] && [ "$(errs)" = 1 ] && grep '^ERROR:' <<<"$OUT" | grep 'idl.*fuzz.*kernel/libsys' >/dev/null ||
   bad "separate workspace in a subdirectory: want 1 ERROR naming idl, fuzz and kernel/libsys, exit 1, got exit $RC: $OUT"
 rm -rf "$WS/idl/fuzz"
 mkcrate "$WS/idl/vendor/x" x "[dependencies]
@@ -211,11 +211,11 @@ write kernel ""
 # a manifest cargo cannot read: an error for the root, a warning for a nested one
 mkdir -p "$WS/system/templates/app"; echo 'name = {{name}}' >"$WS/system/templates/app/Cargo.toml"
 run
-[ $RC = 0 ] && ok_line && printf '%s\n' "$OUT" | grep -q '^WARNING:.*templates/app' || bad "unreadable nested manifest: want a WARNING naming it and exit 0, got exit $RC: $OUT"
+[ $RC = 0 ] && ok_line && grep -q '^WARNING:.*templates/app' <<<"$OUT" || bad "unreadable nested manifest: want a WARNING naming it and exit 0, got exit $RC: $OUT"
 rm -rf "$WS/system/templates"
 cp "$WS/drivers/Cargo.toml" "$FX/drivers.toml"; echo 'this is not toml [' >"$WS/drivers/Cargo.toml"
 run
-[ $RC = 1 ] && [ "$(errs)" = 1 ] && printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q drivers || bad "unreadable root manifest: want exit 1 and 1 ERROR naming drivers, got exit $RC: $OUT"
+[ $RC = 1 ] && [ "$(errs)" = 1 ] && grep '^ERROR:' <<<"$OUT" | grep drivers >/dev/null || bad "unreadable root manifest: want exit 1 and 1 ERROR naming drivers, got exit $RC: $OUT"
 cp "$FX/drivers.toml" "$WS/drivers/Cargo.toml"
 
 # ---- 6. several violations, one line each ------------------------------------
@@ -226,7 +226,7 @@ run
 [ $RC = 1 ] || bad "three violations: exit $RC, want 1"
 [ "$(errs)" = 3 ] || bad "three violations: want 3 ERROR lines, got $(errs): $OUT"
 for pat in 'idl.*kernel/libsys' 'system.*os/tool' 'drivers.*system/other'; do
-  printf '%s\n' "$OUT" | grep -q "^ERROR:.*$pat" || bad "three violations: no ERROR line for /$pat/: $OUT"
+  grep -q "^ERROR:.*$pat" <<<"$OUT" || bad "three violations: no ERROR line for /$pat/: $OUT"
 done
 write idl ""; write system ""; write drivers ""
 run; [ $RC = 0 ] || bad "after the violations were removed: exit $RC: $OUT"
@@ -234,7 +234,7 @@ run; [ $RC = 0 ] || bad "after the violations were removed: exit $RC: $OUT"
 # ---- 8. usage ----------------------------------------------------------------
 run bogus
 [ $RC = 2 ] || bad "unknown argument: exit $RC, want 2: $OUT"
-[ "$(errs)" = 1 ] && printf '%s\n' "$OUT" | grep -q 'bogus' || bad "unknown argument: want 1 ERROR line naming it: $OUT"
+[ "$(errs)" = 1 ] && grep -q 'bogus' <<<"$OUT" || bad "unknown argument: want 1 ERROR line naming it: $OUT"
 ok_line && bad "unknown argument: printed 'CHECK-DEPS: OK'"
 
 # ---- 9. the real repositories ------------------------------------------------

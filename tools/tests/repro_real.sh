@@ -80,24 +80,24 @@ fi
 # ---- 1. the planted nondeterministic image builder ------------------------------------------
 OUT=$(cat "$FX/planted.out"); RC=$(cat "$FX/planted.out.rc" 2>/dev/null)
 [ "$RC" = 1 ] || bad "planted: exit ${RC:-none}, want 1: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'REPRO: FAILED' || bad "planted: no REPRO: FAILED line: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'REPRO: OK' && bad "planted: REPRO: OK printed for a nondeterministic image builder"
+grep -qx 'REPRO: FAILED' <<<"$OUT" || bad "planted: no REPRO: FAILED line: $OUT"
+grep -qx 'REPRO: OK' <<<"$OUT" && bad "planted: REPRO: OK printed for a nondeterministic image builder"
 [ "$(printf '%s\n' "$OUT" | grep -c '^ERROR:')" = 1 ] || bad "planted: want exactly one ERROR line: $OUT"
-printf '%s\n' "$OUT" | grep '^ERROR: repro: ' | grep -q 'disk\.img' || bad "planted: the ERROR line does not name disk.img: $OUT"
-printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q 'kernel\.elf\|BOOTX64' && bad "planted: the ERROR line names an artifact that is reproducible: $OUT"
-printf '%s\n' "$OUT" | grep -q 'kernel\.elf identical' || bad "planted: kernel.elf was not reported identical: $OUT"
-printf '%s\n' "$OUT" | grep -q 'BOOTX64\.EFI identical' || bad "planted: BOOTX64.EFI was not reported identical: $OUT"
+grep '^ERROR: repro: ' <<<"$OUT" | grep 'disk\.img' >/dev/null || bad "planted: the ERROR line does not name disk.img: $OUT"
+grep '^ERROR:' <<<"$OUT" | grep 'kernel\.elf\|BOOTX64' >/dev/null && bad "planted: the ERROR line names an artifact that is reproducible: $OUT"
+grep -q 'kernel\.elf identical' <<<"$OUT" || bad "planted: kernel.elf was not reported identical: $OUT"
+grep -q 'BOOTX64\.EFI identical' <<<"$OUT" || bad "planted: BOOTX64.EFI was not reported identical: $OUT"
 [ -s "$FX/planted-logs/disk.img/build1" ] && [ -s "$FX/planted-logs/disk.img/build2" ] ||
   bad "planted: the two disk images are not kept under target/logs/repro/disk.img/"
 
 # ---- 2. the unmodified checkout ----------------------------------------------------------------
 OUT=$(cat "$FX/clean.out"); RC=$(cat "$FX/clean.out.rc" 2>/dev/null)
 [ "$RC" = 0 ] || bad "unmodified: exit ${RC:-none}, want 0: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'REPRO: OK' || bad "unmodified: no REPRO: OK line: $OUT"
-printf '%s\n' "$OUT" | grep -q 'REPRO: FAILED' && bad "unmodified: REPRO: FAILED printed: $OUT"
+grep -qx 'REPRO: OK' <<<"$OUT" || bad "unmodified: no REPRO: OK line: $OUT"
+grep -q 'REPRO: FAILED' <<<"$OUT" && bad "unmodified: REPRO: FAILED printed: $OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c '^ERROR:')" = 0 ] || bad "unmodified: unexpected ERROR: $OUT"
 for a in kernel.elf BOOTX64.EFI disk.img system.img; do
-  printf '%s\n' "$OUT" | grep -q "$a identical" || bad "unmodified: no line saying $a is identical: $OUT"
+  grep -q "$a identical" <<<"$OUT" || bad "unmodified: no line saying $a is identical: $OUT"
 done
 
 [ $fails = 0 ] && { grep '^repro: .* identical' "$FX/clean.out"; echo "repro-real: OK"; }

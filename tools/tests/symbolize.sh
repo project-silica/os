@@ -88,7 +88,7 @@ runin() { # runin <stdin file> <args...>
   RC=$?
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 expect() { # expect <name> <rc> <ERROR lines>
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 400))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 400))"
@@ -149,25 +149,25 @@ expect "log" 0 0
 printf '%s\n' "$OUT" | grep -vE '^    (0x)?[0-9a-f]+ .* at ' | cmp -s - "$LOG" || bad "log: the log lines were not preserved around the decoded lines: $OUT"
 decoded=$(printf '%s\n' "$OUT" | grep -cE '^    (0x)?[0-9a-f]+ .* at ')
 [ "$decoded" = 4 ] || bad "log: $decoded decoded lines, expected 4 (rip, #0, #1, #2): $OUT"
-printf '%s\n' "$OUT" | awk '/^rip=/ { getline; print; exit }' | grep -qE "^    $LEAF known_leaf $(at "$L_LEAF")" ||
+awk '/^rip=/ { getline; print; exit }' <<<"$OUT" | grep -E "^    $LEAF known_leaf $(at "$L_LEAF")" >/dev/null ||
   bad "log: the line with rip= is not followed by its decoding: $OUT"
-printf '%s\n' "$OUT" | grep -A1 '^#0 ' | grep -qE "^    $LEAF known_leaf " || bad "log: frame #0 not decoded under its line: $OUT"
+grep -A1 '^#0 ' <<<"$OUT" | grep -E "^    $LEAF known_leaf " >/dev/null || bad "log: frame #0 not decoded under its line: $OUT"
 # Frame #1 holds a return address: the call site (known_caller, the call line)
 # is decoded, not the instruction after the call (the closing-brace line).
-printf '%s\n' "$OUT" | grep -A1 '^#1 ' | grep -qE "^    $RET known_caller $(at "$L_CALL")" ||
+grep -A1 '^#1 ' <<<"$OUT" | grep -E "^    $RET known_caller $(at "$L_CALL")" >/dev/null ||
   bad "log: frame #1 did not decode to the call site (line $L_CALL, not $L_AFTER): $OUT"
-printf "%s\n" "$OUT" | grep -A1 "^#2: " | grep -qE "^    ${C4#0x} known_caller " || bad "log: frame #2 without 0x not decoded: $OUT"
+grep -A1 "^#2: " <<<"$OUT" | grep -E "^    ${C4#0x} known_caller " >/dev/null || bad "log: frame #2 without 0x not decoded: $OUT"
 case "$OUT" in *"rsp=0xffff800000001000"*) ;; *) bad "log: the register line was altered" ;; esac
-printf "%s\n" "$OUT" | grep -E "^    " | grep -qF 0xffff800000001000 && bad "log: a stack address was decoded"
-printf '%s\n' "$OUT" | grep -A1 '^  frame 0x1' | grep -qE '^    ' && bad "log: 0x1 or 0x0 was decoded"
+grep -E "^    " <<<"$OUT" | grep -F 0xffff800000001000 >/dev/null && bad "log: a stack address was decoded"
+grep -A1 '^  frame 0x1' <<<"$OUT" | grep -E '^    ' >/dev/null && bad "log: 0x1 or 0x0 was decoded"
 
 # The same log on standard input, with "-" and without an argument.
 runin "$LOG" --elf "$HIGH"
 expect "stdin" 0 0
-printf '%s\n' "$OUT" | grep -qE "^    $LEAF known_leaf " || bad "stdin: not decoded"
+grep -qE "^    $LEAF known_leaf " <<<"$OUT" || bad "stdin: not decoded"
 runin "$LOG" --elf "$HIGH" -
 expect "stdin dash" 0 0
-printf '%s\n' "$OUT" | grep -qE "^    $LEAF known_leaf " || bad "stdin dash: not decoded"
+grep -qE "^    $LEAF known_leaf " <<<"$OUT" || bad "stdin dash: not decoded"
 
 # A log with nothing to decode comes out unchanged, status 0.
 printf 'BOOT OK\nhello 0x10 world\n' >"$FX/plain.log"

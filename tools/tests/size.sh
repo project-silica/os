@@ -61,7 +61,7 @@ run() { # run: size.sh in the fake workshop; output in $OUT, status in $RC
 }
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 skips() { printf '%s\n' "$OUT" | grep -c '^SKIP:'; }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 expect_pass() { # expect_pass <case> [skips wanted]
   run
   [ "$RC" = 0 ] || bad "$1: exit $RC, want 0: $OUT"
@@ -73,7 +73,7 @@ expect_fail() { # expect_fail <case> <regex the one ERROR must match>
   run
   [ "$RC" = 1 ] || bad "$1: exit $RC, want 1: $OUT"
   [ "$(errs)" = 1 ] || bad "$1: want exactly one ERROR line, got $(errs): $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR:' | grep -qE -- "$2" || bad "$1: ERROR does not match '$2': $OUT"
+  grep '^ERROR:' <<<"$OUT" | grep -E -- "$2" >/dev/null || bad "$1: ERROR does not match '$2': $OUT"
   has '^SIZE: FAIL$' || bad "$1: no SIZE: FAIL line: $OUT"
   has '^SIZE: PASS$' && bad "$1: printed SIZE: PASS despite an error"
 }

@@ -69,7 +69,7 @@ RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 # ---- 1. fresh workspace ------------------------------------------------------
 run
 [ $RC = 0 ] || bad "fresh sync: exit $RC, want 0: $OUT"
-printf '%s\n' "$OUT" | grep -qx 'SYNC: OK' || bad "fresh sync: no 'SYNC: OK' line: $OUT"
+grep -qx 'SYNC: OK' <<<"$OUT" || bad "fresh sync: no 'SYNC: OK' line: $OUT"
 [ "$(errs)" = 0 ] || bad "fresh sync: unexpected ERROR lines: $OUT"
 for r in workshop os alpha .dot; do
   dir="$WS/$r"; [ "$r" != workshop ] || dir=$WS
@@ -101,7 +101,7 @@ grep -Fq "sync: HEAD alpha $(cat "$FX/alpha.pin")" <<<"$OUT" && bad "second sync
 [ -f "$WS/alpha/local.txt" ] || bad "second sync lost a local commit"
 grep -q dirty "$WS/alpha/README.md" || bad "second sync reverted an uncommitted change"
 [ "$(git -C "$WS/.dot" symbolic-ref --short HEAD)" = topic ] || bad "second sync switched a clone off its branch"
-printf '%s\n' "$OUT" | grep -q 'cloned' && bad "second sync claims to have cloned something: $OUT"
+grep -q 'cloned' <<<"$OUT" && bad "second sync claims to have cloned something: $OUT"
 git -C "$WS/alpha" checkout -q -- README.md; git -C "$WS/.dot" checkout -q main
 
 # ---- 3. a clone that lacks its pin is an error --------------------------------
@@ -110,8 +110,8 @@ rm -rf "$WS/.dot"; git clone -q "$FX/lonely" "$WS/.dot"
 run
 [ $RC != 0 ] || bad "clone without its pin: exit 0, want non-zero"
 [ "$(errs)" = 1 ] || bad "clone without its pin: want exactly 1 ERROR line, got $(errs): $OUT"
-printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q '\.dot' || bad "clone without its pin: ERROR does not name the repository"
-printf '%s\n' "$OUT" | grep -qx 'SYNC: OK' && bad "clone without its pin: printed 'SYNC: OK'"
+grep '^ERROR:' <<<"$OUT" | grep '\.dot' >/dev/null || bad "clone without its pin: ERROR does not name the repository"
+grep -qx 'SYNC: OK' <<<"$OUT" && bad "clone without its pin: printed 'SYNC: OK'"
 [ -d "$WS/.dot/.git" ] && [ "$(head_of "$WS/.dot")" = "$(head_of "$FX/lonely")" ] || bad "clone without its pin was modified"
 rm -rf "$WS/.dot"
 
@@ -164,7 +164,7 @@ git -C "$WS/alpha" cat-file -e "$(cat "$FX/alpha.head3")^{commit}" 2>/dev/null |
 mv "$R/alpha" "$R/alpha.away"
 run --update
 [ $RC = 0 ] || bad "--update with an unreachable remote: exit $RC, want 0 (a SKIP): $OUT"
-printf '%s\n' "$OUT" | grep -q '^SKIP:' || bad "--update with an unreachable remote: no SKIP line: $OUT"
+grep -q '^SKIP:' <<<"$OUT" || bad "--update with an unreachable remote: no SKIP line: $OUT"
 [ "$(errs)" = 0 ] || bad "--update with an unreachable remote: ERROR lines: $OUT"
 mv "$R/alpha.away" "$R/alpha"
 

@@ -39,7 +39,7 @@ run() {
 nlines() { printf '%s\n' "$OUT" | wc -l; }
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 last() { printf '%s\n' "$OUT" | tail -n 1; }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 # Every line must be a suite summary, an ERROR line or the RESULT line.
 shape() { # shape <case>
   local l seen=" " s
@@ -49,14 +49,14 @@ shape() { # shape <case>
       ERROR:*) ;;
       "test: ran "*" checks ("*" s of work), held "*) ;;   # what ran and what was held
       *)
-        printf '%s\n' "$l" | grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' ||
+        grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' <<<"$l" ||
           { bad "$1: line is neither a suite summary, ERROR nor RESULT: $l"; continue; }
         s=${l%%:*}
         case "$seen" in *" $s "*) bad "$1: more than one summary line for suite $s" ;; esac
         seen+="$s " ;;
     esac
   done <<<"$OUT"
-  printf '%s\n' "$OUT" | grep -qE '^RESULT: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+ time=[0-9]+$' || bad "$1: no well-formed RESULT line: $OUT"
+  grep -qE '^RESULT: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+ time=[0-9]+$' <<<"$OUT" || bad "$1: no well-formed RESULT line: $OUT"
   [ "$(last | cut -c1-7)" = "RESULT:" ] || bad "$1: RESULT is not the final line: $(last)"
 }
 

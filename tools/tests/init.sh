@@ -59,8 +59,8 @@ expect_one_error() { # expect_one_error <case> <text the ERROR must contain> <fi
   run "$1"
   [ "$RC" = 1 ] || bad "$1: exit $RC, want 1"
   [ "$(errs)" = 1 ] || bad "$1: want exactly one ERROR line, got: $OUT"
-  grep '^ERROR:' <<<"$OUT" | grep -q -- "$2" || bad "$1: ERROR does not mention '$2': $OUT"
-  grep '^ERROR:' <<<"$OUT" | grep -q "fix: .*$3" || bad "$1: ERROR carries no fix mentioning '$3': $OUT"
+  grep '^ERROR:' <<<"$OUT" | grep -- "$2" >/dev/null || bad "$1: ERROR does not mention '$2': $OUT"
+  grep '^ERROR:' <<<"$OUT" | grep "fix: .*$3" >/dev/null || bad "$1: ERROR carries no fix mentioning '$3': $OUT"
   grep -q '^INIT: OK' <<<"$OUT" && bad "$1: printed INIT: OK despite an error"
 }
 
@@ -84,8 +84,8 @@ mkenv later 0; rm -f "$FX/later/fw/usr/share/AAVMF/AAVMF_CODE.fd"
 run later
 [ "$RC" = 0 ] || bad "later: M0 without aarch64 firmware must still pass, exit $RC: $OUT"
 [ "$(errs)" = 0 ] || bad "later: M0 without aarch64 must not ERROR: $OUT"
-grep '^SKIP:' <<<"$OUT" | grep -q 'aarch64' || bad "later: no SKIP line for aarch64: $OUT"
-grep '^SKIP:' <<<"$OUT" | grep -q 'fix:' || bad "later: SKIP line carries no fix: $OUT"
+grep '^SKIP:' <<<"$OUT" | grep 'aarch64' >/dev/null || bad "later: no SKIP line for aarch64: $OUT"
+grep '^SKIP:' <<<"$OUT" | grep 'fix:' >/dev/null || bad "later: SKIP line carries no fix: $OUT"
 grep -q '^INIT: OK' <<<"$OUT" || bad "later: no INIT: OK at M0: $OUT"
 mkenv m2 2; rm -f "$FX/m2/fw/usr/share/AAVMF/AAVMF_CODE.fd"
 expect_one_error m2 aarch64 'aarch64'
@@ -94,7 +94,7 @@ mkenv m2q 2; rm -f "$FX/m2q/bin/qemu-system-aarch64"
 expect_one_error m2q aarch64 'aarch64'
 mkenv m5gpu 5; touch "$FX/m5gpu/no-virtio-gpu"
 run m5gpu
-[ "$RC" = 0 ] && [ "$(errs)" = 0 ] && grep '^SKIP:' <<<"$OUT" | grep -q 'qemu-system-gui' || bad "m5gpu: M5 without virtio-gpu-pci must SKIP cleanly: $OUT"
+[ "$RC" = 0 ] && [ "$(errs)" = 0 ] && grep '^SKIP:' <<<"$OUT" | grep 'qemu-system-gui' >/dev/null || bad "m5gpu: M5 without virtio-gpu-pci must SKIP cleanly: $OUT"
 mkenv m6gpu 6; touch "$FX/m6gpu/no-virtio-gpu"
 expect_one_error m6gpu 'virtio-gpu-pci' 'qemu-system-gui'
 
@@ -104,7 +104,7 @@ for tool in git jq cargo rustup sha256sum size nm socat; do
   case $tool in git | jq | sha256sum) # also used by the library or the test shell; init.sh must still report it
     run "no-$tool"
     [ "$RC" != 0 ] || bad "no-$tool: exit 0 with $tool missing: $OUT"
-    grep '^ERROR:' <<<"$OUT" | grep -q "$tool" || bad "no-$tool: no ERROR naming $tool: $OUT" ;;
+    grep '^ERROR:' <<<"$OUT" | grep "$tool" >/dev/null || bad "no-$tool: no ERROR naming $tool: $OUT" ;;
     *) expect_one_error "no-$tool" "$tool" "install $tool" ;;
   esac
 done

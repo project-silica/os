@@ -76,12 +76,22 @@ chmod +x "$BIN/monitor-command"
 run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, status in $RC, seconds in $SECS
   local mode=$1; shift
   local t0=$SECONDS
+  : >"$FX/argv"
   OUT=$(cd "$FX" && env -i PATH="$BIN:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     SILICA_FW_ROOT="$FW" SILICA_FW_TIMEOUT="${SILICA_FW_TIMEOUT:-}" FAKE_MODE="$mode" FAKE_ARGV="$FX/argv" FAKE_PID="$FX/pid" \
     bash "$OS/tools/qemu.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
+# Inspect the recorded vector directly. With pipefail a successful grep -q
+# can close a pipe before printf writes the last arguments. Check singletons
+# together with their values: -display none must never satisfy -vga none.
+option_is() {
+  awk -v opt="$1" -v want="$2" '
+    $0 == opt { count++; if ((getline) > 0 && $0 == want) matched++ }
+    END { exit (count != 1 || matched != 1) }
+  ' "$FX/argv"
+}
 expect() { # expect <name> <rc> <ERROR lines>
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 500))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 500))"
@@ -153,33 +163,32 @@ grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 # ---- default serial file, arguments handed to QEMU ----------------------------
 run exit:33 --image "$FX/disk.img" --timeout 20
 expect "default serial file" 0 0
-a=$(cat "$FX/argv")
-for w in "-display" "none" "-no-reboot" "isa-debug-exit,iobase=0xf4,iosize=0x04" "-nodefaults"; do
-  printf '%s\n' "$a" | grep -qxF -- "$w" || bad "qemu argument missing: $w"
+option_is -display none || bad "missing -display none"
+for w in "-no-reboot" "isa-debug-exit,iobase=0xf4,iosize=0x04" "-nodefaults"; do
+  grep -qxF -- "$w" "$FX/argv" || bad "qemu argument missing: $w"
 done
-printf '%s\n' "$a" | grep -q '^file:.*' || bad "serial is not handed to qemu as a file"
-printf '%s\n' "$a" | grep -qx 'none' || bad "no -vga none without a screendump"
-printf '%s\n' "$a" | grep -qx 'std' && bad "-vga std without a screendump"
-printf '%s\n' "$a" | grep -q "file=$FX/disk.img.*snapshot=on" || bad "the image is not attached read-only (snapshot=on)"
+grep -q '^file:.*' "$FX/argv" || bad "serial is not handed to qemu as a file"
+option_is -vga none || bad "no -vga none without a screendump"
+grep -qx 'std' "$FX/argv" && bad "-vga std without a screendump"
+grep -q "file=$FX/disk.img.*snapshot=on" "$FX/argv" || bad "the image is not attached read-only (snapshot=on)"
 run exit:33 --image "$FX/disk.img" --smp 3 --mem 512 --timeout 20
-a=$(cat "$FX/argv")
-printf '%s\n' "$a" | grep -qx 3 || bad "--smp not passed"
-printf '%s\n' "$a" | grep -qx 512 || bad "--mem not passed"
+option_is -smp 3 || bad "--smp not passed"
+option_is -m 512 || bad "--mem not passed"
 
-m=$(printf '%s\n' "$a" | grep '^unix:' | head -1); m=${m#unix:}; m=${m%%,*}
+m=$(grep -m1 '^unix:' "$FX/argv"); m=${m#unix:}; m=${m%%,*}
 [ -n "$m" ] && [ "${#m}" -le 60 ] || bad "the monitor socket path '$m' is not short (unix socket paths are limited to about 100 bytes)"
 # relative serial and image paths still work (the guest runs in its own directory)
 (cd "$FX" && cp disk.img rel.img)
 run exit:33 --image rel.img --serial rel-serial.log --timeout 20
 expect "relative paths" 0 0
 [ -s "$FX/rel-serial.log" ] || bad "a relative --serial path was not honoured"
-printf '%s\n' "$(cat "$FX/argv")" | grep -q "file=$FX/rel.img" || bad "a relative --image path was not made absolute"
+grep -Fq "file=$FX/rel.img" "$FX/argv" || bad "a relative --image path was not made absolute"
 
 # --memfd-share wires memory-backend-memfd for virtio-gpu-gl-pci Venus blob/hostmem
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --memfd-share
 expect "--memfd-share" 0 0
-printf '%s\n' "$(cat "$FX/argv")" | grep -q 'memory-backend=mem0' || bad "--memfd-share did not set memory-backend=mem0 on -machine"
-printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' || bad "--memfd-share did not add memory-backend-memfd object"
+grep -q 'memory-backend=mem0' "$FX/argv" || bad "--memfd-share did not set memory-backend=mem0 on -machine"
+grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' "$FX/argv" || bad "--memfd-share did not add memory-backend-memfd object"
 # --gpu-3d is the host's GPU with its memory shared, and what it says of how that is cached kept
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --gpu-3d xres=1280
 expect "--gpu-3d" 0 0
@@ -199,7 +208,7 @@ P=$FX/shot.ppm
 run shot:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 1
 expect "screendump" 0 0
 head -c 2 "$P" 2>/dev/null | grep -q P6 || bad "no screendump written"
-printf '%s\n' "$(cat "$FX/argv")" | grep -qx 'std' || bad "-vga std missing with --screendump"
+option_is -vga std || bad "-vga std missing with --screendump"
 
 rm -f "$P"
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 30

@@ -113,7 +113,7 @@ run() {
 nlines() { printf '%s\n' "$OUT" | wc -l; }
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 last() { printf '%s\n' "$OUT" | tail -n 1; }
-has() { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+has() { grep -qE -- "$1" <<<"$OUT"; }
 called() { grep -qE -- "$1" "$CALLS"; }
 shape() { # shape <case>: summary lines, ERROR lines and RESULT last; one summary line per suite
   local l seen=" " s
@@ -122,7 +122,7 @@ shape() { # shape <case>: summary lines, ERROR lines and RESULT last; one summar
       RESULT:* | ERROR:*) ;;
       "test: ran "*" checks ("*" s of work), held "*) ;;   # what ran and what was held
       *)
-        printf '%s\n' "$l" | grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' ||
+        grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' <<<"$l" ||
           { bad "$1: line is neither a suite summary, ERROR nor RESULT: $l"; continue; }
         s=${l%%:*}
         case "$seen" in *" $s "*) bad "$1: more than one summary line for suite $s" ;; esac

@@ -86,10 +86,10 @@ field() { # field <stage> <n> <name>: value recorded for that build
 run
 [ $RC = 0 ] || bad "reproducible: exit $RC, want 0: $OUT"
 [ "$(errs)" = 0 ] || bad "reproducible: unexpected ERROR: $OUT"
-printf '%s\n' "$OUT" | grep -q '^REPRO: OK$' || bad "reproducible: no REPRO: OK line: $OUT"
-printf '%s\n' "$OUT" | grep -q 'REPRO: FAILED' && bad "reproducible: REPRO: FAILED printed"
+grep -q '^REPRO: OK$' <<<"$OUT" || bad "reproducible: no REPRO: OK line: $OUT"
+grep -q 'REPRO: FAILED' <<<"$OUT" && bad "reproducible: REPRO: FAILED printed"
 for a in kernel.elf BOOTX64.EFI disk.img; do
-  printf '%s\n' "$OUT" | grep -q "$a identical" || bad "reproducible: no line saying $a is identical: $OUT"
+  grep -q "$a identical" <<<"$OUT" || bad "reproducible: no line saying $a is identical: $OUT"
 done
 [ "$(wc -l <<<"$OUT")" -le 8 ] || bad "reproducible: output is long ($(wc -l <<<"$OUT") lines)"
 if grep -q '^system ' "$CALLS"; then bad "default check built an unrequested system image"; fi
@@ -150,10 +150,10 @@ expect_diff() { # expect_diff <case> <FAKE_DIFF> <artifact that must be named> <
   ENVX=(FAKE_DIFF="$2"); run "${@:5}"; ENVX=()
   [ $RC = 1 ] || bad "$c: exit $RC, want 1: $OUT"
   [ "$(errs)" = 1 ] || bad "$c: want exactly one ERROR line, got $(errs): $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR: repro: ' | grep -q -- "$want" || bad "$c: the ERROR line does not name $want: $OUT"
-  for a in $4; do printf '%s\n' "$OUT" | grep '^ERROR:' | grep -q -- "$a" && bad "$c: the ERROR line names $a"; done
-  printf '%s\n' "$OUT" | grep -q '^REPRO: FAILED$' || bad "$c: no REPRO: FAILED line: $OUT"
-  printf '%s\n' "$OUT" | grep -q '^REPRO: OK$' && bad "$c: REPRO: OK printed for a differing build"
+  grep '^ERROR: repro: ' <<<"$OUT" | grep -- "$want" >/dev/null || bad "$c: the ERROR line does not name $want: $OUT"
+  for a in $4; do grep '^ERROR:' <<<"$OUT" | grep -- "$a" >/dev/null && bad "$c: the ERROR line names $a"; done
+  grep -q '^REPRO: FAILED$' <<<"$OUT" || bad "$c: no REPRO: FAILED line: $OUT"
+  grep -q '^REPRO: OK$' <<<"$OUT" && bad "$c: REPRO: OK printed for a differing build"
   [ -s "$FX/ws/target/logs/repro/$want/build1" ] && [ -s "$FX/ws/target/logs/repro/$want/build2" ] ||
     bad "$c: the two copies of $want are not kept under target/logs/repro/$want/"
 }
@@ -178,21 +178,21 @@ for spec in kernel:1 kernel:2 loader:1 loader:2 image:1 image:2; do
   ENVX=(FAKE_FAIL="$spec"); run; ENVX=()
   [ $RC = 1 ] || bad "$spec-fails: exit $RC, want 1: $OUT"
   [ "$(errs)" = 1 ] || bad "$spec-fails: want exactly one ERROR line, got $(errs): $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR: repro: ' | grep -q "build $n" || bad "$spec-fails: the ERROR line does not name build $n: $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR: repro: ' | grep -qi "$st\|disk image" || bad "$spec-fails: the ERROR line does not name the stage $st: $OUT"
-  printf '%s\n' "$OUT" | grep '^ERROR: repro: ' | grep -q "fake $st failure" || bad "$spec-fails: the ERROR line does not carry the build's own error: $OUT"
-  printf '%s\n' "$OUT" | grep -q '^REPRO: OK$' && bad "$spec-fails: REPRO: OK printed"
+  grep '^ERROR: repro: ' <<<"$OUT" | grep "build $n" >/dev/null || bad "$spec-fails: the ERROR line does not name build $n: $OUT"
+  grep '^ERROR: repro: ' <<<"$OUT" | grep -i "$st\|disk image" >/dev/null || bad "$spec-fails: the ERROR line does not name the stage $st: $OUT"
+  grep '^ERROR: repro: ' <<<"$OUT" | grep "fake $st failure" >/dev/null || bad "$spec-fails: the ERROR line does not carry the build's own error: $OUT"
+  grep -q '^REPRO: OK$' <<<"$OUT" && bad "$spec-fails: REPRO: OK printed"
   [ "$spec" != kernel:1 ] || [ "$(grep -c '^' "$CALLS")" = 1 ] || bad "kernel:1-fails: kept building after the failure"
 done
 ENVX=(FAKE_NOFILE="kernel:2"); run; ENVX=()
-[ $RC = 1 ] && [ "$(errs)" = 1 ] && printf '%s\n' "$OUT" | grep -q 'kernel.elf' || bad "missing artifact: want exit 1 and one ERROR naming kernel.elf, got exit $RC: $OUT"
+[ $RC = 1 ] && [ "$(errs)" = 1 ] && grep -q 'kernel.elf' <<<"$OUT" || bad "missing artifact: want exit 1 and one ERROR naming kernel.elf, got exit $RC: $OUT"
 
 # ---- 7. usage errors: exit 2, one ERROR line, nothing built ---------------------------------
 for args in "--bogus" "extra"; do
   # shellcheck disable=SC2086
   run $args
   [ $RC = 2 ] || bad "usage '$args': exit $RC, want 2: $OUT"
-  printf '%s\n' "$OUT" | grep -q '^ERROR: repro: ' || bad "usage '$args': no ERROR: repro: line: $OUT"
+  grep -q '^ERROR: repro: ' <<<"$OUT" || bad "usage '$args': no ERROR: repro: line: $OUT"
   [ ! -s "$CALLS" ] || bad "usage '$args': something was built"
 done
 
@@ -237,7 +237,7 @@ for mode in none caller server; do
   fi
   if [ $mode = caller ]; then
     grep -q -- '-C foo=bar' <<<"$rf" || bad "build_loader: the caller's RUSTFLAGS were dropped: $PL"
-    printf '%s\n' "$PL" | grep -q '^ENV KEEP=me$' || bad "build_loader: the caller's other variables were dropped: $PL"
+    grep -q '^ENV KEEP=me$' <<<"$PL" || bad "build_loader: the caller's other variables were dropped: $PL"
     [ "$(printf '%s\n' "$PL" | grep -c '^ENV RUSTFLAGS=')" = 1 ] || bad "build_loader: RUSTFLAGS set twice: $PL"
   fi
 done
