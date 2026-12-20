@@ -199,10 +199,10 @@ host_hash() {
         [ "$a" = x86_64 ] && [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && echo kvm
       } | sha256sum | cut -c1-40 ;;
     silica-*)
-      a=${1#silica-}; s=$(rustc +silica-x86_64 --print sysroot 2>/dev/null)
-      { for f in "$WS/target/llvm-silica/bin/clang" "$WS"/target/llvm-silica/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
-        plain_hash "$WS/target/sysroot-$a-unknown-silica"
-        plain_hash "$s/lib/rustlib/$a-unknown-silica/lib"
+      a=${1#silica-}; s=$(rustc +silica-native --print sysroot 2>/dev/null)
+      { for f in "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang" "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
+        plain_hash "$WS/target/sysroot-$a-projectsilica-silica"
+        plain_hash "$s/lib/rustlib/$a-projectsilica-silica/lib"
       } | sha256sum | cut -c1-40 ;;
     kani) { cargo kani --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
     actionlint) { actionlint --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;

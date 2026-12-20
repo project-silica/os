@@ -213,6 +213,6 @@ if [ "$SKIP_RUST" = 0 ]; then
     (cd "$WS/toolchain" && cargo run --locked --offline -- \
       "$LLVM_PREFIX/bin/clang" "$LLVM_SRC" "$STAGE1/bin/rustc" "$RUST_SRC" --link)
   fi
-  rustup toolchain link silica-x86_64 "$STAGE1"
+  rustup toolchain link silica-native "$STAGE1"
 fi
 echo "[toolchain] SUCCESS: native Silica C/C++/Rust toolchain ready"

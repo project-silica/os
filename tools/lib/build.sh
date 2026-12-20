@@ -165,27 +165,27 @@ build_hosted() {
     x86_64) march=(-march=x86-64-v3) ;;
     aarch64) march=(-march=armv8-a -mno-outline-atomics); link+=(--fix-cortex-a53-843419) ;;
   esac
-  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+  local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-native'; then
     echo "note: native Silica C/C++/Rust toolchain not installed; skipping hosted-c.elf and hosted-std.elf (run ./tools/toolchain.sh)" >>"$log"
     rm -rf "$t"
     return 0
   fi
-  "$silica_cc" --target="$arch-unknown-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+  "$silica_cc" --target="$arch-projectsilica-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
     -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
   "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
-  # Build hosted-std natively on the first-class <arch>-unknown-silica Rust + mlibc toolchain (zero hermit shim).
-  local std_target="$arch-unknown-silica"
+  # Build hosted-std natively on the first-class <arch>-projectsilica-silica Rust + mlibc toolchain (zero hermit shim).
+  local std_target="$arch-projectsilica-silica"
   local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
   # Cargo takes the installed std and C library for part of the compiler and
   # sees a new one only by a new version, which a rebuild of ours is not.
-  local std_lib; std_lib=$(rustc +silica-x86_64 --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
+  local std_lib; std_lib=$(rustc +silica-native --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
   [ -d "$std_lib" ] || { echo "error: the Silica toolchain has no std for $std_target: run ./tools/toolchain.sh" >>"$log"; return 1; }
   if [ -f "$built" ] && [ -n "$(find "$std_lib" -type f -newer "$built" -print -quit)" ]; then
-    CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 clean --release -p hosted-std \
+    CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-native clean --release -p hosted-std \
       --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   fi
-  RUSTC_WRAPPER="" CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 build --offline --release \
+  RUSTC_WRAPPER="" CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-native build --offline --release \
     --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
   strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
@@ -477,7 +477,7 @@ build_system_image_locked() {
       sys_specs+=("silica-fonts=$stage/silica-fonts")
     fi
     # Signed capability-scoped dynamic runtime bundle (`silica-runtime`) when native sysroot is built.
-    local rt_sysroot="$WS/target/sysroot-$arch-unknown-silica/lib"
+    local rt_sysroot="$WS/target/sysroot-$arch-projectsilica-silica/lib"
     if [ -f "$rt_sysroot/ld-silica.so" ] && [ -f "$rt_sysroot/libc.so" ]; then
       mkdir -p "$stage/silica-runtime" || { rm -rf "$stage"; return 1; }
       for rlib in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do

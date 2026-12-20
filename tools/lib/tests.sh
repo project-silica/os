@@ -992,8 +992,8 @@ run_fs() {
 # QEMU's user network) back in capitals.
 run_hosted() {
   local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
-  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+  local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-native'; then
     # A hosted runner has no Silica toolchain and cannot build one in its
     # time; anywhere else nothing would say that std is not tested.
     if [ -z "${CI:-}" ]; then
@@ -1076,11 +1076,11 @@ tc_pack_bundle() {
 # RW->RX, threads, TLS, C++ exceptions, and Silica fault handling.
 run_toolchain() {
   local arch=$1 suite=$2 log dir sysroot cc cxx readelf strip tsrc
-  cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  cxx=${SILICA_CXX:-$WS/target/llvm-silica/bin/clang++}
-  readelf=$WS/target/llvm-silica/bin/llvm-readelf
-  strip=$WS/target/llvm-silica/bin/llvm-strip
-  sysroot=$WS/target/sysroot-$arch-unknown-silica
+  cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  cxx=${SILICA_CXX:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang++}
+  readelf=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-readelf
+  strip=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip
+  sysroot=$WS/target/sysroot-$arch-projectsilica-silica
   tsrc=$WS/mlibc/tests/silica
   if [ ! -x "$cc" ] || [ ! -x "$cxx" ] || [ ! -d "$sysroot/lib" ] || [ ! -d "$tsrc" ]; then
     if [ -z "${CI:-}" ]; then
@@ -1100,7 +1100,7 @@ run_toolchain() {
   for ta in x86_64 aarch64 riscv64; do
     for lang in c c++; do
       local tool=$cc; [ "$lang" = c++ ] && tool=$cxx
-      defs=$("$tool" --target="$ta-unknown-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
+      defs=$("$tool" --target="$ta-projectsilica-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
       grep -qx '#define __silica__ 1' <<<"$defs" || { echo "missing __silica__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
       grep -qx '#define __ELF__ 1' <<<"$defs" || { echo "missing __ELF__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
       if grep -qE '^#define (__linux__|linux|__linux|__gnu_linux__|__unix__|unix|__unix|_GNU_SOURCE)\b' <<<"$defs"; then
@@ -1114,11 +1114,11 @@ run_toolchain() {
 
   # 2. Header search path purity (no /usr/* or host LLVM include fallback).
   local sp
-  sp=$("$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -E -v -x c++ /dev/null 2>&1 >/dev/null)
+  sp=$("$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -E -v -x c++ /dev/null 2>&1 >/dev/null)
   if grep -qF "$sysroot/include/c++/v1" <<<"$sp" \
      && grep -qF "$sysroot/include" <<<"$sp" \
      && ! grep -qE '^[[:space:]]+/usr/' <<<"$sp" \
-     && ! grep -qF "$WS/target/llvm-silica/include" <<<"$sp"; then
+     && ! grep -qF "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/include" <<<"$sp"; then
     record pass "$suite" toolchain_search_paths
   else
     printf '%s\n' "$sp" >>"$log"
@@ -1155,7 +1155,7 @@ int main() { std::cout << "ok\n"; return 0; }
 EOF
     if cmake -S "$dir/cm-src" -B "$dir/cm-bld" -G Ninja \
          -DCMAKE_TOOLCHAIN_FILE="$WS/llvm-project/silica/cmake/silica-$arch.cmake" \
-         -DSILICA_LLVM_BIN="$WS/target/llvm-silica/bin" \
+         -DSILICA_LLVM_BIN="${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin" \
          -DSILICA_SYSROOT="$sysroot" >>"$log" 2>&1 \
        && cmake --build "$dir/cm-bld" >>"$log" 2>&1 \
        && [ -f "$dir/cm-bld/probe" ]; then
@@ -1165,19 +1165,19 @@ EOF
   if [ "$cm_ok" = 1 ]; then record pass "$suite" toolchain_cmake
   else record fail "$suite" toolchain_cmake "CMake Silica cross-build failed (log: $log)"; fi
 
-  # 4. Compile guest test suite directly to <arch>-unknown-silica.
+  # 4. Compile guest test suite directly to <arch>-projectsilica-silica.
   local b_ok=1
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -shared -fPIC \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -shared -fPIC \
     "$tsrc/libplugin.cpp" -o "$dir/libplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
+  "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
     "$tsrc/libdirplugin.c" -o "$dir/libdirplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 \
     "$tsrc/test_cxx20.cpp" -o "$dir/test-cxx-dyn" >>"$log" 2>&1 || b_ok=0
-  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
+  "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
     "$tsrc/test_c11.c" -o "$dir/test-c-static-pie" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
     "$tsrc/test_zero_cap.cpp" -o "$dir/test-zero-cap" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
     "$tsrc/toolchaincheck.cpp" -o "$dir/toolchaincheck" >>"$log" 2>&1 || b_ok=0
   if [ "$b_ok" != 1 ]; then
     record fail "$suite" toolchain_build "compiling Silica C/C++ test suite failed: $(first_error "$log") (log: $log)"
@@ -3711,8 +3711,8 @@ _run_gpu_e2e() {
   cp "$gdist/usr/local/lib/libGLESv2.so.2.0.0" "$dir/silica-gpu/libGLESv2.so.2"
   cp "$gdist/usr/local/lib/libgallium-25.3.6.so" "$dir/silica-gpu/libgallium-25.3.6.so"
   cp "$gdist/gpu-e2e-test" "$dir/gpu-e2e/bin/gpu-e2e-test"
-  if [ -x "$WS/target/llvm-silica/bin/llvm-strip" ]; then
-    "$WS/target/llvm-silica/bin/llvm-strip" --strip-unneeded \
+  if [ -x "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip" ]; then
+    "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip" --strip-unneeded \
       "$dir/silica-gpu/"*.so* "$dir/gpu-e2e/bin/gpu-e2e-test" >>"$log" 2>&1 || true
   fi
   cat >"$dir/gpu-e2e/silica-app.toml" <<'EOF'
