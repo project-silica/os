@@ -1209,9 +1209,14 @@ EOF
     return 1
   fi
 
+  if ! rustc +silica-native --target "$target" --edition 2024 -O "$tsrc/test_process.rs" -o "$dir/test-process" >>"$log" 2>&1; then
+    record fail "$suite" toolchain_process "process test build failed (log: $log)"
+    return 1
+  fi
+
   # 5. ELF identity & security hardening verification.
   local elf_ok=1 f h l d
-  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc"; do
+  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc" "$dir/test-process"; do
     if ! h=$("$readelf" -h "$f" 2>>"$log") ||
        ! l=$("$readelf" -lW "$f" 2>>"$log") ||
        ! d=$("$readelf" -d "$f" 2>>"$log"); then
@@ -1250,7 +1255,7 @@ EOF
   # 6. Strip artifacts, pack bundle, build test image (zero OS changes), boot QEMU.
   mkdir -p "$dir/strip"
   local bin input
-  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc \
+  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc test-process \
              ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
     input=$dir/$bin
     if [ ! -f "$input" ]; then input=$sysroot/lib/$bin; fi
@@ -1263,6 +1268,7 @@ EOF
     "test-cxx-dyn=$dir/strip/test-cxx-dyn" \
     "test-c-static-pie=$dir/strip/test-c-static-pie" \
     "test-zero-cap=$dir/strip/test-zero-cap" \
+    "test-process=$dir/strip/test-process" \
     "silica-idlc=$dir/strip/silica-idlc" "${idl_bundle[@]}" \
     "ld-silica.so=$dir/strip/ld-silica.so" \
     "libc.so=$dir/strip/libc.so" \
@@ -1297,7 +1303,7 @@ EOF
     --smp 2 --mem 512 --net user --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
     --until '^toolchaincheck: done$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in cxx_dyn c_static_pie zero_cap idlc; do
+  for name in cxx_dyn c_static_pie zero_cap idlc process; do
     if [ "$name" = idlc ] && {
         ! grep -Fxq "toolchaincheck: ${#sources[@]} IDL modules matched byte for byte" <<<"$text" ||
         ! grep -Eq '^ERROR: /silica/[^/]+\.rs: cannot write: permission denied' <<<"$text"
@@ -1309,7 +1315,7 @@ EOF
        ! grep -Eq "^PANIC|^TEST toolchain\\.$name FAIL" <<<"$text"; then
       record pass "$suite" "toolchain_$name"
     else
-      record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(ERROR|PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"
+      record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"
     fi
   done
   rm -rf "$dir"
