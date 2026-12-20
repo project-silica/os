@@ -3787,7 +3787,7 @@ run_desktop_virtio() {
 run_desktop() {
   local arch=$1 suite=$2 log img dimg serial rc text c pass_re screen golden_out gptdisk disk dir
   log=$(logfile "$suite" build.desktop)
-  img=$(build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
+  img=$(SILICA_LEASE_CHECK=1 build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
     record fail "$suite" desktop "image build failed: $(first_error "$log") (log: $log)"
     return 1
   }
@@ -3825,7 +3825,7 @@ run_desktop() {
       record fail "$suite" desktop.live_modes "live scanout was not verified (serial: $serial)"
     fi
   fi
-  for c in login apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
+  for c in login lease apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"

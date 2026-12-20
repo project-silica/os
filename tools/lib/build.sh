@@ -444,7 +444,7 @@ build_system_image_locked() {
     entries+=(--ramdisk-entry "$n=$f")
   done
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}${SILICA_LEASE_CHECK:+ leasecheck=$SILICA_LEASE_CHECK}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -453,6 +453,13 @@ build_system_image_locked() {
     local -a sys_specs=()
     pkgmake=$(host_tool pkgmake "$log.pkgmake") || { cat "$log.pkgmake" >>"$log"; return 1; }
     stage=$(mktemp -d "${TMPDIR:-/tmp}/syspkgs.XXXXXX") || return 1
+    if [ -z "$profile_name" ] && [ "${SILICA_LEASE_CHECK:-}" = 1 ]; then
+      mkdir -p "$stage/leasecheck/bin" &&
+        cp "$sys/desktopcheck.elf" "$stage/leasecheck/bin/leasecheck" &&
+        cp "$(checkout_of system)/checks/desktopcheck/leasecheck.toml" "$stage/leasecheck/silica-app.toml" ||
+        { rm -rf "$stage"; return 1; }
+      sys_specs+=("leasecheck=$stage/leasecheck")
+    fi
     for m in "$(checkout_of system)"/desktop/apps/*/silica-app.toml; do
       [ -f "$m" ] || continue
       app_dir=$(dirname "$m")
@@ -540,7 +547,7 @@ build_system_image_locked() {
   # apps, OS fonts, WebPKI CA certs, and runtime libs under the 128 MiB ceiling.
   local -a img_extra=()
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}${SILICA_LEASE_CHECK:+ leasecheck=$SILICA_LEASE_CHECK}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
