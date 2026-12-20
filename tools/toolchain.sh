@@ -40,7 +40,11 @@ LLVM_SRC="$WS/llvm-project"
 MLIBC_SRC="$WS/mlibc"
 RUST_SRC="$WS/rust"
 LLVM_BUILD="$WS/target/llvm-build"
-LLVM_PREFIX="$WS/target/llvm-silica"
+LLVM_PREFIX="${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"
+export SILICA_LLVM_BIN="$LLVM_PREFIX/bin"
+RUST_BUILD="${SILICA_RUST_BUILD:-$WS/target/rust-build}"
+STAGE1="$RUST_BUILD/x86_64-unknown-linux-gnu/stage1"
+export SILICA_RUSTC="$STAGE1/bin/rustc"
 JOBS=$(nproc 2>/dev/null || echo 8)
 
 [ -d "$LLVM_SRC/llvm" ] || die "missing $LLVM_SRC (clone project-silica/llvm-project)"
@@ -93,7 +97,7 @@ for a in "${ARCHES[@]}"; do
     x86_64) march="-march=x86-64-v3" ;;
     aarch64) march="-march=armv8-a" ;;
   esac
-  rt_build="$WS/target/compiler-rt-$a"
+  rt_build="$WS/target/compiler-rt-$triple"
   cmake --fresh -G Ninja \
     -S "$LLVM_SRC/compiler-rt/lib/builtins" \
     -B "$rt_build" \
@@ -131,7 +135,7 @@ if [ "$SKIP_RUST" = 0 ]; then
 change-id = "ignore"
 
 [build]
-build-dir = "$WS/target/rust-build"
+build-dir = "$RUST_BUILD"
 host = ["x86_64-unknown-linux-gnu"]
 target = ["x86_64-unknown-linux-gnu", "x86_64-projectsilica-silica", "aarch64-projectsilica-silica"]
 submodules = false
@@ -166,13 +170,21 @@ EOF
     cd "$RUST_SRC"
     export LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib"
     export RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib"
+    # Bootstrap recreates stage1 on each invocation. Preserve the core-only
+    # target while building the other targets with their full libraries.
+    if [ "$ARCH" = all ]; then
+      rv=riscv64-projectsilica-silica
+      ./x.py --config "$RUST_CFG" build --stage 1 library/core library/compiler-builtins/compiler-builtins --target "$rv"
+      saved=$(mktemp -d "$RUST_BUILD/rv64.XXXXXX")
+      trap 'rm -rf "${saved:?}"' EXIT
+      mv "$STAGE1/lib/rustlib/$rv" "$saved/"
+    fi
     ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test --target "$TARGET_LIST"
     if [ "$ARCH" = all ]; then
-      ./x.py --config "$RUST_CFG" build --stage 1 library/core --target riscv64-projectsilica-silica
+      mv "$saved/$rv" "$STAGE1/lib/rustlib/"
     fi
   )
 
-  STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
   mkdir -p "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin"
   ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
 fi
@@ -185,7 +197,6 @@ done
 # The C library Rust programs link is the toolchain's own copy of the
 # sysroot's: it is replaced whenever the sysroot is built, with --skip-rust
 # too, or they would go on linking the one from before.
-STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
 if [ -d "$STAGE1/lib/rustlib" ]; then
   for a in "${ARCHES[@]}"; do
     sc="$STAGE1/lib/rustlib/$a-projectsilica-silica/lib/self-contained"
@@ -200,7 +211,7 @@ fi
 if [ "$SKIP_RUST" = 0 ]; then
   if [ "$ARCH" = all ]; then
     (cd "$WS/toolchain" && cargo run --locked --offline -- \
-      "$LLVM_PREFIX/bin/clang" "$LLVM_SRC" "$STAGE1/bin/rustc" "$RUST_SRC")
+      "$LLVM_PREFIX/bin/clang" "$LLVM_SRC" "$STAGE1/bin/rustc" "$RUST_SRC" --link)
   fi
   rustup toolchain link silica-x86_64 "$STAGE1"
 fi
