@@ -21,8 +21,10 @@
 #            exit; a doubt about the store)
 #   --plan   runs nothing: what would run, how long it took the last time
 #            and which of its inputs changed
-#   --guest  runs just the named x86_64 guest test (repeatable), always: a
-#            kernel test, or one of the system image's (SYSTEM_TESTS below,
+#   --guest  always runs the named guest test (repeatable). With --arch all,
+#            also run the aarch64 kernel cases in its manifest, hosted and
+#            toolchain. Use hosted_aarch64 or toolchain_aarch64 for Arm alone.
+#            Names include kernel tests and the system image's (SYSTEM_TESTS below,
 #            faults or a reported fault case, svcload and systest; panic_backtrace, null_object_faults
 #            and panic_screen)
 # A check that judges a time (a scheduling latency, a recovery deadline) is
@@ -950,12 +952,12 @@ uses_host_tools() {
   return 1
 }
 
-# system_test <name>: one of the system image's guest tests (or the faults
+# system_test <name> [arch]: one of the system image's guest tests (or the faults
 # of one driver, "faults.<driver>"), a unit: each boots its own machine.
 system_test() {
-  local t=$1 q=any
+  local t=$1 a=${2:-x86_64} q=any
   local -a host=()
-  gin x86_64 system
+  gin "$a" system
   case "$QUIET_SYSTEM" in *" $t "*) q=quiet ;; esac
   # The checks that run a program of os/host-tools beside the guest (theirs
   # alone: GIN is shared by the units declared after this one), found from
@@ -963,13 +965,13 @@ system_test() {
   case "$t" in faults.*) ;; *) uses_host_tools "run_$t" && host=(crate:os:silica-host) ;; esac
   # What is built outside the checkouts and put in the image.
   case "$t" in
-    hosted) host+=(host:silica-x86_64) ;;
-    toolchain) host+=(host:silica-x86_64 "file:$WS/mlibc/tests/silica") ;;
+    hosted) host+=("host:silica-$a") ;;
+    toolchain) host+=("host:silica-$a" "file:$WS/mlibc/tests/silica") ;;
     gpu_e2e|gpu_software) host+=("file:$WS/target/gpu-dist") ;;
   esac
   case "$t" in
-    faults.*) unit any "system.x86_64/$t" "${GIN[@]}" -- run_faults x86_64 system.x86_64 "${t#faults.}" ;;
-    *) unit "$q" "system.x86_64/$t" "${GIN[@]}" "${host[@]+"${host[@]}"}" -- "run_$t" x86_64 system.x86_64 ;;
+    faults.*) unit any "system.$a/$t" "${GIN[@]}" -- run_faults "$a" "system.$a" "${t#faults.}" ;;
+    *) unit "$q" "system.$a/$t" "${GIN[@]}" "${host[@]+"${host[@]}"}" -- "run_$t" "$a" "system.$a" ;;
   esac
 }
 FAULT_DRIVERS=(virtio-blk nvme nvme_one_vector nvme_4k nvme_namespaces virtio-net e1000e)
@@ -1023,10 +1025,9 @@ guests() {
       unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
       # The NVMe driver where the processor reorders memory (its DMA barriers).
       unit any system.aarch64/nvme "${GIN[@]}" -- run_nvme aarch64 system.aarch64
-      # Programs built for other systems, where the thread pointer is
-      # TPIDR_EL0 and thread-local data lies above it.
-      unit any system.aarch64/hosted "${GIN[@]}" host:silica-aarch64 -- run_hosted aarch64 system.aarch64
-      unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64
+      # Native programs with TLS above the thread pointer in TPIDR_EL0.
+      system_test hosted aarch64
+      system_test toolchain aarch64
       unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
     fi
     # aarch64's in-OS tests run under --arch all / --deep / --only aarch64.
@@ -1048,7 +1049,8 @@ fn_hashes   # before anything forks: every unit's command is one of its inputs
 if [ "${#guests[@]}" -gt 0 ]; then
   # Each on the machine its line in the manifest names; those that judge a
   # time first, one at a time.
-  manifest="$(checkout_of kernel)/tests/inos-x86_64.txt"
+  guest_arches=(x86_64)
+  if [ "$arch_scope" = all ] && [ -n "$have_aarch64" ]; then guest_arches+=(aarch64); fi
   for PHASE in quiet rest; do
     for guest in "${guests[@]}"; do
       if [[ $guest == fault_* ]]; then
@@ -1064,18 +1066,17 @@ if [ "${#guests[@]}" -gt 0 ]; then
         done
       fi
       # The system image's own tests, by name.
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [ "$guest" = systest ]; then
             [ "$PHASE" = rest ] && { gin x86_64 system; unit any systest.x86_64/systest "${GIN[@]}" -- run_systest x86_64 systest.x86_64; }
-          elif [ "$guest" = toolchain_aarch64 ]; then
-            [ "$PHASE" = rest ] && { gin aarch64 system; unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64; }
+          elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
+            system_test "${guest%_aarch64}" aarch64
           else
             system_test "$guest"
-            if [ "$guest" = toolchain ] && [ "$arch_scope" = all ] && [ "$PHASE" = rest ]; then
-              gin aarch64 system
-              unit any system.aarch64/toolchain "${GIN[@]}" crate:os:silica-host host:silica-aarch64 "file:$WS/mlibc/tests/silica" -- run_toolchain aarch64 system.aarch64
+            if [ "$arch_scope" = all ]; then
+              case "$guest" in hosted|toolchain) system_test "$guest" aarch64 ;; esac
             fi
           fi
           continue ;;
@@ -1111,10 +1112,19 @@ if [ "${#guests[@]}" -gt 0 ]; then
           fi
           continue ;;
       esac
-      opts=$(awk -v t="$guest" '$1 == t { $1 = ""; print; exit }' "$manifest" 2>/dev/null)
-      inos_machine x86_64 "$guest" "$opts" "$manifest" || continue
-      gin x86_64
-      unit "$INOS_QUIET" "inos.x86_64/$guest" "${GIN[@]}" -- inos_on x86_64 inos.x86_64 "$guest" "$guest" "${INOS_QEMU[@]+"${INOS_QEMU[@]}"}"
+      found=""
+      for a in "${guest_arches[@]}"; do
+        manifest="$(checkout_of kernel)/tests/inos-$a.txt"
+        opts=""
+        if [ "$guest" != boot_ok ]; then
+          opts=$(awk -v t="$guest" '$1 == t { $1 = ""; print; found = 1; exit } END { exit !found }' "$manifest") || continue
+        fi
+        found=1
+        inos_machine "$a" "$guest" "$opts" "$manifest" || continue
+        gin "$a"
+        unit "$INOS_QUIET" "inos.$a/$guest" "${GIN[@]}" -- inos_on "$a" "inos.$a" "$guest" "$guest" "${INOS_QEMU[@]+"${INOS_QEMU[@]}"}"
+      done
+      if [ -z "$found" ] && [ "$PHASE" = rest ]; then record fail inos "$guest" "unknown test for $arch_scope"; fi
     done
   done
   INOS_QEMU=()
