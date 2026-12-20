@@ -1203,6 +1203,10 @@ if [ "$PLAN" = 1 ]; then
   plan_summary
   exit 0
 fi
+# Reject broken or unknown records before they can hide a failure as a skip.
+awk -F'\t' 'NF != 4 || $1 !~ /^(pass|fail|skip)$/ || $2 == "" || $3 == "" {
+  print "ERROR: malformed test result at row " NR; bad = 1
+} END { exit bad }' "$RES" || exit 1
 awk -F'\t' '
   { s = $2; seen[s] = 1; if (!(s in order)) { order[s] = ++n; name[n] = s }
     if ($1 == "pass") p[s]++; else if ($1 == "fail") f[s]++; else k[s]++ }
