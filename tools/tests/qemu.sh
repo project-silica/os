@@ -50,6 +50,10 @@ case "$FAKE_MODE" in
     for i in $(seq 12); do echo "still going $i" >>"$serial"; sleep 0.5; done
     exec sleep 300 ;;
   fwhang) exec sleep 300 ;;
+  trigger)
+    export FAKE_SERIAL=$serial
+    (while [ ! -S "$mon" ]; do sleep 0.01; done; echo 'silica: ready' >>"$serial") &
+    exec socat -T10 "UNIX-LISTEN:$mon,fork" EXEC:monitor-command ;;
   shot:*)
     line=$(socat -T10 "UNIX-LISTEN:$mon" - 2>/dev/null | head -1)
     f=${line#screendump }
@@ -58,6 +62,16 @@ case "$FAKE_MODE" in
 esac
 FAKE
 chmod +x "$BIN/qemu-system-x86_64"
+cat >"$BIN/monitor-command" <<'MONITOR'
+#!/usr/bin/env bash
+read -r cmd
+case "$cmd" in
+  finish) echo done >>"$FAKE_SERIAL" ;;
+  capture) echo captured >>"$FAKE_SERIAL" ;;
+  *) exit 1 ;;
+esac
+MONITOR
+chmod +x "$BIN/monitor-command"
 
 run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, status in $RC, seconds in $SECS
   local mode=$1; shift
@@ -174,6 +188,13 @@ grep -q 'memory-backend=mem0' "$FX/argv" || bad "--gpu-3d did not share the memo
 ! grep -q 'accel=kvm' "$FX/argv" || bad "--gpu-3d left the guest's memory types ignored under KVM"
 
 # ---- screendump ---------------------------------------------------------------
+# A line can arrive after the first trigger was tested but before --until.
+# Make the second monitor command deliver that line, independent of timing.
+run trigger --image "$FX/disk.img" --serial "$S" --timeout 10 \
+  --on '^done$=capture' --on '^silica: ready$=finish' --until '^done$'
+expect "final serial trigger" 0 0
+[ "$(grep -cx captured "$S")" = 1 ] || bad "the final line ended the run before its monitor command"
+
 P=$FX/shot.ppm
 run shot:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" --screendump-after 1
 expect "screendump" 0 0

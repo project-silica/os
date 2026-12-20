@@ -486,9 +486,15 @@ while kill -0 "$pid" 2>/dev/null; do
     else echo "ERROR: qemu: $arch: timeout after ${after}s$where (serial: $serial)"; fi
     exit 124
   fi
+  # Apply all triggers and the stopping condition to one serial snapshot.
+  # A final line arriving between --on and --until must either trigger
+  # both in this iteration or remain for the next one.
+  if [ -n "$until" ] || (( ${#on[@]} + ${#typing[@]} + ${#port_typing[@]} )); then
+    sample=$(tr -d '\r\0' <"$serial") || die "cannot read $serial"
+  fi
   for k in "${!on[@]}"; do
     rule=${on[$k]}
-    if serial_has "$serial" -E "${rule%%=*}"; then
+    if grep -aqE -- "${rule%%=*}" <<<"$sample"; then
       # What the monitor answered, beside the serial log: a refused
       # command is otherwise seen only as what did not happen.
       { printf '>>> %s\n' "${rule#*=}"; (cd "$RUN" && printf '%s\n' "${rule#*=}" | timeout 5 socat -t1 - "UNIX-CONNECT:$mon"); } >>"$serial.on" 2>&1
@@ -497,14 +503,14 @@ while kill -0 "$pid" 2>/dev/null; do
   done
   for k in "${!port_typing[@]}"; do
     rule=${port_typing[$k]}
-    if serial_has "$serial" -E "${rule%%=*}"; then
+    if grep -aqE -- "${rule%%=*}" <<<"$sample"; then
       unset "port_typing[$k]"
       printf '%b' "${rule#*=}" >"$RUN/cport.in"
     fi
   done
   for k in "${!typing[@]}"; do
     rule=${typing[$k]}
-    if serial_has "$serial" -E "${rule%%=*}"; then
+    if grep -aqE -- "${rule%%=*}" <<<"$sample"; then
       unset "typing[$k]"
       text=${rule#*=}
       # One monitor connection per command, a key every 15 ms held for 10:
@@ -529,7 +535,7 @@ while kill -0 "$pid" 2>/dev/null; do
         } | timeout 30 socat -t1 - "UNIX-CONNECT:$mon" >/dev/null 2>&1 ) &
     fi
   done
-  if [ -n "$until" ] && serial_has "$serial" -E "$until"; then
+  if [ -n "$until" ] && grep -aqE -- "$until" <<<"$sample"; then
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; stop_shot
     [ -z "$stamper" ] || wait "$stamper" 2>/dev/null
     exit 0
