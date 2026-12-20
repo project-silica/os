@@ -1073,7 +1073,8 @@ tc_pack_bundle() {
 # checks, then boots unmodified Silica in QEMU to execute Dynamic PIE C++20,
 # Static PIE C11, and zero-capability C++ programs against live FS grants +
 # revocation, silica.pkg.Loader + dlopen + W^X rejection, TCP/UDP/DNS, JIT
-# RW->RX, threads, TLS, C++ exceptions, and Silica fault handling.
+# RW->RX, threads, TLS, C++ exceptions, and Silica fault handling. The
+# native Rust IDL compiler regenerates the protocol tree in the guest.
 run_toolchain() {
   local arch=$1 suite=$2 log dir sysroot cc cxx readelf strip tsrc
   cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
@@ -1186,9 +1187,31 @@ EOF
   fi
   record pass "$suite" toolchain_build
 
+  # Build the same unmodified IDL compiler for the bootstrap host and
+  # the guest. Only the parent gets the reference modules.
+  local idl cache target="$arch-projectsilica-silica" source module LC_ALL=C
+  idl=$(checkout_of idl)
+  cache=$(cache_of idl)/toolchain-$arch
+  local -a sources=("$idl"/protocols/silica/*/*.idl) idl_bundle=()
+  if ! (cd "$idl" &&
+        CARGO_TARGET_DIR="$cache/host" cargo build --locked --offline --release -p silica-idlc &&
+        CARGO_TARGET_DIR="$cache/native" "$TOOLS/silica-cargo.sh" build --locked --offline --release -p silica-idlc --target "$target" &&
+        cp "$cache/native/$target/release/silica-idlc" "$dir/silica-idlc" &&
+        mkdir "$dir/expected" &&
+        "$cache/host/release/silica-idlc" rust "$dir/expected" "${sources[@]}") >>"$log" 2>&1; then
+    record fail "$suite" toolchain_idlc "IDL compiler or reference build failed (log: $log)"
+    return 1
+  fi
+  for source in "${sources[@]}"; do idl_bundle+=("${source#"$idl/protocols/"}=$source"); done
+  for module in "$dir"/expected/*.rs; do idl_bundle+=("expected/${module##*/}=$module"); done
+  if [ "${#idl_bundle[@]}" -ne "$((2 * ${#sources[@]}))" ]; then
+    record fail "$suite" toolchain_idlc "expected one module per protocol (log: $log)"
+    return 1
+  fi
+
   # 5. ELF identity & security hardening verification.
   local elf_ok=1 f h l d
-  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so"; do
+  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc"; do
     if ! h=$("$readelf" -h "$f" 2>>"$log") ||
        ! l=$("$readelf" -lW "$f" 2>>"$log") ||
        ! d=$("$readelf" -d "$f" 2>>"$log"); then
@@ -1206,7 +1229,11 @@ EOF
       elf_ok=0
     fi
     grep -q 'OS/ABI:[[:space:]]*UNIX - System V' <<<"$h" || { echo "$f: bad OS/ABI" >>"$log"; elf_ok=0; }
+    grep -q 'Class:[[:space:]]*ELF64' <<<"$h" || { echo "$f: expected ELF64" >>"$log"; elf_ok=0; }
     grep -q 'Type:[[:space:]]*DYN' <<<"$h" || { echo "$f: not DYN/PIE" >>"$log"; elf_ok=0; }
+    if [ "$f" = "$dir/silica-idlc" ] && grep -q '(NEEDED)' <<<"$d"; then
+      echo "$f: static compiler has runtime dependencies" >>"$log"; elf_ok=0
+    fi
     grep -q 'GNU_RELRO' <<<"$l" || { echo "$f: missing GNU_RELRO" >>"$log"; elf_ok=0; }
     if [ "$f" != "$dir/test-c-static-pie" ]; then
       grep -q 'BIND_NOW' <<<"$d" || { echo "$f: missing BIND_NOW" >>"$log"; elf_ok=0; }
@@ -1222,18 +1249,21 @@ EOF
 
   # 6. Strip artifacts, pack bundle, build test image (zero OS changes), boot QEMU.
   mkdir -p "$dir/strip"
-  local bin
-  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck; do
-    "$strip" --strip-debug -o "$dir/strip/$bin" "$dir/$bin" >>"$log" 2>&1 || cp "$dir/$bin" "$dir/strip/$bin"
-  done
-  for bin in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
-    "$strip" --strip-debug -o "$dir/strip/$bin" "$(readlink -f "$sysroot/lib/$bin")" >>"$log" 2>&1 \
-      || cp "$(readlink -f "$sysroot/lib/$bin")" "$dir/strip/$bin"
+  local bin input
+  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc \
+             ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
+    input=$dir/$bin
+    if [ ! -f "$input" ]; then input=$sysroot/lib/$bin; fi
+    if ! "$strip" --strip-debug -o "$dir/strip/$bin" "$input" >>"$log" 2>&1; then
+      record fail "$suite" toolchain "failed to strip $bin (log: $log)"
+      return 1
+    fi
   done
   tc_pack_bundle "$dir/toolchain-bundle" \
     "test-cxx-dyn=$dir/strip/test-cxx-dyn" \
     "test-c-static-pie=$dir/strip/test-c-static-pie" \
     "test-zero-cap=$dir/strip/test-zero-cap" \
+    "silica-idlc=$dir/strip/silica-idlc" "${idl_bundle[@]}" \
     "ld-silica.so=$dir/strip/ld-silica.so" \
     "libc.so=$dir/strip/libc.so" \
     "libunwind.so.1=$dir/strip/libunwind.so.1" \
@@ -1250,7 +1280,7 @@ EOF
   svc_line="toolchaincheck program=toolchaincheck memory=27 needs=silica.fs.Directory:read+write+create+delete,silica.net.Tcp:loopback-listen+connect+udp+dns start=check:toolchain files=toolchain-bundle"
   img=$(SYSTEM_SERVICES_EXTRA="$svc_line" \
         SYSTEM_FILES="toolchaincheck=$dir/strip/toolchaincheck toolchain-bundle=$dir/toolchain-bundle" \
-        build_system_image "$arch" "$log.img" "checks=toolchain") || {
+        build_system_image "$arch" "$log.img" "checks=toolchain toolchaincheck.dirs=work:0") || {
     record fail "$suite" toolchain "image build failed: $(first_error "$log.img") (log: $log.img)"
     rm -rf "$dir"
     return 1
@@ -1267,8 +1297,16 @@ EOF
     --smp 2 --mem 512 --net user --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
     --until '^toolchaincheck: done$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in cxx_dyn c_static_pie zero_cap; do
-    if grep -qx "TEST toolchain.$name PASS" <<<"$text" && ! grep -q '^PANIC' <<<"$text"; then
+  for name in cxx_dyn c_static_pie zero_cap idlc; do
+    if [ "$name" = idlc ] && {
+        ! grep -Fxq "toolchaincheck: ${#sources[@]} IDL modules matched byte for byte" <<<"$text" ||
+        ! grep -Eq '^ERROR: /silica/[^/]+\.rs: cannot write: permission denied' <<<"$text"
+    }; then
+      record fail "$suite" toolchain_idlc "missing exact comparison or read-only denial (serial: $serial)"
+      continue
+    fi
+    if grep -Fqx "TEST toolchain.$name PASS" <<<"$text" && grep -Fxq 'toolchaincheck: done' <<<"$text" &&
+       ! grep -Eq "^PANIC|^TEST toolchain\\.$name FAIL" <<<"$text"; then
       record pass "$suite" "toolchain_$name"
     else
       record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(ERROR|PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"

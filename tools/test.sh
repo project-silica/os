@@ -966,7 +966,7 @@ system_test() {
   # What is built outside the checkouts and put in the image.
   case "$t" in
     hosted) host+=("host:silica-$a") ;;
-    toolchain) host+=("host:silica-$a" "file:$WS/mlibc/tests/silica") ;;
+    toolchain) host+=("host:silica-$a" "file:$WS/mlibc/tests/silica" repo+:idl path:os:tools/silica-cargo.sh) ;;
     gpu_e2e|gpu_software) host+=("file:$WS/target/gpu-dist") ;;
   esac
   case "$t" in
