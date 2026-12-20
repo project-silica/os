@@ -53,6 +53,8 @@ milestone = 1
 commit = "$(cat "$FX/later.pin")"
 EOF
 (cd "$OS" && git init -q . && git add -A && git commit -qm fake) || { echo "ERROR: sync-test: cannot create the fake os"; exit 2; }
+(cd "$WS" && git init -q . && printf '/os/\n/alpha/\n/.dot/\n/later/\n/target/\n' >.gitignore &&
+  git add .gitignore MILESTONE bootstrap.pins && git commit -qm workshop) || exit 2
 
 run() { # run <args...>: sync.sh in the fake workshop; output in $OUT, status in $RC
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX/home" TMPDIR="$FX" SILICA_WS="$WS" RUSTUP_HOME="$RUSTUP_HOME" \
@@ -69,6 +71,11 @@ run
 [ $RC = 0 ] || bad "fresh sync: exit $RC, want 0: $OUT"
 printf '%s\n' "$OUT" | grep -qx 'SYNC: OK' || bad "fresh sync: no 'SYNC: OK' line: $OUT"
 [ "$(errs)" = 0 ] || bad "fresh sync: unexpected ERROR lines: $OUT"
+for r in workshop os alpha .dot; do
+  dir="$WS/$r"; [ "$r" != workshop ] || dir=$WS
+  grep -Fxq "sync: HEAD $r $(head_of "$dir")" <<<"$OUT" || bad "fresh sync: missing $r revision"
+done
+grep -q 'sync: HEAD later ' <<<"$OUT" && bad "fresh sync: reported absent checkout"
 [ "$(head_of "$WS/alpha")" = "$(cat "$FX/alpha.pin")" ] || bad "alpha not at its pin (it has the later commit or is missing)"
 [ "$(head_of "$WS/.dot")" = "$(cat "$FX/.dot.pin")" ] || bad "dotted-name repository not at its pin"
 [ "$(git -C "$WS/alpha" symbolic-ref --short HEAD 2>/dev/null)" = main ] || bad "alpha is not on branch main"
@@ -89,6 +96,8 @@ git -C "$WS/.dot" checkout -q -b topic
 run
 [ $RC = 0 ] || bad "second sync: exit $RC, want 0: $OUT"
 [ "$(head_of "$WS/alpha")" = "$mine" ] || bad "second sync moved alpha's HEAD"
+grep -Fxq "sync: HEAD alpha $mine modified" <<<"$OUT" || bad "second sync: did not identify the actual modified checkout"
+grep -Fq "sync: HEAD alpha $(cat "$FX/alpha.pin")" <<<"$OUT" && bad "second sync: reported the pin in place of HEAD"
 [ -f "$WS/alpha/local.txt" ] || bad "second sync lost a local commit"
 grep -q dirty "$WS/alpha/README.md" || bad "second sync reverted an uncommitted change"
 [ "$(git -C "$WS/.dot" symbolic-ref --short HEAD)" = topic ] || bad "second sync switched a clone off its branch"
