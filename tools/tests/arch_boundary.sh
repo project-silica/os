@@ -61,12 +61,12 @@ run --fast --arch arm64
 grep -q 'unknown --arch arm64' <<<"$OUT" || bad "invalid --arch missing diagnostic: $OUT"
 
 # 2. Clean portable tree (with allowlisted elf.rs and dma.rs) passes arch_boundary.
-run --fast --fresh --arch x86_64
+run --fast --fresh --arch amd64
 [ "$RC" = 0 ] || bad "clean tree exited $RC: $OUT"
 grep -q '^arch_boundary: pass=1 fail=0 skipped=0$' <<<"$OUT" || bad "clean tree missing arch_boundary pass: $OUT"
 
 # 3. target_arch leak in kernel/kernel-core/src fails loudly.
-printf '#[cfg(target_arch = "x86_64")] pub fn leak() {}\n' >>"$WS/kernel/kernel-core/src/lib.rs"
+printf '#[cfg(target_arch = "riscv64")] pub fn leak() {}\n' >>"$WS/kernel/kernel-core/src/lib.rs"
 run --fast --fresh --repo kernel
 [ "$RC" != 0 ] || bad "kernel-core target_arch leak exited 0: $OUT"
 grep -q 'ERROR: arch_boundary::boundary:.*kernel/kernel-core/src/lib\.rs' <<<"$OUT" ||
@@ -74,7 +74,7 @@ grep -q 'ERROR: arch_boundary::boundary:.*kernel/kernel-core/src/lib\.rs' <<<"$O
 git -C "$WS/kernel" checkout -- kernel-core/src/lib.rs
 
 # 4. target_arch leak in non-allowlisted system crate fails loudly.
-printf '#[cfg(target_arch = "x86_64")] fn leak() {}\n' >>"$WS/system/services/foo/src/main.rs"
+printf '#[cfg(target_arch = "riscv64")] fn leak() {}\n' >>"$WS/system/services/foo/src/main.rs"
 run --fast --fresh --repo system
 [ "$RC" != 0 ] || bad "system target_arch leak exited 0: $OUT"
 grep -q 'ERROR: arch_boundary::boundary:.*system/services/foo/src/main\.rs' <<<"$OUT" ||

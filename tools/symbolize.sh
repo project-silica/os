@@ -18,14 +18,14 @@
 # decoded line each, and exits 1 with one ERROR line per address that matches
 # no function.
 # The ELF is the kernel test.sh booted: <kernel cache>/artifacts/<arch>/kernel.elf
-# (arch defaults to x86_64), or --elf. --bias is subtracted from every address
+# (arch defaults to amd64), or --elf. --bias is subtracted from every address
 # first (a load offset); the statically linked kernel needs none.
 # Exit 0 when the log was processed, 2 on a usage error, a missing ELF or a
 # missing addr2line.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
 usage="usage: symbolize.sh [--arch <arch>] [--elf <file>] [--bias <hex>] [<log> | -] | --addr <hex>..."
-arch=x86_64 elf="" bias=0 log="" mode=log addrs=()
+arch=amd64 elf="" bias=0 log="" mode=log addrs=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) [ $# -ge 2 ] || die "--arch needs a value ($usage)"; arch=$2; shift 2 ;;

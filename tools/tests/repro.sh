@@ -51,7 +51,7 @@ fake_build() { # fake_build <stage> <log> <file> <content-extra>
     ls "$(checkout_of kernel)/kernel/src" "$(checkout_of kernel)/target" 2>&1; } >>"$FAKE_FX/seen.log"
   echo "fake $stage log" >"$log"
   case " ${FAKE_FAIL:-} " in *" $stage:$n "*) echo "error: fake $stage failure in build $n" >"$log"; return 1 ;; esac
-  local out; out=$(art_dir x86_64)/$file
+  local out; out=$(art_dir amd64)/$file
   { echo "fake $stage"; cat "$(checkout_of kernel)/kernel/src/main.rs" "$(checkout_of os)/tool.rs"
     case " ${FAKE_DIFF:-} " in *" $stage "*) echo "built in $(checkout_of kernel)" ;; esac; } >"$out"
   [ -n "${FAKE_NOFILE:-}" ] && [ "$FAKE_NOFILE" = "$stage:$n" ] && rm -f "$out"

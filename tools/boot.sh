@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build an image and boot it in QEMU (serial console to stdout), or produce a
 # bare-metal production UEFI disk image ready to flash to a USB stick.
-#   boot.sh [--arch x86_64|aarch64] [--system [--root <program>]] [--desktop [--gui | --vnc <addr>] [--gpu-3d | --gpu-2d] [--resolution <w>x<h>]] [--cmdline "<kernel command line>"] [--test <in-OS test>] [--smp <n>] [--mem <MiB>] [--timeout <s>] [--cpu <model>]
-#   boot.sh --bare-metal-image <out.img> [--desktop] [--arch x86_64|aarch64] [--cmdline "<kernel command line>"]
+#   boot.sh [--arch amd64|aarch64] [--system [--root <program>]] [--desktop [--gui | --vnc <addr>] [--gpu-3d | --gpu-2d] [--resolution <w>x<h>]] [--cmdline "<kernel command line>"] [--test <in-OS test>] [--smp <n>] [--mem <MiB>] [--timeout <s>] [--cpu <model>]
+#   boot.sh --bare-metal-image <out.img> [--desktop] [--arch amd64|aarch64] [--cmdline "<kernel command line>"]
 # --test NAME is short for --cmdline test=NAME. --system boots the system
 # image (root task: the system repository's init) instead of the kernel's
 # test image; --root names another program of that repository as the root
@@ -20,7 +20,7 @@
 # reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-cmdline="" pass=() builder=build_image root=init arch=x86_64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=""
+cmdline="" pass=() builder=build_image root=init arch=amd64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cmdline) [ $# -ge 2 ] || die "--cmdline needs a value"; cmdline=$2; shift 2 ;;
@@ -39,6 +39,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
   esac
 done
+case "$arch" in amd64|aarch64) ;; *) die "expected --arch amd64 or aarch64" ;; esac
 new_run
 log=$RUN/build.log
 if [ -n "$bare_out" ]; then
@@ -95,9 +96,9 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     disp="vnc=$vnc_addr"
   elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
     disp="view"
-  elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'gtk'; then
+  elif "$QEMU_AMD64" -display help 2>&1 | grep -qx 'gtk'; then
     disp="gtk"
-  elif qemu-system-x86_64 -display help 2>&1 | grep -qx 'sdl'; then
+  elif "$QEMU_AMD64" -display help 2>&1 | grep -qx 'sdl'; then
     disp="sdl"
   fi
   # Seed the virtual head from --resolution. Later changes arrive through

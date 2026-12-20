@@ -391,8 +391,8 @@ run_system() {
   if [ -n "$at" ] && [ "$at" -ge $((t0 - 2)) ] && [ "$at" -le $((t1 + 2)) ]; then record pass "$suite" wall_clock
   else record fail "$suite" wall_clock "the wall clock at boot was '${wall:-not said}', the host's between $(date -u -d @$t0 +%H:%M:%S) and $(date -u -d @$t1 +%H:%M:%S) (serial: $serial)"; fi
   if [ $rc = 0 ] && serial_has "$serial" -x 'BOOT OK'; then
-    # The x86_64 machine has an IOMMU: the system must not call itself unconfined there.
-    if [ "$arch" = x86_64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then
+    # The amd64 machine has an IOMMU: the system must not call itself unconfined there.
+    if [ "$arch" = amd64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then
       record fail "$suite" boot "the device manager says it cannot confine DMA on a machine with an IOMMU (serial: $serial)"; return 1
     fi
     record pass "$suite" boot; return 0
@@ -992,8 +992,8 @@ run_fs() {
 # QEMU's user network) back in capitals.
 run_hosted() {
   local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
-  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+  local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-native'; then
     # A hosted runner has no Silica toolchain and cannot build one in its
     # time; anywhere else nothing would say that std is not tested.
     if [ -z "${CI:-}" ]; then
@@ -1073,14 +1073,15 @@ tc_pack_bundle() {
 # checks, then boots unmodified Silica in QEMU to execute Dynamic PIE C++20,
 # Static PIE C11, and zero-capability C++ programs against live FS grants +
 # revocation, silica.pkg.Loader + dlopen + W^X rejection, TCP/UDP/DNS, JIT
-# RW->RX, threads, TLS, C++ exceptions, and Silica fault handling.
+# RW->RX, threads, TLS, C++ exceptions, and Silica fault handling. The
+# native Rust IDL compiler regenerates the protocol tree in the guest.
 run_toolchain() {
   local arch=$1 suite=$2 log dir sysroot cc cxx readelf strip tsrc
-  cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  cxx=${SILICA_CXX:-$WS/target/llvm-silica/bin/clang++}
-  readelf=$WS/target/llvm-silica/bin/llvm-readelf
-  strip=$WS/target/llvm-silica/bin/llvm-strip
-  sysroot=$WS/target/sysroot-$arch-unknown-silica
+  cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  cxx=${SILICA_CXX:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang++}
+  readelf=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-readelf
+  strip=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip
+  sysroot=$WS/target/sysroot-$arch-projectsilica-silica
   tsrc=$WS/mlibc/tests/silica
   if [ ! -x "$cc" ] || [ ! -x "$cxx" ] || [ ! -d "$sysroot/lib" ] || [ ! -d "$tsrc" ]; then
     if [ -z "${CI:-}" ]; then
@@ -1097,10 +1098,10 @@ run_toolchain() {
 
   # 1. Predefined macro purity across all Silica triples (C and C++).
   local m_ok=1 ta lang defs
-  for ta in x86_64 aarch64 riscv64; do
+  for ta in amd64 aarch64 riscv64; do
     for lang in c c++; do
       local tool=$cc; [ "$lang" = c++ ] && tool=$cxx
-      defs=$("$tool" --target="$ta-unknown-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
+      defs=$("$tool" --target="$ta-projectsilica-silica" -dM -E -x "$lang" /dev/null 2>>"$log") || { m_ok=0; break 2; }
       grep -qx '#define __silica__ 1' <<<"$defs" || { echo "missing __silica__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
       grep -qx '#define __ELF__ 1' <<<"$defs" || { echo "missing __ELF__ ($ta $lang)" >>"$log"; m_ok=0; break 2; }
       if grep -qE '^#define (__linux__|linux|__linux|__gnu_linux__|__unix__|unix|__unix|_GNU_SOURCE)\b' <<<"$defs"; then
@@ -1114,11 +1115,11 @@ run_toolchain() {
 
   # 2. Header search path purity (no /usr/* or host LLVM include fallback).
   local sp
-  sp=$("$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -E -v -x c++ /dev/null 2>&1 >/dev/null)
+  sp=$("$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -E -v -x c++ /dev/null 2>&1 >/dev/null)
   if grep -qF "$sysroot/include/c++/v1" <<<"$sp" \
      && grep -qF "$sysroot/include" <<<"$sp" \
      && ! grep -qE '^[[:space:]]+/usr/' <<<"$sp" \
-     && ! grep -qF "$WS/target/llvm-silica/include" <<<"$sp"; then
+     && ! grep -qF "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/include" <<<"$sp"; then
     record pass "$suite" toolchain_search_paths
   else
     printf '%s\n' "$sp" >>"$log"
@@ -1155,7 +1156,7 @@ int main() { std::cout << "ok\n"; return 0; }
 EOF
     if cmake -S "$dir/cm-src" -B "$dir/cm-bld" -G Ninja \
          -DCMAKE_TOOLCHAIN_FILE="$WS/llvm-project/silica/cmake/silica-$arch.cmake" \
-         -DSILICA_LLVM_BIN="$WS/target/llvm-silica/bin" \
+         -DSILICA_LLVM_BIN="${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin" \
          -DSILICA_SYSROOT="$sysroot" >>"$log" 2>&1 \
        && cmake --build "$dir/cm-bld" >>"$log" 2>&1 \
        && [ -f "$dir/cm-bld/probe" ]; then
@@ -1165,19 +1166,19 @@ EOF
   if [ "$cm_ok" = 1 ]; then record pass "$suite" toolchain_cmake
   else record fail "$suite" toolchain_cmake "CMake Silica cross-build failed (log: $log)"; fi
 
-  # 4. Compile guest test suite directly to <arch>-unknown-silica.
+  # 4. Compile guest test suite directly to <arch>-projectsilica-silica.
   local b_ok=1
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -shared -fPIC \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -shared -fPIC \
     "$tsrc/libplugin.cpp" -o "$dir/libplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
+  "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
     "$tsrc/libdirplugin.c" -o "$dir/libdirplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 \
     "$tsrc/test_cxx20.cpp" -o "$dir/test-cxx-dyn" >>"$log" 2>&1 || b_ok=0
-  "$cc" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
+  "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
     "$tsrc/test_c11.c" -o "$dir/test-c-static-pie" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
     "$tsrc/test_zero_cap.cpp" -o "$dir/test-zero-cap" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-unknown-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -static-pie \
     "$tsrc/toolchaincheck.cpp" -o "$dir/toolchaincheck" >>"$log" 2>&1 || b_ok=0
   if [ "$b_ok" != 1 ]; then
     record fail "$suite" toolchain_build "compiling Silica C/C++ test suite failed: $(first_error "$log") (log: $log)"
@@ -1186,14 +1187,74 @@ EOF
   fi
   record pass "$suite" toolchain_build
 
+  # Build the same unmodified IDL compiler for the bootstrap host and
+  # the guest. Only the parent gets the reference modules.
+  local idl cache target="$arch-projectsilica-silica" source module LC_ALL=C
+  idl=$(checkout_of idl)
+  cache=$(cache_of idl)/toolchain-$arch
+  local -a sources=("$idl"/protocols/silica/*/*.idl) idl_bundle=()
+  if ! (cd "$idl" &&
+        CARGO_TARGET_DIR="$cache/host" cargo build --locked --offline --release -p silica-idlc &&
+        CARGO_TARGET_DIR="$cache/native" "$TOOLS/silica-cargo.sh" build --locked --offline --release -p silica-idlc --target "$target" &&
+        cp "$cache/native/$target/release/silica-idlc" "$dir/silica-idlc" &&
+        mkdir "$dir/expected" &&
+        "$cache/host/release/silica-idlc" rust "$dir/expected" "${sources[@]}") >>"$log" 2>&1; then
+    record fail "$suite" toolchain_idlc "IDL compiler or reference build failed (log: $log)"
+    return 1
+  fi
+  for source in "${sources[@]}"; do idl_bundle+=("${source#"$idl/protocols/"}=$source"); done
+  for module in "$dir"/expected/*.rs; do idl_bundle+=("expected/${module##*/}=$module"); done
+  if [ "${#idl_bundle[@]}" -ne "$((2 * ${#sources[@]}))" ]; then
+    record fail "$suite" toolchain_idlc "expected one module per protocol (log: $log)"
+    return 1
+  fi
+
+  if ! rustc +silica-native --target "$target" --edition 2024 -O "$tsrc/test_process.rs" -o "$dir/test-process" >>"$log" 2>&1; then
+    record fail "$suite" toolchain_process "process test build failed (log: $log)"
+    return 1
+  fi
+
+  # The guest signs its generated modules with a public test fixture.
+  # Only the parent compares against the independent bootstrap outputs.
+  local pkg_cache pkgmake
+  pkg_cache=$(cache_of os)/pkgmake-$arch
+  if ! pkgmake=$(host_tool pkgmake "$log.pkgmake") ||
+      ! (cd "$(checkout_of os)" &&
+         CARGO_TARGET_DIR="$pkg_cache" "$TOOLS/silica-cargo.sh" build --locked --offline --release --target "$target" --bin pkgmake --bin silica-sdk &&
+         cp "$pkg_cache/$target/release/"{pkgmake,silica-sdk} "$dir/" &&
+         head -c 32 /dev/zero >"$dir/test.seed" &&
+         "$pkgmake" keys "$dir/test.seed" "$dir/package.keys" &&
+         "$pkgmake" bundle "$dir/test.seed" protocols "$dir/expected" "$dir/package.manifest" "$dir/package.signature" &&
+         "$pkgmake" verify "$dir/package.keys" protocols "$dir/expected" "$dir/package.manifest" "$dir/package.signature") >>"$log" 2>&1; then
+    record fail "$suite" toolchain_pkgmake "package tool or reference build failed (log: $log)"
+    return 1
+  fi
+
   # 5. ELF identity & security hardening verification.
   local elf_ok=1 f h l d
-  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so"; do
-    h=$("$readelf" -h "$f" 2>>"$log")
-    l=$("$readelf" -lW "$f" 2>>"$log")
-    d=$("$readelf" -d "$f" 2>>"$log")
+  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc" "$dir/test-process" "$dir/pkgmake" "$dir/silica-sdk"; do
+    if ! h=$("$readelf" -h "$f" 2>>"$log") ||
+       ! l=$("$readelf" -lW "$f" 2>>"$log") ||
+       ! d=$("$readelf" -d "$f" 2>>"$log"); then
+      echo "$f: llvm-readelf failed" >>"$log"
+      elf_ok=0
+      continue
+    fi
+    # Check the completed dump. A grep -q pipeline can SIGPIPE the reader.
+    printf '%s\n%s\n%s\n%s\n' "$f" "$h" "$l" "$d" >>"$log"
+    if [ "$f" = "$dir/test-cxx-dyn" ]; then
+      grep -Eq '^[[:space:]]*\[Requesting program interpreter: ld-silica\.so\][[:space:]]*$' <<<"$l" ||
+        { echo "$f: bad PT_INTERP" >>"$log"; elf_ok=0; }
+    elif grep -q 'INTERP' <<<"$l"; then
+      echo "$f: unexpected PT_INTERP" >>"$log"
+      elf_ok=0
+    fi
     grep -q 'OS/ABI:[[:space:]]*UNIX - System V' <<<"$h" || { echo "$f: bad OS/ABI" >>"$log"; elf_ok=0; }
+    grep -q 'Class:[[:space:]]*ELF64' <<<"$h" || { echo "$f: expected ELF64" >>"$log"; elf_ok=0; }
     grep -q 'Type:[[:space:]]*DYN' <<<"$h" || { echo "$f: not DYN/PIE" >>"$log"; elf_ok=0; }
+    if [[ "$f" != "$dir/test-cxx-dyn" && "$f" != "$dir/libplugin.so" ]] && grep -q '(NEEDED)' <<<"$d"; then
+      echo "$f: static tool has runtime dependencies" >>"$log"; elf_ok=0
+    fi
     grep -q 'GNU_RELRO' <<<"$l" || { echo "$f: missing GNU_RELRO" >>"$log"; elf_ok=0; }
     if [ "$f" != "$dir/test-c-static-pie" ]; then
       grep -q 'BIND_NOW' <<<"$d" || { echo "$f: missing BIND_NOW" >>"$log"; elf_ok=0; }
@@ -1204,28 +1265,48 @@ EOF
       echo "$f: dummy NEEDED library" >>"$log"; elf_ok=0
     fi
   done
-  "$readelf" -lW "$dir/test-cxx-dyn" | grep -q 'Requesting program interpreter: ld-silica.so' \
-    || { echo "test-cxx-dyn: bad PT_INTERP" >>"$log"; elf_ok=0; }
-  if "$readelf" -lW "$dir/test-c-static-pie" | grep -q 'INTERP'; then
-    echo "test-c-static-pie: unexpected PT_INTERP" >>"$log"; elf_ok=0
-  fi
   if [ "$elf_ok" = 1 ]; then record pass "$suite" toolchain_elf
   else record fail "$suite" toolchain_elf "ELF identity/hardening verification failed (log: $log)"; fi
 
   # 6. Strip artifacts, pack bundle, build test image (zero OS changes), boot QEMU.
   mkdir -p "$dir/strip"
-  local bin
-  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck; do
-    "$strip" --strip-debug -o "$dir/strip/$bin" "$dir/$bin" >>"$log" 2>&1 || cp "$dir/$bin" "$dir/strip/$bin"
+  local bin input
+  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc test-process pkgmake silica-sdk \
+             ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
+    input=$dir/$bin
+    if [ ! -f "$input" ]; then input=$sysroot/lib/$bin; fi
+    if ! "$strip" --strip-debug -o "$dir/strip/$bin" "$input" >>"$log" 2>&1; then
+      record fail "$suite" toolchain "failed to strip $bin (log: $log)"
+      return 1
+    fi
   done
-  for bin in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
-    "$strip" --strip-debug -o "$dir/strip/$bin" "$(readlink -f "$sysroot/lib/$bin")" >>"$log" 2>&1 \
-      || cp "$(readlink -f "$sysroot/lib/$bin")" "$dir/strip/$bin"
-  done
+  local sdk sdk_id
+  mkdir -p "$dir/app"
+  cat >"$dir/app/silica-app.toml" <<'EOF'
+[app]
+id = "silica-idlc"
+name = "Silica IDL Compiler"
+version = "0.0.0"
+bin = "bin/silica-idlc"
+memory_bits = 25
+caps = []
+EOF
+  if ! sdk=$(host_tool silica-sdk "$log.sdk") ||
+     ! sdk_id=$("$sdk" pack "$dir/app" "$dir/reference" --bin "$dir/strip/silica-idlc" --seed "$dir/test.seed" 2>>"$log") ||
+     ! [[ "$sdk_id" =~ ^[0-9a-f]{64}$ ]] ||
+     ! "$sdk" verify "$dir/reference" "$dir/package.keys" >>"$log" 2>&1; then
+    record fail "$suite" toolchain_sdk "SDK reference bundle failed (log: $log)"
+    return 1
+  fi
   tc_pack_bundle "$dir/toolchain-bundle" \
     "test-cxx-dyn=$dir/strip/test-cxx-dyn" \
     "test-c-static-pie=$dir/strip/test-c-static-pie" \
     "test-zero-cap=$dir/strip/test-zero-cap" \
+    "test-process=$dir/strip/test-process" \
+    "pkgmake=$dir/strip/pkgmake" "package.keys=$dir/package.keys" \
+    "silica-sdk=$dir/strip/silica-sdk" "silica-app.toml=$dir/app/silica-app.toml" \
+    "package.manifest=$dir/package.manifest" "package.signature=$dir/package.signature" \
+    "silica-idlc=$dir/strip/silica-idlc" "${idl_bundle[@]}" \
     "ld-silica.so=$dir/strip/ld-silica.so" \
     "libc.so=$dir/strip/libc.so" \
     "libunwind.so.1=$dir/strip/libunwind.so.1" \
@@ -1242,7 +1323,7 @@ EOF
   svc_line="toolchaincheck program=toolchaincheck memory=27 needs=silica.fs.Directory:read+write+create+delete,silica.net.Tcp:loopback-listen+connect+udp+dns start=check:toolchain files=toolchain-bundle"
   img=$(SYSTEM_SERVICES_EXTRA="$svc_line" \
         SYSTEM_FILES="toolchaincheck=$dir/strip/toolchaincheck toolchain-bundle=$dir/toolchain-bundle" \
-        build_system_image "$arch" "$log.img" "checks=toolchain") || {
+        build_system_image "$arch" "$log.img" "checks=toolchain toolchaincheck.dirs=work:0") || {
     record fail "$suite" toolchain "image build failed: $(first_error "$log.img") (log: $log.img)"
     rm -rf "$dir"
     return 1
@@ -1259,11 +1340,30 @@ EOF
     --smp 2 --mem 512 --net user --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
     --until '^toolchaincheck: done$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in cxx_dyn c_static_pie zero_cap; do
-    if grep -qx "TEST toolchain.$name PASS" <<<"$text" && ! grep -q '^PANIC' <<<"$text"; then
+  for name in cxx_dyn c_static_pie zero_cap idlc process pkgmake sdk; do
+    if [ "$name" = sdk ] && ! grep -Fxq "OK $sdk_id silica-idlc 0.0.0" <<<"$text"; then
+      record fail "$suite" toolchain_sdk "verified application identity differs from bootstrap (serial: $serial)"
+      continue
+    fi
+    if [ "$name" = pkgmake ] && {
+        ! grep -q '^ERROR: pkgmake: /sign/seed:' <<<"$text" ||
+        ! grep -Fxq 'ERROR: pkgmake: /src: contents or name differ from signed manifest' <<<"$text"
+    }; then
+      record fail "$suite" toolchain_pkgmake "missing signer denial or changed-tree rejection (serial: $serial)"
+      continue
+    fi
+    if [ "$name" = idlc ] && {
+        ! grep -Fxq "toolchaincheck: ${#sources[@]} IDL modules matched byte for byte" <<<"$text" ||
+        ! grep -Eq '^ERROR: /silica/[^/]+\.rs: cannot write: permission denied' <<<"$text"
+    }; then
+      record fail "$suite" toolchain_idlc "missing exact comparison or read-only denial (serial: $serial)"
+      continue
+    fi
+    if grep -Fqx "TEST toolchain.$name PASS" <<<"$text" && grep -Fxq 'toolchaincheck: done' <<<"$text" &&
+       ! grep -Eq "^PANIC|^TEST toolchain\\.$name FAIL" <<<"$text"; then
       record pass "$suite" "toolchain_$name"
     else
-      record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(ERROR|PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"
+      record fail "$suite" "toolchain_$name" "$(grep -m1 -aE "^(PANIC|toolchaincheck:.*(failed|faulted|timed out|missing)|TEST toolchain\\.$name FAIL)" <<<"$text" | cut -c1-200) (serial: $serial)"
     fi
   done
   rm -rf "$dir"
@@ -1995,6 +2095,20 @@ run_http_quit() {
 }
 
 
+# init and remote have separate log streams. Check the completed transcript,
+# without assuming either reached the console first. Within remote's own
+# stream the watcher follows the permitted request and precedes the owner's
+# second (frozen) request. None of the refused requests may restart logd.
+remote_restart_evidence() {
+  awk '
+    { sub(/\r$/, "") }
+    $0 == "remote: watcher asks the service manager to restart logd" { watcher++ }
+    $0 == "remote: test-owner asks the service manager to restart logd" && !watcher { owner++ }
+    $0 == "init: logd restarted, as asked" { restarted++ }
+    $0 == "AUDIT: init restart service=logd" { audit++ }
+    END { exit !(watcher == 1 && owner == 1 && restarted == 1 && audit == 1) }'
+}
+
 # run_remote <arch> <suite>: remote management (M4: "accepts a remote
 # management session that can inspect, restart and update any service").
 # The image is provisioned as an installer would, with one owner
@@ -2120,6 +2234,9 @@ run_remote() {
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" start httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1) \
     || step "valid human-approved gated start failed: $out"
   grep -q '"ok":true' <<<"$out" || step "valid human-approved gated start unexpected: $out"
+  out=$(C status) || step "server status after starting httpd failed: $out"
+  jq -e '.data | (.memory_held | numbers) <= 201326592 and (.memory_free | numbers) >= 33554432' <<<"$out" >/dev/null \
+    || step "server memory budget exceeded with httpd running: $out"
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 1 2>&1); crc=$?
   [ $crc = 3 ] || step "replayed approval nonce exited $crc (want 3): $out"
   out=$("$cli" --format json remote -i "$dir/gated.key" -m "$machine" "127.0.0.1:$port" stop httpd --approve-key "$dir/approver.key" --approve-nonce 2 2>&1) \
@@ -2139,8 +2256,7 @@ run_remote() {
   # told so by this image's `httpd.fail_after=11`): looked at below, once
   # the steps between have taken that long.
   R update httpd "$dir/httpd-late.elf" >/dev/null && R start httpd >/dev/null || step "update httpd to the program that fails late was refused"
-  R restart logd >/dev/null && until_seen '^init: logd restarted, as asked' && serial_has "$serial" '^remote: test-owner asks the service manager to restart logd' \
-    || step "restart logd: not seen restarted, or not in the log as the owner's"
+  out=$(R restart logd) || step "restart logd: owner request failed: $out"
   # Strangers: an owner the machine does not know, and a machine that is not
   # the one whose key the owner holds.
   out=$("$rmt" -i "$dir/stranger.key" -m "$machine" "127.0.0.1:$port" services 2>&1) && step "a stranger's key was served: $out"
@@ -2338,6 +2454,7 @@ run_remote() {
   grep -q '"frozen":false' <<<"$out" || step "whoami did not report frozen=false after unfreeze: $out"
   R shutdown >/dev/null
   wait $qemu; rc=$?
+  remote_restart_evidence <"$serial" || step "restart logd: expected one owner request before watcher and one audited restart"
   # What the shell's `log remote` sent to the console port: the escaped
   # name as text, and from the command on no escape, bell or lone carriage
   # return (the firmware's own escapes come before it).
@@ -3639,7 +3756,7 @@ run_virtio_sound() {
 # locally before M6 only when the host QEMU build lacks virtio-gpu-pci.
 run_virtio_gpu() {
   local arch=$1 suite=$2
-  if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
+  if ! "$QEMU_AMD64" -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
     if [ -n "${CI:-}" ] || [ "$(milestone)" -ge 6 ] || [ -n "${SILICA_EXPLICIT_GUEST:-}" ]; then
       record fail "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
       return 1
@@ -3696,7 +3813,7 @@ run_gpu_software() {
 # an ESP of <esp MiB>, if given), run gpu-e2e-test, and pass on its PASS lines
 # (and, given <device>, on Vulkan and GL naming that device).
 _run_gpu_e2e() {
-  local arch=$1 suite=$2 test=$3 driver=$4 device=$5 esp=$6 log img gptdisk disk dir serial text
+  local arch=$1 suite=$2 test=$3 driver=$4 device=$5 esp=$6 log img gptdisk disk dir serial text rc=0
   shift 6
   local gdist="$WS/target/gpu-dist"
   if [ ! -f "$gdist/usr/local/lib/$driver" ] || [ ! -f "$gdist/gpu-e2e-test" ]; then
@@ -3711,8 +3828,8 @@ _run_gpu_e2e() {
   cp "$gdist/usr/local/lib/libGLESv2.so.2.0.0" "$dir/silica-gpu/libGLESv2.so.2"
   cp "$gdist/usr/local/lib/libgallium-25.3.6.so" "$dir/silica-gpu/libgallium-25.3.6.so"
   cp "$gdist/gpu-e2e-test" "$dir/gpu-e2e/bin/gpu-e2e-test"
-  if [ -x "$WS/target/llvm-silica/bin/llvm-strip" ]; then
-    "$WS/target/llvm-silica/bin/llvm-strip" --strip-unneeded \
+  if [ -x "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip" ]; then
+    "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip" --strip-unneeded \
       "$dir/silica-gpu/"*.so* "$dir/gpu-e2e/bin/gpu-e2e-test" >>"$log" 2>&1 || true
   fi
   cat >"$dir/gpu-e2e/silica-app.toml" <<'EOF'
@@ -3740,15 +3857,30 @@ EOF
     --console-port "$serial.port" \
     --timeout "${SILICA_QEMU_TIMEOUT:-90}" \
     --device qemu-xhci,id=xhci --device usb-kbd,bus=xhci.0 --device usb-tablet,bus=xhci.0 \
-    >"$serial.qemu" 2>&1 || true
+    >"$serial.qemu" 2>&1 || rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  local name prefix=gpu
+  local name prefix=gpu why=""
   [ "$test" = gpu_e2e ] || prefix=$test
+  # All three results belong to one application invocation. Require the
+  # app to finish successfully and the VM to shut down cleanly too.
+  if [ "$rc" != 0 ]; then
+    why="emulator exit status $rc"
+  elif ! awk -v done="sessiond: app 'gpu-e2e' exited with status 0" '
+    /^TEST (gpu[.]|desktop[.]gpu_e2e )/ || /^sessiond: app .gpu-e2e. (exited|faulted)/ || /^(DESKTOPCHECK OK|BOOT OK)$/ {
+      lines[++n] = $0
+    }
+    /^(ERROR|PANIC)/ { bad = 1 }
+    END { exit !(!bad && n == 7 && lines[1] == "TEST gpu.gles3 PASS" && lines[2] == "TEST gpu.vulkan PASS" &&
+      lines[3] == "TEST gpu.e2e PASS" && lines[4] == done && lines[5] == "TEST desktop.gpu_e2e PASS" &&
+      lines[6] == "DESKTOPCHECK OK" && lines[7] == "BOOT OK") }
+  ' <<<"$text"; then
+    why="incomplete or conflicting GPU results, app exit or shutdown"
+  fi
   for name in vulkan gles3 e2e; do
-    if grep -qx "TEST gpu.$name PASS" <<<"$text"; then
+    if [ -z "$why" ]; then
       record pass "$suite" "${prefix}_$name"
     else
-      record fail "$suite" "${prefix}_$name" "no PASS line (serial: $serial)"
+      record fail "$suite" "${prefix}_$name" "$why (serial: $serial)"
     fi
   done
   if [ -n "$device" ]; then
@@ -3787,7 +3919,7 @@ run_desktop_virtio() {
 run_desktop() {
   local arch=$1 suite=$2 log img dimg serial rc text c pass_re screen golden_out gptdisk disk dir
   log=$(logfile "$suite" build.desktop)
-  img=$(build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
+  img=$(SILICA_LEASE_CHECK=1 build_system_image "$arch" "$log" "checks=desktop off=console,shell") || {
     record fail "$suite" desktop "image build failed: $(first_error "$log") (log: $log)"
     return 1
   }
@@ -3825,7 +3957,7 @@ run_desktop() {
       record fail "$suite" desktop.live_modes "live scanout was not verified (serial: $serial)"
     fi
   fi
-  for c in login apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
+  for c in login lease apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"

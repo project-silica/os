@@ -194,15 +194,15 @@ host_hash() {
   case "$1" in
     qemu-*)
       a=${1#qemu-}; f=$(firmware_of "$a" code)
-      { "qemu-system-$a" --version 2>/dev/null | head -n 1
+      { "qemu-system-$(backend_arch "$a")" --version 2>/dev/null | head -n 1
         [ -n "$f" ] && sha256sum <"$f"
-        [ "$a" = x86_64 ] && [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && echo kvm
+        [ "$a" = amd64 ] && [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && echo kvm
       } | sha256sum | cut -c1-40 ;;
     silica-*)
-      a=${1#silica-}; s=$(rustc +silica-x86_64 --print sysroot 2>/dev/null)
-      { for f in "$WS/target/llvm-silica/bin/clang" "$WS"/target/llvm-silica/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
-        plain_hash "$WS/target/sysroot-$a-unknown-silica"
-        plain_hash "$s/lib/rustlib/$a-unknown-silica/lib"
+      a=${1#silica-}; s=$(rustc +silica-native --print sysroot 2>/dev/null)
+      { for f in "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang" "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
+        plain_hash "$WS/target/sysroot-$a-projectsilica-silica"
+        plain_hash "$s/lib/rustlib/$a-projectsilica-silica/lib"
       } | sha256sum | cut -c1-40 ;;
     kani) { cargo kani --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
     actionlint) { actionlint --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
@@ -304,6 +304,17 @@ in_shard() {
     *) [ "$SHARD_K" = 1 ] ;;
   esac
 }
+# O_APPEND protects a single write, but both grep and cat can split a
+# record across writes. Lock the run's result file only for the copy.
+ev_append() {
+  local unit=$1
+  shift
+  { flock 9 && "$@" >&9; } 9>>"$RES" || {
+    printf 'fail\tevidence\t%s\tcould not append test results\n' "$unit" >>"$RES"
+    return 1
+  }
+}
+
 ev_unit() {
   local bg=$1 unit=$2 dir; shift 2
   in_shard "$unit" || return 0
@@ -314,7 +325,7 @@ ev_unit() {
   evidence_key "${in[@]+"${in[@]}"}" "fn:$1" "command:$*"
   dir=$(ev_dir "$unit")
   if [ "$FRESH" != 1 ] && [ -f "$dir/$EV_KEY" ]; then
-    grep -v '^#' "$dir/$EV_KEY" >>"$RES"
+    ev_append "$unit" grep -v '^#' "$dir/$EV_KEY" || return 1
     printf 'held\t%s\n' "$unit" >>"$RUN/units.tsv"
     return 0
   fi
@@ -339,7 +350,7 @@ ev_run() {
   mkdir -p "$part.d"
   UNIT_DIR=$part.d RES=$part "$@"
   rc=$?
-  cat "$part" >>"$RES"
+  ev_append "$unit" cat "$part" || return 1
   printf 'ran\t%s\t%s\t%s\n' "$unit" "$((SECONDS - t0))" "$t0" >>"$RUN/units.tsv"
   if [ -s "$part" ] && ! grep -q $'^fail\t' "$part"; then
     mkdir -p "$dir" && tmp=$(mktemp "$dir/.new.XXXXXX") && {

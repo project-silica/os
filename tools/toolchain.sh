@@ -2,13 +2,11 @@
 # Canonical single offline entrypoint to build and install the native Silica
 # C/C++/Rust toolchain from sibling repositories:
 #   1. project-silica/llvm-project -> target/llvm-silica (Triple::Silica)
-#   2. compiler-rt builtins -> x86_64-unknown-silica & aarch64-unknown-silica
-#   3. project-silica/mlibc -> target/sysroot-{x86_64,aarch64}-unknown-silica
-#      (ld-silica.so, libc.so, libc.a, CRT objects, libunwind, libc++abi, libc++)
-#   4. project-silica/rust -> stage1 rustc + std for x86_64 & aarch64 Silica,
-#      linked via `rustup toolchain link silica-x86_64`.
+#   2. compiler-rt builtins -> amd64-projectsilica-silica & aarch64-projectsilica-silica
+#   3. project-silica/rust -> stage1 rustc + host and target libraries
+#   4. project-silica/mlibc -> CRT, C and C++ runtimes using stage1
 #
-# Usage: ./tools/toolchain.sh [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]
+# Usage: ./tools/toolchain.sh [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
@@ -25,25 +23,37 @@ while [ $# -gt 0 ]; do
     --skip-llvm) SKIP_LLVM=1; shift ;;
     --skip-rust) SKIP_RUST=1; shift ;;
     -h|--help)
-      echo "usage: $0 [--arch x86_64|aarch64|all] [--skip-llvm] [--skip-rust]"
+      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]"
       exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
 case "$ARCH" in
-  x86_64) ARCHES=(x86_64) ;;
+  amd64) ARCHES=(amd64) ;;
   aarch64) ARCHES=(aarch64) ;;
-  all) ARCHES=(x86_64 aarch64) ;;
-  *) die "unsupported --arch '$ARCH' (expected x86_64, aarch64, or all)" ;;
+  all) ARCHES=(amd64 aarch64) ;;
+  *) die "unsupported --arch '$ARCH' (expected amd64, aarch64, or all)" ;;
 esac
 
 LLVM_SRC="$WS/llvm-project"
 MLIBC_SRC="$WS/mlibc"
 RUST_SRC="$WS/rust"
 LLVM_BUILD="$WS/target/llvm-build"
-LLVM_PREFIX="$WS/target/llvm-silica"
+LLVM_PREFIX="${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"
+export SILICA_LLVM_BIN="$LLVM_PREFIX/bin"
+RUST_BUILD="${SILICA_RUST_BUILD:-$WS/target/rust-build}"
+HOST=$(rustc -vV | sed -n "s/^host: //p")
+[ -n "$HOST" ] || die "cannot determine bootstrap host"
+STAGE1="$RUST_BUILD/$HOST/stage1"
+export SILICA_RUSTC="$STAGE1/bin/rustc"
 JOBS=$(nproc 2>/dev/null || echo 8)
+
+# Bootstrap and sysroot construction share their build trees. Readers use
+# installed generations and never have to wait for the builder.
+mkdir -p "$WS/target"
+exec 8>>"$WS/target/toolchain.lock"
+flock 8
 
 [ -d "$LLVM_SRC/llvm" ] || die "missing $LLVM_SRC (clone project-silica/llvm-project)"
 [ -d "$MLIBC_SRC/tools/build-sysroot" ] || die "missing $MLIBC_SRC (clone project-silica/mlibc)"
@@ -89,13 +99,13 @@ build_sysroot() {
 
 echo "[toolchain] 2/4 building native compiler-rt builtins"
 for a in "${ARCHES[@]}"; do
-  triple="$a-unknown-silica"
+  triple="$a-projectsilica-silica"
   build_sysroot --arch "$a" --headers-only
   case "$a" in
-    x86_64) march="-march=x86-64-v3" ;;
+    amd64) march="-march=x86-64-v3" ;;
     aarch64) march="-march=armv8-a" ;;
   esac
-  rt_build="$WS/target/compiler-rt-$a"
+  rt_build="$WS/target/compiler-rt-$triple"
   cmake --fresh -G Ninja \
     -S "$LLVM_SRC/compiler-rt/lib/builtins" \
     -B "$rt_build" \
@@ -121,25 +131,21 @@ for a in "${ARCHES[@]}"; do
   ninja -C "$rt_build" -j"$JOBS" install
 done
 
-echo "[toolchain] 3/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"
-for a in "${ARCHES[@]}"; do
-  build_sysroot --arch "$a" --with-cxx --check-abi "$RUST_SRC/library/std/src/sys/pal/silica/abi.rs"
-done
 
 if [ "$SKIP_RUST" = 0 ]; then
-  echo "[toolchain] 4/4 building stage-1 rustc + std for Silica"
+  echo "[toolchain] 3/4 building stage-1 rustc + std for Silica"
   RUST_CFG="$WS/target/rust-bootstrap.toml"
-  TARGET_LIST="x86_64-unknown-linux-gnu"
+  TARGET_LIST="$HOST"
   for a in "${ARCHES[@]}"; do
-    TARGET_LIST="$TARGET_LIST,$a-unknown-silica"
+    TARGET_LIST="$TARGET_LIST,$a-projectsilica-silica"
   done
   cat >"$RUST_CFG" <<EOF
 change-id = "ignore"
 
 [build]
-build-dir = "$WS/target/rust-build"
-host = ["x86_64-unknown-linux-gnu"]
-target = ["x86_64-unknown-linux-gnu", "x86_64-unknown-silica", "aarch64-unknown-silica"]
+build-dir = "$RUST_BUILD"
+host = ["$HOST"]
+target = ["$HOST", "amd64-projectsilica-silica", "aarch64-projectsilica-silica"]
 submodules = false
 docs = false
 compiler-docs = false
@@ -163,37 +169,80 @@ incremental = true
 backtrace = false
 rpath = true
 
-[target.x86_64-unknown-linux-gnu]
+[target.amd64-projectsilica-silica]
+cc = "$LLVM_PREFIX/bin/clang"
+cxx = "$LLVM_PREFIX/bin/clang++"
+ar = "$LLVM_PREFIX/bin/llvm-ar"
+ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
+
+[target.aarch64-projectsilica-silica]
+cc = "$LLVM_PREFIX/bin/clang"
+cxx = "$LLVM_PREFIX/bin/clang++"
+ar = "$LLVM_PREFIX/bin/llvm-ar"
+ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
+
+[target.$HOST]
 llvm-config = "$LLVM_PREFIX/bin/llvm-config"
 llvm-has-rust-patches = true
 EOF
 
   (
     cd "$RUST_SRC"
-    LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib" \
-    RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib" \
-      ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test --target "$TARGET_LIST"
+    export LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib"
+    export RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib"
+    # Bootstrap recreates stage1 on each invocation. Preserve the core-only
+    # target while building the other targets with their full libraries.
+    if [ "$ARCH" = all ]; then
+      rv=riscv64-projectsilica-silica
+      ./x.py --config "$RUST_CFG" build --stage 1 library/core library/compiler-builtins/compiler-builtins --target "$rv"
+      saved=$(mktemp -d "$RUST_BUILD/rv64.XXXXXX")
+      trap 'rm -rf "${saved:?}"' EXIT
+      mv "$STAGE1/lib/rustlib/$rv" "$saved/"
+    fi
+    ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test --target "$TARGET_LIST"
+    if [ "$ARCH" = all ]; then
+      mv "$saved/$rv" "$STAGE1/lib/rustlib/"
+    fi
   )
 
-  STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
-  mkdir -p "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin"
-  ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
-  rustup toolchain link silica-x86_64 "$STAGE1"
+  mkdir -p "$STAGE1/lib/rustlib/$HOST/bin"
+  ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/$HOST/bin/rust-lld"
+
+  # The SDK's no_std binaries provide their own entry and heap. Keep their
+  # aborting core, alloc and memory intrinsics separate from hosted std.
+  for a in "${ARCHES[@]}"; do
+    "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding"
+  done
 fi
+
+echo "[toolchain] 4/4 building native offline mlibc + libunwind + libc++abi + libc++ sysroots"
+for a in "${ARCHES[@]}"; do
+  build_sysroot --arch "$a" --with-cxx --check-abi "$RUST_SRC/library/std/src/sys/pal/silica/abi.rs"
+done
 
 # The C library Rust programs link is the toolchain's own copy of the
 # sysroot's: it is replaced whenever the sysroot is built, with --skip-rust
 # too, or they would go on linking the one from before.
-STAGE1="$WS/target/rust-build/x86_64-unknown-linux-gnu/stage1"
 if [ -d "$STAGE1/lib/rustlib" ]; then
   for a in "${ARCHES[@]}"; do
-    sc="$STAGE1/lib/rustlib/$a-unknown-silica/lib/self-contained"
-    [ -d "$STAGE1/lib/rustlib/$a-unknown-silica" ] || continue
+    sc="$STAGE1/lib/rustlib/$a-projectsilica-silica/lib/self-contained"
+    [ -d "$STAGE1/lib/rustlib/$a-projectsilica-silica" ] || continue
     mkdir -p "$sc"
     rm -rf "${sc:?}"/*
-    cp -a "$WS/target/sysroot-$a-unknown-silica/lib/"{crt1.o,rcrt1.o,Scrt1.o,crti.o,crtn.o,ld-silica.so,libc.a,libc.so,libunwind.a,libunwind.so*,libc++abi.a,libc++abi.so*,libc++.a,libc++.so*} "$sc/"
+    cp -a "$WS/target/sysroot-$a-projectsilica-silica/lib/"{crt1.o,rcrt1.o,Scrt1.o,crti.o,crtn.o,ld-silica.so,libc.a,libc.so,libunwind.a,libunwind.so*,libc++abi.a,libc++abi.so*,libc++.a,libc++.so*} "$sc/"
   done
 fi
 
 "$TOOLS/check-target-purity.sh"
+# The self-contained runtime can change on --skip-rust as well. Refresh
+# this workshop's existing installation, leaving other registrations alone.
+installed=$WS/target/native-rust
+if [ "$SKIP_RUST" = 0 ] ||
+   [ "$(rustup which --toolchain silica-native rustc 2>/dev/null || :)" -ef "$installed/current/bin/rustc" ]; then
+  if [ "$ARCH" = all ]; then
+    (cd "$WS/toolchain" && cargo run --locked --offline -- \
+      "$LLVM_PREFIX/bin/clang" "$LLVM_SRC" "$STAGE1/bin/rustc" "$RUST_SRC" --link)
+  fi
+  "$TOOLS/lib/publish-rust.sh" "$STAGE1" "$LLVM_PREFIX" "$installed" "$HOST" "${ARCHES[@]}"
+fi
 echo "[toolchain] SUCCESS: native Silica C/C++/Rust toolchain ready"

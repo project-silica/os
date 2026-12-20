@@ -196,6 +196,31 @@ fn long_pipeline(port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// A complete oversized header received in the same read as its delimiter
+/// must not slip past the limit. A valid request can end on the last byte.
+fn header_limit(port: u16) -> Result<(), String> {
+    const PREFIX: &str = "GET /1 HTTP/1.1\r\nHost: localhost\r\nX-Pad: ";
+    for (size, expected) in [(8192, 200), (8193, 431)] {
+        let mut conn = Conn { port, stream: None };
+        let r = conn.open()?;
+        let request = format!("{PREFIX}{}\r\n\r\n", "a".repeat(size - PREFIX.len() - 4));
+        r.get_mut().write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+        let (status, body, closes) = Conn::response(r)?;
+        let valid = if expected == 200 {
+            body == [0] && !closes
+        } else {
+            body.is_empty() && closes
+        };
+        if status != expected || !valid {
+            return Err(format!(
+                "{size} bytes: status {status}, body {} bytes, close {closes}",
+                body.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `GET /quit` on a server not allowed to end by it: answered 404, and the
 /// same connection is served after it.
 fn quit_refused(port: u16) -> Result<(), String> {
@@ -297,6 +322,9 @@ fn main() {
             if let Err(e) = half_closed_pipeline(port, sizes, &pattern) {
                 st.errors.push((took, format!("half-closed requests {sizes:?}: {e}")));
             }
+        }
+        if let Err(e) = header_limit(port) {
+            st.errors.push((took, format!("request head boundary: {e}")));
         }
         if let Err(e) = long_pipeline(port) {
             st.errors

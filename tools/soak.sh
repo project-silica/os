@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mixed-workload server soak harness (M4-05):
-#   ./tools/soak.sh [--seconds N | --hours N] [--arch x86_64]
+#   ./tools/soak.sh [--seconds N | --hours N] [--arch amd64]
 #
 # Boots the Silica server image (remote + httpd) under QEMU and continuously
 # exercises HTTP load, remote status/net/logs/crash inspection, and periodic
@@ -14,10 +14,10 @@ source "$TOOLS/lib/common.sh"
 source "$TOOLS/lib/build.sh"
 
 host_ports() {
-  local n=$1 low used p i k
+  local n=$1 low used p k
   read -r low _ </proc/sys/net/ipv4/ip_local_port_range
   used=" $(ss -Htanu 2>/dev/null | awk '{k=split($5,a,":"); printf "%s ", a[k]}') "
-  for i in $(seq 100); do
+  for _ in $(seq 100); do
     p=$((10000 + (RANDOM * 32768 + RANDOM) % (low - 10000 - n)))
     for ((k = 0; k < n; k++)); do [[ $used == *" $((p + k)) "* ]] && continue 2; done
     echo "$p"; return 0
@@ -25,7 +25,7 @@ host_ports() {
   return 1
 }
 
-ARCH=x86_64
+ARCH=amd64
 DURATION=60
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     --hours)   DURATION=$(( $2 * 3600 )); shift 2 ;;
     --arch)    ARCH=$2; shift 2 ;;
     -h|--help)
-      echo "usage: $0 [--seconds N | --hours N] [--arch x86_64]"
+      echo "usage: $0 [--seconds N | --hours N] [--arch amd64]"
       exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
   esac
@@ -41,10 +41,22 @@ done
 
 RUN=$(mktemp -d "$WS/target/soak.XXXXXX")
 qemu=""
+iter=0
 cleanup() {
+  local rc=$? logs
   [ -n "$qemu" ] && kill "$qemu" 2>/dev/null || true
   [ -n "$qemu" ] && wait "$qemu" 2>/dev/null || true
-  rm -rf "$RUN"
+  if [ "$rc" != 0 ]; then
+    # Preserve diagnostics only. The temporary owner key and image must
+    # never become part of the evidence directory.
+    logs=$(mktemp -d "$OUTBASE/logs/soak.XXXXXX") && {
+      for f in "$RUN"/*.log "$RUN"/build.log.*; do
+        [ ! -f "$f" ] || cp "$f" "$logs/" || true
+      done
+      echo "ERROR: soak: exited $rc at iteration $iter (logs: $logs)" >&2
+    }
+  fi
+  rm -rf "${RUN:?}"
 }
 trap cleanup EXIT
 
@@ -73,9 +85,38 @@ done
 machine=$(tr -d '\r' <"$serial" | sed -n 's/^remote: listening on port 22 .*this machine.s key is \([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
 [ -n "$machine" ] || { echo "ERROR: soak: machine key not printed" >&2; exit 1; }
 
-C() { "$cli" --format json remote -i "$RUN/owner.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1; }
+C() {
+  local out rc
+  out=$("$cli" --format json remote -i "$RUN/owner.key" -m "$machine" "127.0.0.1:$port" "$@" 2>&1) || {
+    rc=$?
+    printf 'ERROR: soak: remote %s failed at iteration %s: %s\n' "$*" "$iter" "$out" >&2
+    return "$rc"
+  }
+  printf '%s\n' "$out"
+}
 
-C start httpd >/dev/null
+# The management protocol acknowledges creation of the process. It has
+# no listener capability and cannot attest that a port is bound. Consume
+# a distinct post-listen event per generation, then require every HTTP
+# request to succeed on the first attempt. The QEMU deadline bounds this
+# external test. A guest exit or fault before readiness is a failure.
+exec {events}< <(tail -n +1 --pid="$qemu" -f "$serial")
+start_http() {
+  local line
+  C "$1" httpd >/dev/null
+  while IFS= read -r -u "$events" line; do
+    case ${line%$'\r'} in
+      'httpd: listening on port 80') return 0 ;;
+      'PANIC:'*|'ERROR: httpd:'*|'AUDIT: init crash service=httpd '*)
+        echo "ERROR: soak: $line" >&2
+        return 1 ;;
+    esac
+  done
+  echo "ERROR: soak: no HTTP listener after $1" >&2
+  return 1
+}
+
+start_http start
 base_status=$(C status)
 base_held=$(sed -n 's/.*"memory_held":\([0-9]*\).*/\1/p' <<<"$base_status")
 base_free=$(sed -n 's/.*"memory_free":\([0-9]*\).*/\1/p' <<<"$base_status")
@@ -90,26 +131,29 @@ fi
 
 start_ts=$(date +%s)
 end_ts=$((start_ts + DURATION))
-iter=0
 
 while [ "$(date +%s)" -lt "$end_ts" ]; do
   iter=$((iter + 1))
   kill -0 "$qemu" 2>/dev/null || { echo "ERROR: soak: qemu died at iteration $iter" >&2; exit 1; }
-  "$httpload" "$web" 16 4 >/dev/null
+  "$httpload" "$web" 16 4 >"$RUN/http.log" 2>&1 || { cat "$RUN/http.log" >&2; exit 1; }
   st=$(C status)
   C net >/dev/null
   C --limit 8 logs >/dev/null
   C crash httpd >/dev/null
   if [ $((iter % 3)) -eq 0 ]; then
-    C restart httpd >/dev/null
+    start_http restart
   fi
   held=$(sed -n 's/.*"memory_held":\([0-9]*\).*/\1/p' <<<"$st")
   free_now=$(sed -n 's/.*"memory_free":\([0-9]*\).*/\1/p' <<<"$st")
-  if [ -n "$held" ] && [ "$held" -gt $((base_held + 1024 * 1024)) ]; then
+  if [ -z "$held" ] || [ -z "$free_now" ]; then
+    echo "ERROR: soak: missing memory counters at iteration $iter" >&2
+    exit 1
+  fi
+  if [ "$held" -gt $((base_held + 1024 * 1024)) ]; then
     echo "ERROR: soak: memory_held grew from $base_held to $held at iteration $iter" >&2
     exit 1
   fi
-  if [ -n "$free_now" ] && [ "$free_now" -lt $((base_free - 1024 * 1024)) ]; then
+  if [ "$free_now" -lt $((base_free - 1024 * 1024)) ]; then
     echo "ERROR: soak: memory_free shrank from $base_free to $free_now at iteration $iter" >&2
     exit 1
   fi

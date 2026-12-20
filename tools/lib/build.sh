@@ -162,30 +162,30 @@ build_hosted() {
   put "$s/hosted/include/silica.h" "$out/silica.h" || return 1
   local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
   case $arch in
-    x86_64) march=(-march=x86-64-v3) ;;
+    amd64) march=(-march=x86-64-v3) ;;
     aarch64) march=(-march=armv8-a -mno-outline-atomics); link+=(--fix-cortex-a53-843419) ;;
   esac
-  local silica_cc=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
-  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-x86_64'; then
+  local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
+  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-native'; then
     echo "note: native Silica C/C++/Rust toolchain not installed; skipping hosted-c.elf and hosted-std.elf (run ./tools/toolchain.sh)" >>"$log"
     rm -rf "$t"
     return 0
   fi
-  "$silica_cc" --target="$arch-unknown-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+  "$silica_cc" --target="$arch-projectsilica-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
     -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
   "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
-  # Build hosted-std natively on the first-class <arch>-unknown-silica Rust + mlibc toolchain (zero hermit shim).
-  local std_target="$arch-unknown-silica"
+  # Build hosted-std natively on the first-class <arch>-projectsilica-silica Rust + mlibc toolchain (zero hermit shim).
+  local std_target="$arch-projectsilica-silica"
   local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
   # Cargo takes the installed std and C library for part of the compiler and
   # sees a new one only by a new version, which a rebuild of ours is not.
-  local std_lib; std_lib=$(rustc +silica-x86_64 --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
+  local std_lib; std_lib=$(rustc +silica-native --print sysroot 2>>"$log")/lib/rustlib/$std_target/lib
   [ -d "$std_lib" ] || { echo "error: the Silica toolchain has no std for $std_target: run ./tools/toolchain.sh" >>"$log"; return 1; }
   if [ -f "$built" ] && [ -n "$(find "$std_lib" -type f -newer "$built" -print -quit)" ]; then
-    CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 clean --release -p hosted-std \
+    CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-native clean --release -p hosted-std \
       --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   fi
-  RUSTC_WRAPPER="" CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-x86_64 build --offline --release \
+  RUSTC_WRAPPER="" CARGO_TARGET_DIR="$(target_of system)-hosted" cargo +silica-native build --offline --release \
     --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
   strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
   strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
@@ -233,6 +233,7 @@ build_system() {
       + (if $s.memory then ["memory=\($s.memory)"] else [] end)
       + (if $s.provides then ["provides=\($s.provides)"] else [] end)
       + (if ($s.needs // []) != [] then ["needs=\($s.needs | join(","))"] else [] end)
+      + (if $s.prefer_contiguous then ["prefer_contiguous"] else [] end)
       + (if $s.machine then ["machine"] else [] end)
       + (if $s.start then ["start=\($s.start)"] else [] end)
       + (if $s.restart then ["restart=\($s.restart)"] else [] end)
@@ -304,8 +305,8 @@ boot_keys() {
   echo "$keys"
 }
 build_loader() {
-  local log=$1 arch=${2:-x86_64} vend out e name keys
-  case $arch in x86_64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
+  local log=$1 arch=${2:-amd64} vend out e name keys
+  case $arch in amd64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
   # lld-link stamps the PE header with the build time and, with debug info, a GUID
   # that differs between builds even for identical code: no debug directory, fixed
   # timestamp. Added to RUSTFLAGS from the caller's CARGO_ENV, if any.
@@ -316,9 +317,10 @@ build_loader() {
   keys=$(boot_keys "$log") || return 1
   local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1" "SILICA_BOOT_KEYS=$keys")
   vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
-  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$arch-unknown-uefi" \
+  local uefi; uefi=$(backend_arch "$arch")-unknown-uefi || return 1
+  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$uefi" \
     "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
-  put "$(target_of kernel)/$arch-unknown-uefi/release/boot-uefi.efi" "$out/$name" || return 1
+  put "$(target_of kernel)/$uefi/release/boot-uefi.efi" "$out/$name" || return 1
   echo "$out/$name"
 }
 
@@ -395,12 +397,12 @@ build_system_image_locked() {
   local LC_ALL=C GLOBSORT=name
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
   # As for build_image: the harness hears the status through semihosting on
-  # aarch64, through QEMU's debug-exit port on x86_64.
+  # aarch64, through QEMU's debug-exit port on amd64.
   # UNATTENDED=1: no harness listens, as on a machine nobody watches (a panic resets it).
   # A server image is told of none: nothing in it knows the word.
   production && local UNATTENDED=1
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = x86_64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   if [ -n "${PIECES_ONCE:-}" ]; then
     p=$(run_pieces system "$arch" "$log") || return 1
@@ -444,7 +446,7 @@ build_system_image_locked() {
     entries+=(--ramdisk-entry "$n=$f")
   done
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}${SILICA_LEASE_CHECK:+ leasecheck=$SILICA_LEASE_CHECK}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -453,6 +455,13 @@ build_system_image_locked() {
     local -a sys_specs=()
     pkgmake=$(host_tool pkgmake "$log.pkgmake") || { cat "$log.pkgmake" >>"$log"; return 1; }
     stage=$(mktemp -d "${TMPDIR:-/tmp}/syspkgs.XXXXXX") || return 1
+    if [ -z "$profile_name" ] && [ "${SILICA_LEASE_CHECK:-}" = 1 ]; then
+      mkdir -p "$stage/leasecheck/bin" &&
+        cp "$sys/desktopcheck.elf" "$stage/leasecheck/bin/leasecheck" &&
+        cp "$(checkout_of system)/checks/desktopcheck/leasecheck.toml" "$stage/leasecheck/silica-app.toml" ||
+        { rm -rf "$stage"; return 1; }
+      sys_specs+=("leasecheck=$stage/leasecheck")
+    fi
     for m in "$(checkout_of system)"/desktop/apps/*/silica-app.toml; do
       [ -f "$m" ] || continue
       app_dir=$(dirname "$m")
@@ -477,7 +486,7 @@ build_system_image_locked() {
       sys_specs+=("silica-fonts=$stage/silica-fonts")
     fi
     # Signed capability-scoped dynamic runtime bundle (`silica-runtime`) when native sysroot is built.
-    local rt_sysroot="$WS/target/sysroot-$arch-unknown-silica/lib"
+    local rt_sysroot="$WS/target/sysroot-$arch-projectsilica-silica/lib"
     if [ -f "$rt_sysroot/ld-silica.so" ] && [ -f "$rt_sysroot/libc.so" ]; then
       mkdir -p "$stage/silica-runtime" || { rm -rf "$stage"; return 1; }
       for rlib in ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
@@ -540,7 +549,7 @@ build_system_image_locked() {
   # apps, OS fonts, WebPKI CA certs, and runtime libs under the 128 MiB ceiling.
   local -a img_extra=()
   n=system.img; [ "$root" = init ] || n=system-$root.img; [ -n "$profile_name" ] && n=$profile_name.img
-  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}" | cksum | cut -d' ' -f1)
+  tag=$(printf '%s %s %s %s %s' "$cmdline" "${SYSTEM_FILES:-}${SYSTEM_DRIVERS:+ drivers: $SYSTEM_DRIVERS}${SYSTEM_SERVICES_EXTRA:+ services: $SYSTEM_SERVICES_EXTRA}" "$profile_name" "${SYSTEM_IMAGE_ARGS:-}" "${SILICA_EXTRA_SYSPKGS:-}${SILICA_LEASE_CHECK:+ leasecheck=$SILICA_LEASE_CHECK}" | cksum | cut -d' ' -f1)
   if [ -n "${UNIT_DIR:-}" ]; then out=$UNIT_DIR/image-$tag
   elif [ -n "$cmdline" ] && [ -n "${RUN:-}" ]; then out=$RUN/image-$tag; fi
   mkdir -p "$out" || return 1
@@ -552,6 +561,10 @@ build_system_image_locked() {
   fi
   # shellcheck disable=SC2086
   "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "${img_extra[@]}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  # Record the exact signed bytes while the per-test image still exists.
+  if [ -n "${SILICA_KEEP_RUN:-}" ]; then
+    (cd "$out" && sha256sum "$n") >"$log.sha256" || return 1
+  fi
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
@@ -628,19 +641,19 @@ system_program() {
 
 # The UEFI removable-media path of the loader for an architecture.
 loader_path() {
-  case $1 in x86_64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; *) return 1 ;; esac
+  case $1 in amd64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; *) return 1 ;; esac
 }
 
 build_image() {
   local arch=$1 log=$2 cmdline=${3:-} k l t r out lp p
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
   # The test harness hears the exit status through semihosting on aarch64
-  # and QEMU's debug-exit port on x86_64, which the loader and kernel use
+  # and QEMU's debug-exit port on amd64, which the loader and kernel use
   # only when told to (on hardware without a debugger the semihosting call
   # is an exception, and port 0xF4 is nobody's to write).
   # UNATTENDED=1: no harness listens, as on a machine nobody watches (a panic resets it).
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = x86_64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   local -a root=() extra=()
   if [ -n "${PIECES_ONCE:-}" ]; then

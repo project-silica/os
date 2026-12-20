@@ -341,7 +341,7 @@ boot_server() {
   q=$!
   tb() { ${srv_cpu:+taskset -c "$srv_cpu"} "$tcpbench" "$srvguest:80" "$@"; }
   fail_run() {
-    [ -n "${qpid:-}" ] || qpid=$(pgrep -f "qemu-system-x86_64.*$srvtap" | head -n 1)
+    [ -n "${qpid:-}" ] || qpid=$(pgrep -f "$QEMU_AMD64.*$srvtap" | head -n 1)
     [ -z "${qpid:-}" ] || kill "$qpid" 2>/dev/null
     kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
     echo "ERROR: bench::$sys: run $i: $1 (serial $ser)"; quit 1
@@ -349,7 +349,7 @@ boot_server() {
   out=$(tb ready 60) || fail_run "no first answer: $out"
   t0=$(tr -d '\r' <"$st" | awk '/BdsDxe: starting/ { print $1; exit }')
   [ -n "$t0" ] && awk -v a="$t0" -v b="${out#ready }" 'BEGIN { printf "boot_server %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"
-  qpid=$(pgrep -f "qemu-system-x86_64.*$srvtap" | head -n 1)
+  qpid=$(pgrep -f "$QEMU_AMD64.*$srvtap" | head -n 1)
   out=$(tb http 64 5000 10) || fail_run "$(grep -m1 ERROR <<<"$out")"
   awk '$1 == "BENCH" { print $2, $3, $4 }' <<<"$out" >>"$RUN/$vals.values"
   poll=$(cat /sys/module/kvm/parameters/halt_poll_ns)
@@ -390,7 +390,7 @@ count_start() {
   for spec in "${COUNT_SPECS[@]}"; do
     read -r b name per more <<<"$spec"
     for n in 1 $((1 + more)); do
-      img=$(PIECES_ONCE=1 PIECES_DIR=$RUN/v.$label UNIT_DIR=$RUN/count.$label.$b.$n build_image x86_64 "$LOGS/bench/count.$label.$b.$n.build.log" "bench=$b:$n") ||
+      img=$(PIECES_ONCE=1 PIECES_DIR=$RUN/v.$label UNIT_DIR=$RUN/count.$label.$b.$n build_image amd64 "$LOGS/bench/count.$label.$b.$n.build.log" "bench=$b:$n") ||
         { err "cannot build the counting image of $label (log: $LOGS/bench/count.$label.$b.$n.build.log)"; quit 2; }
       while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n 2>/dev/null || break; done
       "$TOOLS/profile.sh" --count --bench "$b" --times "$n" --image "$img" --out "$RUN/count.$label.$b.$n" >"$RUN/count.$label.$b.$n.out" 2>&1 &
@@ -422,7 +422,7 @@ LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 # What a count is a function of: the kernel's source (and a constant it was
 # built with), the image, and the tools that count.
 # (COUNT_SPECS by its text: the functions' text does not hold the variable's.)
-IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.sh path:os:tools/profile host:qemu-x86_64 fn:count_start fn:count_finish
+IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.sh path:os:tools/profile host:qemu-amd64 fn:count_start fn:count_finish
   "specs:$(IFS='|'; echo "${COUNT_SPECS[*]}" | tr ' ' _)" "file:${SILICA_BENCH_COUNTS:-}")
 
 # ---- what to measure: what its inputs changed for -----------------------------
@@ -442,7 +442,7 @@ if [ -z "$compare$sweep" ]; then
   # The build-time constants set in the environment (SILICA_TUNE_*) are an
   # input of every group: a tuned kernel's results once stood in, read
   # back, for the untuned kernel's (2026-11-24).
-  MACHINE=("${LIB[@]}" path:os:tools/qemu.sh host:qemu-x86_64 host:cpu fn:boot env:SILICA_BENCH_MACHINE
+  MACHINE=("${LIB[@]}" path:os:tools/qemu.sh host:qemu-amd64 host:cpu fn:boot env:SILICA_BENCH_MACHINE
     "machine:accel=$accel smp=$SMP mem=$MEM pin=$pin tuned=$tuned net=$net_ok"
     "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)")
   IN_KERNEL=(repo+:kernel crate:os:silica-image "${MACHINE[@]}" "runs:$runs" "file:${SILICA_BENCH_IMG:-}")
@@ -460,18 +460,18 @@ if [ -z "$compare$sweep" ]; then
   if [ $do_kernel = 1 ]; then
     log=$LOGS/bench/build.silica.log
     # $SILICA_BENCH_IMG names a ready-made Silica image (used by the tool's own test).
-    silica=${SILICA_BENCH_IMG:-$(build_image x86_64 "$log" bench)} && [ -f "$silica" ] || { err "cannot build the Silica benchmark image (log: $log)"; quit 2; }
+    silica=${SILICA_BENCH_IMG:-$(build_image amd64 "$log" bench)} && [ -f "$silica" ] || { err "cannot build the Silica benchmark image (log: $log)"; quit 2; }
   fi
   if [ $do_io = 1 ]; then
     # The device benchmarks run in the system image: the device manager, the
     # drivers confined by the IOMMU, and blkcheck and netcheck as the clients.
     log=$LOGS/bench/build.silica-system.log
-    silica_sys=$(build_system_image x86_64 "$log" "checks=spawn,block,net off=netd bench") && [ -f "$silica_sys" ] || { err "cannot build the Silica system image (log: $log)"; quit 2; }
+    silica_sys=$(build_system_image amd64 "$log" "checks=spawn,block,net off=netd bench") && [ -f "$silica_sys" ] || { err "cannot build the Silica system image (log: $log)"; quit 2; }
   fi
   if [ $do_server = 1 ]; then
     # The server benchmarks: httpd on the stack, measured from the host by tcpbench.
     log=$LOGS/bench/build.silica-server.log
-    silica_srv=$(build_system_image x86_64 "$log" "checks=http httpd.quit=allowed netd.address=$srvguest/24 netd.router=$srvhost") && [ -f "$silica_srv" ] \
+    silica_srv=$(build_system_image amd64 "$log" "checks=http httpd.quit=allowed netd.address=$srvguest/24 netd.router=$srvhost") && [ -f "$silica_srv" ] \
       || { err "cannot build the Silica server image (log: $log)"; quit 2; }
     tcpbench=$(host_tool tcpbench "$log") || { err "cannot build tcpbench (log: $log)"; quit 2; }
   fi
@@ -480,7 +480,7 @@ if [ -z "$compare$sweep" ]; then
     # made new for each boot, Silica's by host-tools' gptdisk (one empty
     # partition of the data type).
     log=$LOGS/bench/build.silica-fs.log
-    silica_fs=$(build_system_image x86_64 "$log" "checks=fsbench off=netd bench") && [ -f "$silica_fs" ] \
+    silica_fs=$(build_system_image amd64 "$log" "checks=fsbench off=netd bench") && [ -f "$silica_fs" ] \
       || { err "cannot build the Silica filesystem image (log: $log)"; quit 2; }
     gptdisk=$(host_tool gptdisk "$log") || { err "cannot build gptdisk (log: $log)"; quit 2; }
   fi
@@ -641,7 +641,7 @@ if [ -n "$compare$sweep" ]; then
   if [ $want_timings = 1 ]; then
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
-      ( img=$(UNIT_DIR=$RUN/v.$v.image build_image x86_64 "$LOGS/bench/build.$v.log" bench) && cp "$img" "$RUN/$v.img" ) &
+      ( img=$(UNIT_DIR=$RUN/v.$v.image build_image amd64 "$LOGS/bench/build.$v.log" bench) && cp "$img" "$RUN/$v.img" ) &
       [ -n "${vdirs[$n]}" ] || wait
     done
     deselect_variant
@@ -659,7 +659,7 @@ if [ -n "$compare$sweep" ]; then
   if [ $want_io = 1 ]; then
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
-      ( img=$(UNIT_DIR=$RUN/v.$v.system build_system_image x86_64 "$LOGS/bench/build.$v.system.log" "checks=block,net off=netd bench") && cp "$img" "$RUN/$v.system.img" ) &
+      ( img=$(UNIT_DIR=$RUN/v.$v.system build_system_image amd64 "$LOGS/bench/build.$v.system.log" "checks=block,net off=netd bench") && cp "$img" "$RUN/$v.system.img" ) &
       [ -n "${vdirs[$n]}" ] || wait
     done
     deselect_variant
@@ -680,7 +680,7 @@ if [ -n "$compare$sweep" ]; then
     gptdisk=$(host_tool gptdisk "$LOGS/bench/build.gptdisk.log") || { err "cannot build gptdisk"; exit 2; }
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
-      ( img=$(UNIT_DIR=$RUN/v.$v.fs build_system_image x86_64 "$LOGS/bench/build.$v.fs.log" "checks=fsbench off=netd bench") && cp "$img" "$RUN/$v.fs.img" ) &
+      ( img=$(UNIT_DIR=$RUN/v.$v.fs build_system_image amd64 "$LOGS/bench/build.$v.fs.log" "checks=fsbench off=netd bench") && cp "$img" "$RUN/$v.fs.img" ) &
       [ -n "${vdirs[$n]}" ] || wait
     done
     deselect_variant

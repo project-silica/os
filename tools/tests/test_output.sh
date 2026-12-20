@@ -134,5 +134,16 @@ run --bogus
 run --fast --repo nosuchrepo
 [ "$RC" != 0 ] && [ "$(errs)" = 1 ] || bad "repo: unknown repository must be one ERROR, got $(errs) (exit $RC): $OUT"
 
+# Planning must never run a benchmark, including when --fresh bypasses
+# the stored measurements. A normal run still has to invoke the driver.
+printf '#!/bin/bash\ntouch "$HOME/bench-ran"\necho "bench: example: silica 1 ns"\n' >"$OS/tools/bench.sh"
+chmod +x "$OS/tools/bench.sh"
+run --deep --only bench --fresh --plan
+[ "$RC" = 0 ] && has '^plan: bench:' || bad "bench missing from plan: $OUT"
+[ ! -e "$FX/bench-ran" ] || bad "planning started the benchmark driver"
+rm -f "$FX/bench-ran"
+run --deep --only bench --fresh
+[ "$RC" = 0 ] && [ -e "$FX/bench-ran" ] && has '^bench: pass=1 ' || bad "benchmark driver did not run: $OUT"
+
 [ $fails = 0 ] && echo "test-output-test: ok"
 exit $((fails > 0))

@@ -3,8 +3,8 @@
 #
 # Usage:
 #   ./tools/sdk.sh new <name> <dir>
-#   ./tools/sdk.sh build <app-dir> [--debug]
-#   ./tools/sdk.sh pack <app-dir> <out-dir> [--seed <seed-file>] [--bin <elf-path>]
+#   ./tools/sdk.sh build <app-dir> [--arch amd64|aarch64] [--debug]
+#   ./tools/sdk.sh pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]
 #   ./tools/sdk.sh verify <bundle-dir> <keys-file>
 #   ./tools/sdk.sh docs <out-dir> [--idl-dir <path>]
 set -euo pipefail
@@ -14,34 +14,29 @@ export SILICA_ROOT="$ROOT"
 
 if [ "${1:-}" = "build" ]; then
   shift
-  [ $# -ge 1 ] || { echo "usage: sdk.sh build <app-dir> [--debug]" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: sdk.sh build <app-dir> [--arch amd64|aarch64] [--debug]" >&2; exit 2; }
   APP_DIR="$1"
   shift
   PROFILE_FLAG="--release"
-  if [ "${1:-}" = "--debug" ]; then
-    PROFILE_FLAG=""
-    shift
-  fi
-  TARGET_SPEC="$ROOT/kernel/targets/x86_64-silica-user.json"
-  APP_TARGET_DIR="${CARGO_TARGET_DIR:-$APP_DIR/target}"
-  TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$ROOT/system/rust-toolchain.toml")"
-  SYSROOT_VENDOR="$(RUSTUP_TOOLCHAIN="$TOOLCHAIN" rustc --print sysroot)/lib/rustlib/src/rust/library/vendor"
-  MERGED_VENDOR="$APP_TARGET_DIR/merged-vendor"
-  mkdir -p "$MERGED_VENDOR"
-  for crate in "$SYSROOT_VENDOR"/* "$ROOT/system/vendor"/*; do
-    [ -f "$crate/.cargo-checksum.json" ] || continue
-    ln -sfn "$crate" "$MERGED_VENDOR/$(basename "$crate")"
+  arch=amd64
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --debug) PROFILE_FLAG=""; shift ;;
+      --arch)
+        case "${2:-}" in
+          amd64|aarch64) arch=$2; shift 2 ;;
+          *) echo "error: expected --arch amd64 or aarch64" >&2; exit 2 ;;
+        esac ;;
+      *) break ;;
+    esac
   done
-  exec env RUSTUP_TOOLCHAIN="$TOOLCHAIN" CARGO_TARGET_DIR="$APP_TARGET_DIR" RUSTC_WRAPPER="" cargo build \
-    --manifest-path "$APP_DIR/Cargo.toml" \
-    --offline \
-    ${PROFILE_FLAG:+$PROFILE_FLAG} \
-    --target "$TARGET_SPEC" \
-    -Zjson-target-spec \
-    -Zbuild-std=core,alloc,compiler_builtins \
-    -Zbuild-std-features=compiler-builtins-mem \
-    --config "source.crates-io.replace-with=\"vendored-sources\"" \
-    --config "source.vendored-sources.directory=\"$MERGED_VENDOR\"" \
+  # A capability-native app has its own entry and allocator. Use the
+  # registered target's core and alloc without the hosted C startup.
+  export SILICA_WS="$ROOT" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$APP_DIR/target}"
+  exec "$ROOT/os/tools/silica-cargo.sh" --freestanding build --manifest-path "$APP_DIR/Cargo.toml" \
+    --offline ${PROFILE_FLAG:+$PROFILE_FLAG} --target "$arch-projectsilica-silica" \
+    --config 'source.crates-io.replace-with="vendored-sources"' \
+    --config "source.vendored-sources.directory=\"$ROOT/system/vendor\"" \
     "$@"
 fi
 

@@ -149,6 +149,21 @@ fresh; t0=$SECONDS; JOBS=4 SILICA_JOBS=4 drive "$M"
 held_now "units at once, again" "$M"
 has '^drive: ran 0 checks .*held 8 ' || bad "units at once: all eight held: $OUT"
 
+# A copy can split a TSV record at any byte. Force the split in fresh
+# results and overlap it with cached readers. Only the merge is serialized.
+split_copy='cat() {
+  if [[ "$1" == "$RUN"/unit.* && "$1" != *.d ]]; then
+    head -c 6 "$1"
+    sleep 0.1
+    tail -c +7 "$1"
+  else
+    command cat "$@"
+  fi
+}'
+DEFS="$split_copy" JOBS=4 SILICA_JOBS=4 drive 'for i in {1..8}; do held_bg "split/$i" repo:lib -- check "split$i"; held "m/$i" repo:lib -- slow "m$i"; done'
+[ "$(grep -c '^pass	suite	split[1-8]	$' <<<"$OUT")" = 8 ] &&
+  [ "$(grep -c '^pass	suite	m[1-8]	$' <<<"$OUT")" = 8 ] || bad "parallel copies damaged result rows: $OUT"
+
 # ---- 10. the plan: nothing runs, and it says what changed -----------------------------
 drive "$C; $P"
 echo "// plan" >>"$LIBR/b/src/lib.rs"

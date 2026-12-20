@@ -24,13 +24,13 @@ echo x >"$WS/bootstrap.pins"
 echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"
 printf '# fake manifest: no pinned repositories\n' >"$OS/manifest.toml"
-for a in x86_64 aarch64 riscv64; do echo '{}' >"$K/targets/$a-silica.json"; done
+for a in amd64 aarch64 riscv64; do echo '{}' >"$K/targets/$a-silica.json"; done
 
 # Builds are not under test: the kernel, the loader and the image tool are
 # placeholders, appended to the real build.sh so the real build_image runs.
 cat >>"$OS/tools/lib/build.sh" <<'EOF'
 build_kernel() { local o; o=$(art_dir "$1")/kernel.elf; echo k >"$o"; echo k >"${o%.elf}.stripped"; echo "$o"; }
-build_loader() { local o; o=$(art_dir x86_64)/BOOTX64.EFI; echo l >"$o"; echo "$o"; }
+build_loader() { local o; o=$(art_dir amd64)/BOOTX64.EFI; echo l >"$o"; echo "$o"; }
 build_image_tool() {
   local o; o=$(cache_of os)/fake-silica-image; mkdir -p "$(dirname "$o")"
   cat >"$o" <<'TOOL'
@@ -72,7 +72,7 @@ case "\$name" in
   other_*) printf 'TEST %s PASS\r\n' "\${name}_not" >"\$serial"; exit 0 ;;
   crash_*) printf 'TEST %s PASS\r\n' "\$name" >"\$serial"; exit 1 ;;
   both_*) printf 'TEST %s PASS\r\nTEST %s FAIL late\r\n' "\$name" "\$name" >"\$serial"; exit 1 ;;
-  hang_*) printf 'booting\r\n' >"\$serial"; echo "ERROR: qemu: x86_64: timeout after 1s (serial: \$serial)"; exit 124 ;;
+  hang_*) printf 'booting\r\n' >"\$serial"; echo "ERROR: qemu: amd64: timeout after 1s (serial: \$serial)"; exit 124 ;;
   sub_*) printf 'TEST %sx PASS\r\n' "\$name" >"\$serial"; exit 0 ;;
 esac
 printf 'TEST %s PASS\r\n' "\$name" >"\$serial"; exit 0
@@ -120,7 +120,7 @@ done
 reason fail_a | grep -q 'assertion left != right' || bad "outcome: fail_a must carry the guest's FAIL reason: [$(reason fail_a)]"
 reason silent_a | grep -qi 'TEST' || bad "outcome: a guest that prints no TEST line must fail saying so: [$(reason silent_a)]"
 reason hang_a | grep -qi 'timeout' || bad "outcome: a hung guest must fail with timeout: [$(reason hang_a)]"
-printf '%s\n' "$OUT" | grep -q '^ERROR: inos\.x86_64::fail_a: .*assertion left != right' || bad "outcome: the ERROR line must name the test and the reason: $(printf '%s\n' "$OUT" | grep fail_a | head -n 1)"
+printf '%s\n' "$OUT" | grep -q '^ERROR: inos\.amd64::fail_a: .*assertion left != right' || bad "outcome: the ERROR line must name the test and the reason: $(printf '%s\n' "$OUT" | grep fail_a | head -n 1)"
 [ "$RC" != 0 ] || bad "outcome: failing in-OS tests must fail the run"
 printf '%s\n' "$OUT" | grep -qE '^RESULT: pass=0 fail=7 ' || bad "outcome: want pass=0 fail=7: $(printf '%s\n' "$OUT" | tail -n 1)"
 
@@ -135,15 +135,25 @@ guest_tests boot_ok
 [ "$(status boot_ok)" = pass ] || bad "boot_ok: must pass on BOOT OK: [$(status boot_ok)] $(reason boot_ok)"
 grep -q 'test=' "$FX/cmdlines.log" && bad "boot_ok: the plain boot must not carry test="
 
-# Full coverage defaults to x86_64 (--arch x86_64) and runs every required
+# Full coverage defaults to amd64 (--arch amd64) and runs every required
 # architecture when --arch all is requested.
 echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
-printf '%s\n' ok_full fail_full >"$K/tests/inos-x86_64.txt"
+printf '%s\n' ok_full fail_full >"$K/tests/inos-amd64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
+run --arch all --guest ok_full --guest ok_arm
+grep -q $'pass\tinos.amd64\tok_full' "$RES" || bad "named amd64 test omitted"
+grep -q $'pass\tinos.aarch64\tok_arm' "$RES" || bad "named Arm test omitted"
+[ "$(asked | sort)" = $'ok_arm\nok_full' ] || bad "named tests ran on the wrong architectures"
+run --arch all --guest no_such_case
+[ "$RC" != 0 ] && [ ! -s "$FX/cmdlines.log" ] || bad "a name outside both manifests must fail without a boot"
+echo common_case >>"$K/tests/inos-amd64.txt"
+echo common_case >>"$K/tests/inos-aarch64.txt"
+run --arch all --guest common_case
+[ "$(asked | grep -cx common_case)" = 2 ] || bad "shared test did not boot on both ports"
 run --full --repo os
-[ "$RC" != 0 ] && grep -q '^ERROR: inos.x86_64::fail_full:' <<<"$OUT" || bad "full omitted failing guest"
-grep -q $'pass\tinos.x86_64\tok_full' "$RES" || bad "full omitted passing guest"
+[ "$RC" != 0 ] && grep -q '^ERROR: inos.amd64::fail_full:' <<<"$OUT" || bad "full omitted failing guest"
+grep -q $'pass\tinos.amd64\tok_full' "$RES" || bad "full omitted passing guest"
 grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" && bad "default --full ran aarch64 guest without --arch all"
 run --full --arch all --repo os
 grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" || bad "full --arch all omitted required aarch64 guest"

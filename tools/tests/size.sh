@@ -23,14 +23,14 @@ printf '# fake manifest\n' >"$OS/manifest.toml"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
 (cd "$K" && git init -q . && git commit -qm fake --allow-empty) ||
   { echo "ERROR: size-test: cannot create the fake kernel repository"; exit 2; }
-ART=$WS/target/cache/kernel-$(printf '%s' "$K" | sha256sum | cut -c1-16)/artifacts/x86_64
+ART=$WS/target/cache/kernel-$(printf '%s' "$K" | sha256sum | cut -c1-16)/artifacts/amd64
 
 # ---- fixtures -----------------------------------------------------------------
 bytes() { head -c "$1" /dev/zero >"$2"; }
 mkelf() { # mkelf <text> <rodata> <fast> [allocator]: ELF whose section sizes are exactly these
-  local t=$FX/t.bin args=() out=$ART/kernel.elf
-  mkdir -p "$ART"; bytes "$1" "$t"
-  objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.text,alloc,load,readonly,code "$t" "$FX/k.o" || return 1
+  local args=(--remove-section .data --remove-section .bss) out=$ART/kernel.elf
+  mkdir -p "$ART"
+  printf ".text\n.space %d\n" "$1" | as --64 -o "$FX/k.o" || return 1
   if [ "$2" -gt 0 ]; then bytes "$2" "$FX/ro.bin"; args+=(--add-section ".rodata=$FX/ro.bin" --set-section-flags .rodata=alloc,load,readonly,data); fi
   if [ "$3" -gt 0 ]; then bytes "$3" "$FX/f.bin"; args+=(--add-section ".text.fast=$FX/f.bin" --set-section-flags .text.fast=alloc,load,readonly,code); fi
   [ -n "${4:-}" ] && args+=(--add-symbol "__rust_alloc=.text:0,global,function")
@@ -48,12 +48,12 @@ enum_of() { # enum_of <name> <count> <file>: an enum with that many variants (so
 }
 fresh() { # fresh <milestone>: default kernel sources, no artifacts, then the milestone
   rm -rf "${WS:?}/target" "${K:?}/kernel" "${K:?}/kernel-core"
-  mkdir -p "$K/kernel/arch/x86_64" "$ART"
-  lines 100 "$K/kernel-core/src/lib.rs"; lines 100 "$K/kernel/src/main.rs"; lines 100 "$K/kernel/arch/x86_64/a.rs"
+  mkdir -p "$K/kernel/arch/amd64" "$ART"
+  lines 100 "$K/kernel-core/src/lib.rs"; lines 100 "$K/kernel/src/main.rs"; lines 100 "$K/kernel/arch/amd64/a.rs"
   enum_of Syscall 10 "$K/kernel-core/src/syscall.rs"; enum_of ObjectType 5 "$K/kernel-core/src/object.rs"
   echo "$1" >"$WS/MILESTONE"
 }
-good() { mkelf 100000 100000 20000; }  # a compliant x86_64 kernel image
+good() { mkelf 100000 100000 20000; }  # a compliant amd64 kernel image
 run() { # run: size.sh in the fake workshop; output in $OUT, status in $RC
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     bash "$OS/tools/size.sh" 2>&1)
@@ -85,7 +85,7 @@ has '^SKIP: size: kernel image' || bad "m0-nothing: no SKIP for the kernel image
 
 # ---- 2. missing artifacts: SKIP before the milestone, one ERROR from it ----------
 fresh 1; rm -rf "${ART:?}"
-expect_fail "m1-no-kernel" 'kernel image \(x86_64\).*missing'
+expect_fail "m1-no-kernel" 'kernel image \(amd64\).*missing'
 fresh 2; mkelf 100000 100000 0
 expect_fail "m2-no-fast-section" 'fast path section'
 fresh 1; mkelf 100000 100000 0
@@ -97,21 +97,21 @@ expect_pass "m1-good"
 # ---- 3. kernel image 256 KB text+rodata, from M1 --------------------------------
 fresh 1; mkelf 131072 131072 0
 expect_pass "image-at-budget"
-has 'kernel text\+rodata \(x86_64\): 262144/262144' || bad "image-at-budget: wrong measurement: $OUT"
+has 'kernel text\+rodata \(amd64\): 262144/262144' || bad "image-at-budget: wrong measurement: $OUT"
 fresh 1; mkelf 131072 131073 0
 expect_fail "image-over-budget" 'kernel text\+rodata.*262145 over budget 262144'
 fresh 0; mkelf 131072 131073 0
 expect_fail "image-over-budget-at-m0" 'kernel text\+rodata'
 # Non-code sections are not counted in text+rodata, and have their own 1 MiB data+bss ceiling.
 fresh 1; mkelf 262144 0 0; bytes 100000 "$FX/d.bin"
-objcopy --add-section ".data=$FX/d.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k2.elf" && cp "$FX/k2.elf" "$ART/kernel.elf"
+objcopy --add-section ".data=$FX/d.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k2.elf" && cp "$FX/k2.elf" "$ART/kernel.elf" || bad "cannot create data-section fixture"
 expect_pass "data-section-not-counted"
 bytes 1048577 "$FX/dbig.bin"
-objcopy --remove-section .data --add-section ".data=$FX/dbig.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k3.elf" && cp "$FX/k3.elf" "$ART/kernel.elf"
-expect_fail "data-over-budget" 'kernel data\+bss \(x86_64\).*1048577 over budget 1048576'
+objcopy --remove-section .data --add-section ".data=$FX/dbig.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k3.elf" && cp "$FX/k3.elf" "$ART/kernel.elf" || bad "cannot create oversized data fixture"
+expect_fail "data-over-budget" 'kernel data\+bss \(amd64\).*1048577 over budget 1048576'
 # Secondary architectures are checked when built.
 fresh 1; good
-AART=${ART%/x86_64}/aarch64; mkdir -p "$AART"; cp "$ART/kernel.elf" "$AART/kernel.elf"
+AART=${ART%/amd64}/aarch64; mkdir -p "$AART"; cp "$ART/kernel.elf" "$AART/kernel.elf"
 expect_pass "aarch64-good"
 has 'kernel text\+rodata \(aarch64\): 220000/262144' || bad "aarch64-good: missing aarch64 measurement: $OUT"
 
@@ -176,7 +176,7 @@ for pat in 'extern crate alloc;' '#[global_allocator]' 'let v = alloc::vec::Vec:
   printf '%s\n' "$pat" >>"$K/kernel/src/main.rs"
   expect_fail "heap-source '$pat'" 'kernel heap: allocation in kernel source'
 done
-fresh 1; good; printf 'extern crate alloc;\n' >>"$K/kernel/arch/x86_64/a.rs"
+fresh 1; good; printf 'extern crate alloc;\n' >>"$K/kernel/arch/amd64/a.rs"
 expect_fail "heap-in-arch-source" 'kernel heap: allocation in kernel source'
 fresh 1; good; lines 1 "$K/kernel-core/src/tests/h.rs"; printf 'extern crate alloc;\n' >>"$K/kernel-core/src/tests/h.rs"
 expect_pass "heap-in-tests-allowed"

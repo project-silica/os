@@ -41,6 +41,8 @@ O=$(checkout_of os)
 USERLAND_TOOLS=(
   "$O/tools/lib/build.sh"
   "$O/tools/sdk.sh"
+  "$O/tools/silica-cargo.sh"
+  "$O/tools/lib/freestanding.sh"
   "$O/tools/toolchain.sh"
   "$WS/mlibc/tools"
   "$WS/mlibc/sysdeps/silica"
@@ -75,8 +77,8 @@ scan_forbidden 'hermit target masquerade ("os": "hermit" / silica-hosted)' \
 
 # 2. No bare-metal *-unknown-none-elf or generic-gnu masquerades in userland C/C++/Rust tooling.
 scan_forbidden 'bare-metal/generic target masquerade (unknown-none-elf / generic-gnu)' \
-  'unknown-none-elf|generic-gnu' \
-  "${USERLAND_TOOLS[@]}"
+  'unknown-none(-elf)?|generic-gnu' \
+  "$K/targets" "${USERLAND_TOOLS[@]}"
 
 # 3. No CMake Generic/Linux platform masquerade in Silica cross builds.
 scan_forbidden 'CMake Generic/Linux masquerade' \
@@ -128,18 +130,19 @@ scan_forbidden 'hardcoded /home/ path' \
   "$WS/servo/third_party/surfman/src/silica" "$WS/servo/third_party/ipc-channel/src/platform/silica"
 
 # 7. Verify built sysroots contain zero dummy stub archives.
-for arch in x86_64 aarch64; do
-  libdir="$WS/target/sysroot-$arch-unknown-silica/lib"
-  [ -d "$libdir" ] || continue
-  for stub in libm.a libpthread.a librt.a libdl.a libutil.a libresolv.a libssp.a libssp_nonshared.a libstdc++.a crt0.o; do
-    if [ -e "$libdir/$stub" ]; then
-      fail "forbidden dummy stub archive present in $libdir/$stub"
-    fi
+for arch in amd64 aarch64; do
+  for libdir in "$WS/target/sysroot-$arch-"*"-silica/lib"; do
+    [ -d "$libdir" ] || continue
+    for stub in libm.a libpthread.a librt.a libdl.a libutil.a libresolv.a libssp.a libssp_nonshared.a libstdc++.a crt0.o; do
+      if [ -e "$libdir/$stub" ]; then
+        fail "forbidden dummy stub archive present in $libdir/$stub"
+      fi
+    done
   done
 done
 
 # 8. Verify no legacy *-silica-hosted.json target files remain.
-for legacy in "$K/targets/x86_64-silica-hosted.json" "$K/targets/aarch64-silica-hosted.json"; do
+for legacy in "$K/targets/amd64-silica-hosted.json" "$K/targets/aarch64-silica-hosted.json"; do
   if [ -e "$legacy" ]; then
     fail "legacy hermit target spec still exists: $legacy"
   fi

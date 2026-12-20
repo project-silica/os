@@ -189,10 +189,10 @@ expect "crlf log" 0 0
 # Without --elf the tool reads the kernel checkout's artifact cache, where
 # test.sh leaves kernel.elf for each architecture.
 CACHE=$WS/target/cache/kernel-$(printf '%s' "$K" | sha256sum | cut -c1-16)
-mkdir -p "$CACHE/artifacts/x86_64"; cp "$HIGH" "$CACHE/artifacts/x86_64/kernel.elf"
+mkdir -p "$CACHE/artifacts/amd64"; cp "$HIGH" "$CACHE/artifacts/amd64/kernel.elf"
 run --addr "$LEAF"
 expect "default ELF" 0 0
-has "known_leaf " || bad "default ELF: the cached x86_64 kernel.elf was not used: $OUT"
+has "known_leaf " || bad "default ELF: the cached amd64 kernel.elf was not used: $OUT"
 run --arch aarch64 --addr "$LEAF"
 expect "missing ELF for another architecture" 2 1
 case "$OUT" in *artifacts/aarch64/kernel.elf*) ;; *) bad "missing ELF: the ERROR does not name the expected path: $OUT" ;; esac
