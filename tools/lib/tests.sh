@@ -2095,6 +2095,20 @@ run_http_quit() {
 }
 
 
+# init and remote have separate log streams. Check the completed transcript,
+# without assuming either reached the console first. Within remote's own
+# stream the watcher follows the permitted request and precedes the owner's
+# second (frozen) request. None of the refused requests may restart logd.
+remote_restart_evidence() {
+  awk '
+    { sub(/\r$/, "") }
+    $0 == "remote: watcher asks the service manager to restart logd" { watcher++ }
+    $0 == "remote: test-owner asks the service manager to restart logd" && !watcher { owner++ }
+    $0 == "init: logd restarted, as asked" { restarted++ }
+    $0 == "AUDIT: init restart service=logd" { audit++ }
+    END { exit !(watcher == 1 && owner == 1 && restarted == 1 && audit == 1) }'
+}
+
 # run_remote <arch> <suite>: remote management (M4: "accepts a remote
 # management session that can inspect, restart and update any service").
 # The image is provisioned as an installer would, with one owner
@@ -2242,8 +2256,7 @@ run_remote() {
   # told so by this image's `httpd.fail_after=11`): looked at below, once
   # the steps between have taken that long.
   R update httpd "$dir/httpd-late.elf" >/dev/null && R start httpd >/dev/null || step "update httpd to the program that fails late was refused"
-  R restart logd >/dev/null && until_seen '^init: logd restarted, as asked' && serial_has "$serial" '^remote: test-owner asks the service manager to restart logd' \
-    || step "restart logd: not seen restarted, or not in the log as the owner's"
+  out=$(R restart logd) || step "restart logd: owner request failed: $out"
   # Strangers: an owner the machine does not know, and a machine that is not
   # the one whose key the owner holds.
   out=$("$rmt" -i "$dir/stranger.key" -m "$machine" "127.0.0.1:$port" services 2>&1) && step "a stranger's key was served: $out"
@@ -2441,6 +2454,7 @@ run_remote() {
   grep -q '"frozen":false' <<<"$out" || step "whoami did not report frozen=false after unfreeze: $out"
   R shutdown >/dev/null
   wait $qemu; rc=$?
+  remote_restart_evidence <"$serial" || step "restart logd: expected one owner request before watcher and one audited restart"
   # What the shell's `log remote` sent to the console port: the escaped
   # name as text, and from the command on no escape, bell or lone carriage
   # return (the firmware's own escapes come before it).
