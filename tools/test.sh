@@ -1116,7 +1116,9 @@ if [ "${#guests[@]}" -gt 0 ]; then
       for a in "${guest_arches[@]}"; do
         manifest="$(checkout_of kernel)/tests/inos-$a.txt"
         opts=""
-        if [ "$guest" != boot_ok ]; then
+        # Standalone guest harnesses can provide named x86 tests without
+        # a manifest. In that case run_inos validates the name and result.
+        if [ "$guest" != boot_ok ] && { [ "$a" != x86_64 ] || [ -f "$manifest" ]; }; then
           opts=$(awk -v t="$guest" '$1 == t { $1 = ""; print; found = 1; exit } END { exit !found }' "$manifest") || continue
         fi
         found=1

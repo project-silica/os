@@ -141,6 +141,16 @@ echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-x86_64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
+run --arch all --guest ok_full --guest ok_arm
+grep -q $'pass\tinos.x86_64\tok_full' "$RES" || bad "named x86 test omitted"
+grep -q $'pass\tinos.aarch64\tok_arm' "$RES" || bad "named Arm test omitted"
+[ "$(asked | sort)" = $'ok_arm\nok_full' ] || bad "named tests ran on the wrong architectures"
+run --arch all --guest no_such_case
+[ "$RC" != 0 ] && [ ! -s "$FX/cmdlines.log" ] || bad "a name outside both manifests must fail without a boot"
+echo common_case >>"$K/tests/inos-x86_64.txt"
+echo common_case >>"$K/tests/inos-aarch64.txt"
+run --arch all --guest common_case
+[ "$(asked | grep -cx common_case)" = 2 ] || bad "shared test did not boot on both ports"
 run --full --repo os
 [ "$RC" != 0 ] && grep -q '^ERROR: inos.x86_64::fail_full:' <<<"$OUT" || bad "full omitted failing guest"
 grep -q $'pass\tinos.x86_64\tok_full' "$RES" || bad "full omitted passing guest"
