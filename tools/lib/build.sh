@@ -559,6 +559,10 @@ build_system_image_locked() {
   fi
   # shellcheck disable=SC2086
   "$t" --out "$out/$n" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "${img_extra[@]}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" "${entries[@]}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  # Record the exact signed bytes while the per-test image still exists.
+  if [ -n "${SILICA_KEEP_RUN:-}" ]; then
+    (cd "$out" && sha256sum "$n") >"$log.sha256" || return 1
+  fi
   # The archive's entry names beside the image, for whoever checks what it
   # holds, and the files it was made of (the loader, the kernel and each
   # entry's; not the command line), for whoever reads them.
