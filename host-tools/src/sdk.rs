@@ -1,4 +1,4 @@
-//! Silica Native Application SDK host CLI (`silica-sdk`).
+//! Silica Native Application SDK CLI (`silica-sdk`).
 //!
 //! Subcommands:
 //! - `silica-sdk new <name> <dir>`:
@@ -33,6 +33,11 @@ fn workshop_root() -> PathBuf {
         && !root.is_empty()
     {
         return PathBuf::from(root);
+    }
+    // Native tools see only the workspace their parent granted. A path
+    // from the bootstrap compiler's checkout has no meaning in this process.
+    if std::env::consts::OS == "silica" {
+        return PathBuf::from("/work");
     }
     // `os/host-tools` -> `../..` is the Silica workshop root.
     Path::new(env!("CARGO_MANIFEST_DIR"))

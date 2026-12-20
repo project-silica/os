@@ -1214,9 +1214,25 @@ EOF
     return 1
   fi
 
+  # The guest signs its generated modules with a public test fixture.
+  # Only the parent compares against the independent bootstrap outputs.
+  local pkg_cache pkgmake
+  pkg_cache=$(cache_of os)/pkgmake-$arch
+  if ! pkgmake=$(host_tool pkgmake "$log.pkgmake") ||
+      ! (cd "$(checkout_of os)" &&
+         CARGO_TARGET_DIR="$pkg_cache" "$TOOLS/silica-cargo.sh" build --locked --offline --release --target "$target" --bin pkgmake --bin silica-sdk &&
+         cp "$pkg_cache/$target/release/"{pkgmake,silica-sdk} "$dir/" &&
+         head -c 32 /dev/zero >"$dir/test.seed" &&
+         "$pkgmake" keys "$dir/test.seed" "$dir/package.keys" &&
+         "$pkgmake" bundle "$dir/test.seed" protocols "$dir/expected" "$dir/package.manifest" "$dir/package.signature" &&
+         "$pkgmake" verify "$dir/package.keys" protocols "$dir/expected" "$dir/package.manifest" "$dir/package.signature") >>"$log" 2>&1; then
+    record fail "$suite" toolchain_pkgmake "package tool or reference build failed (log: $log)"
+    return 1
+  fi
+
   # 5. ELF identity & security hardening verification.
   local elf_ok=1 f h l d
-  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc" "$dir/test-process"; do
+  for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so" "$dir/silica-idlc" "$dir/test-process" "$dir/pkgmake" "$dir/silica-sdk"; do
     if ! h=$("$readelf" -h "$f" 2>>"$log") ||
        ! l=$("$readelf" -lW "$f" 2>>"$log") ||
        ! d=$("$readelf" -d "$f" 2>>"$log"); then
@@ -1236,8 +1252,8 @@ EOF
     grep -q 'OS/ABI:[[:space:]]*UNIX - System V' <<<"$h" || { echo "$f: bad OS/ABI" >>"$log"; elf_ok=0; }
     grep -q 'Class:[[:space:]]*ELF64' <<<"$h" || { echo "$f: expected ELF64" >>"$log"; elf_ok=0; }
     grep -q 'Type:[[:space:]]*DYN' <<<"$h" || { echo "$f: not DYN/PIE" >>"$log"; elf_ok=0; }
-    if [ "$f" = "$dir/silica-idlc" ] && grep -q '(NEEDED)' <<<"$d"; then
-      echo "$f: static compiler has runtime dependencies" >>"$log"; elf_ok=0
+    if [[ "$f" != "$dir/test-cxx-dyn" && "$f" != "$dir/libplugin.so" ]] && grep -q '(NEEDED)' <<<"$d"; then
+      echo "$f: static tool has runtime dependencies" >>"$log"; elf_ok=0
     fi
     grep -q 'GNU_RELRO' <<<"$l" || { echo "$f: missing GNU_RELRO" >>"$log"; elf_ok=0; }
     if [ "$f" != "$dir/test-c-static-pie" ]; then
@@ -1255,7 +1271,7 @@ EOF
   # 6. Strip artifacts, pack bundle, build test image (zero OS changes), boot QEMU.
   mkdir -p "$dir/strip"
   local bin input
-  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc test-process \
+  for bin in test-cxx-dyn test-c-static-pie test-zero-cap libplugin.so libdirplugin.so toolchaincheck silica-idlc test-process pkgmake silica-sdk \
              ld-silica.so libc.so libunwind.so.1 libc++abi.so.1 libc++.so.1; do
     input=$dir/$bin
     if [ ! -f "$input" ]; then input=$sysroot/lib/$bin; fi
@@ -1264,11 +1280,32 @@ EOF
       return 1
     fi
   done
+  local sdk sdk_id
+  mkdir -p "$dir/app"
+  cat >"$dir/app/silica-app.toml" <<'EOF'
+[app]
+id = "silica-idlc"
+name = "Silica IDL Compiler"
+version = "0.0.0"
+bin = "bin/silica-idlc"
+memory_bits = 25
+caps = []
+EOF
+  if ! sdk=$(host_tool silica-sdk "$log.sdk") ||
+     ! sdk_id=$("$sdk" pack "$dir/app" "$dir/reference" --bin "$dir/strip/silica-idlc" --seed "$dir/test.seed" 2>>"$log") ||
+     ! [[ "$sdk_id" =~ ^[0-9a-f]{64}$ ]] ||
+     ! "$sdk" verify "$dir/reference" "$dir/package.keys" >>"$log" 2>&1; then
+    record fail "$suite" toolchain_sdk "SDK reference bundle failed (log: $log)"
+    return 1
+  fi
   tc_pack_bundle "$dir/toolchain-bundle" \
     "test-cxx-dyn=$dir/strip/test-cxx-dyn" \
     "test-c-static-pie=$dir/strip/test-c-static-pie" \
     "test-zero-cap=$dir/strip/test-zero-cap" \
     "test-process=$dir/strip/test-process" \
+    "pkgmake=$dir/strip/pkgmake" "package.keys=$dir/package.keys" \
+    "silica-sdk=$dir/strip/silica-sdk" "silica-app.toml=$dir/app/silica-app.toml" \
+    "package.manifest=$dir/package.manifest" "package.signature=$dir/package.signature" \
     "silica-idlc=$dir/strip/silica-idlc" "${idl_bundle[@]}" \
     "ld-silica.so=$dir/strip/ld-silica.so" \
     "libc.so=$dir/strip/libc.so" \
@@ -1303,7 +1340,18 @@ EOF
     --smp 2 --mem 512 --net user --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
     --until '^toolchaincheck: done$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in cxx_dyn c_static_pie zero_cap idlc process; do
+  for name in cxx_dyn c_static_pie zero_cap idlc process pkgmake sdk; do
+    if [ "$name" = sdk ] && ! grep -Fxq "OK $sdk_id silica-idlc 0.0.0" <<<"$text"; then
+      record fail "$suite" toolchain_sdk "verified application identity differs from bootstrap (serial: $serial)"
+      continue
+    fi
+    if [ "$name" = pkgmake ] && {
+        ! grep -q '^ERROR: pkgmake: /sign/seed:' <<<"$text" ||
+        ! grep -Fxq 'ERROR: pkgmake: /src: contents or name differ from signed manifest' <<<"$text"
+    }; then
+      record fail "$suite" toolchain_pkgmake "missing signer denial or changed-tree rejection (serial: $serial)"
+      continue
+    fi
     if [ "$name" = idlc ] && {
         ! grep -Fxq "toolchaincheck: ${#sources[@]} IDL modules matched byte for byte" <<<"$text" ||
         ! grep -Eq '^ERROR: /silica/[^/]+\.rs: cannot write: permission denied' <<<"$text"
