@@ -2587,7 +2587,12 @@ idle_counters() {
   jq -cse --argjson cpus "$1" '
     def reply($id):
       map(select(.id == $id)) | select(length == 1) | .[0].return;
-    select(reply("cap") == {} and (reply("status") | .running == true and .status == "running"))
+    select(reply("cap") == {} and (reply("status") | .running == true and .status == "running")
+           and (reply("kvm") | .present == true and .enabled == true))
+    | reply("cpus") as $online
+    | select(($online | type == "array" and length == $cpus)
+             and ($online | map(."cpu-index") | sort) == [range($cpus)])
+    | ($online | map(."qom-path") | sort) as $paths
     | reply("halt")
     | select(type == "array" and length == $cpus)
     | map(select(.provider == "kvm" and (."qom-path" | type == "string" and length > 0)
@@ -2595,7 +2600,7 @@ idle_counters() {
                  and .stats[0].name == "halt_wakeup"
                  and (.stats[0].value | type == "number" and . >= 0 and . < 9007199254740992 and . == floor))
           | {key: ."qom-path", value: .stats[0].value})
-    | from_entries | select(length == $cpus)'
+    | from_entries | select(length == $cpus and keys == $paths)'
 }
 
 idle_delta() {
@@ -2613,26 +2618,26 @@ idle_sample() (
   socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP' | tee -a /dev/stderr | idle_counters "$cpus"
 {"execute":"qmp_capabilities","id":"cap"}
 {"execute":"query-status","id":"status"}
+{"execute":"query-kvm","id":"kvm"}
+{"execute":"query-cpus-fast","id":"cpus"}
 {"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm","names":["halt_wakeup"]}]},"id":"halt"}
 QMP
 )
 
-# Keep the failing machine's accelerator identity and raw statistics.
+# Keep the failing machine's available statistics beside the sample.
 # A name-filtered QMP request can otherwise return an unexplained [].
 idle_diagnose() (
   local socket=$1
   cd "${socket%/*}" || exit 1
   socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP'
 {"execute":"qmp_capabilities"}
-{"execute":"query-kvm"}
-{"execute":"query-cpus-fast"}
-{"execute":"query-stats-schemas","arguments":{"provider":"kvm","target":"vcpu"}}
+{"execute":"query-stats-schemas","arguments":{"provider":"kvm"}}
 {"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm"}]}}
 QMP
 )
 
 # run_idle <arch> <suite>: the idle server makes no periodic wake-ups (M4;
-# spec/TESTING.md: "Idle wakeups over 60 s: 0 on the server image", observed
+# spec/SPEC.md: "0 idle wakeups over 60 s", observed
 # from the host as the virtual processors' wake-ups from halt). The system
 # boots with its services and the network (netd has its lease and the
 # router answers), settles for 10 s, and KVM's count of halt wake-ups for the
@@ -2644,7 +2649,7 @@ run_idle() {
   log=$(logfile "$suite" build.idle)
   img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" idle "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" idle)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "$cpus" --timeout 180 --net user \
+  SILICA_REQUIRE_KVM=1 "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "$cpus" --timeout 180 --net user \
     --ready "$serial.ready" --qmp >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
@@ -3280,8 +3285,7 @@ run_rogue() {
 # virtio-pci asserts on that refusal instead (hw/pci/msix.c), so that run
 # does not try it.
 run_rogue_tcg() {
-  local SILICA_NO_KVM=1; export SILICA_NO_KVM
-  rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0'
+  rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0' --cpu max
 }
 
 # run_installed <arch> <suite>: an installed disk (`silica-image

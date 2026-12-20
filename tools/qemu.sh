@@ -205,11 +205,19 @@ nicdev=$nicdev$nicprops
 case "$arch" in
   amd64)
     bin=$QEMU_AMD64
-    # TCG needs -cpu max: the kernel requires x2APIC, the TSC-deadline timer and XSAVE.
-    accel=(-machine q35 -cpu max); [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=(-machine q35,accel=kvm -cpu host)
-    # --cpu: an emulated processor of that model (TCG), to boot on what
-    # the host is not: one without AVX, without NX, without PCID.
-    [ -z "$cpu_model" ] || accel=(-machine q35 -cpu "$cpu_model")
+    # --cpu explicitly exercises an emulated model (e.g. no AVX or PCID).
+    # For default machines a required accelerator must survive throughout
+    # the run, even when the host reconfigures the device between boots.
+    if [ -n "$cpu_model" ]; then
+      accel=(-machine q35 -cpu "$cpu_model")
+    elif have_kvm; then
+      accel=(-machine "q35,accel=kvm" -cpu host)
+    elif [ -n "${SILICA_REQUIRE_KVM:-}" ]; then
+      die "KVM required: check /dev/kvm read and write access and unset SILICA_NO_KVM"
+    else
+      # TCG needs x2APIC, the TSC-deadline timer and XSAVE.
+      accel=(-machine q35 -cpu max)
+    fi
     extra=(); [ -z "$exitdev" ] || extra=(-device isa-debug-exit,iobase=0xf4,iosize=0x04)
     # The boot disk is a virtio 1.0 device; with the IOMMU it is told to do
     # its DMA through it (without that, QEMU's virtio devices bypass it).

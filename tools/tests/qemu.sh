@@ -83,6 +83,7 @@ run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, stat
   local t0=$SECONDS
   : >"$FX/argv"
   OUT=$(cd "$FX" && env -i PATH="$BIN:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
+    SILICA_NO_KVM="${NO_KVM:-}" SILICA_REQUIRE_KVM="${REQUIRE_KVM:-}" \
     SILICA_FW_ROOT="$FW" SILICA_FW_TIMEOUT="${SILICA_FW_TIMEOUT:-}" FAKE_MODE="$mode" FAKE_ARGV="$FX/argv" FAKE_PID="$FX/pid" \
     bash "$OS/tools/qemu.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
@@ -174,6 +175,19 @@ fi
 grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 
 # ---- default serial file, arguments handed to QEMU ----------------------------
+# A run that needs KVM must not silently substitute an emulated CPU.
+REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img"
+expect "KVM required but disabled" 2 1
+[ ! -s "$FX/argv" ] || bad "started a default machine without required KVM"
+# CPU model tests explicitly request emulation, including inside that run.
+REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img" --cpu max
+expect "explicit processor emulation" 0 0
+option_is -cpu max && option_is -machine q35 || bad "explicit CPU model did not use emulation"
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+  REQUIRE_KVM=1 run exit:33 --image "$FX/disk.img"
+  expect "KVM required" 0 0
+  option_is -cpu host && option_is -machine q35,accel=kvm,kernel-irqchip=split || bad "required KVM not passed to QEMU"
+fi
 run exit:33 --image "$FX/disk.img" --timeout 20
 expect "default serial file" 0 0
 option_is -display none || bad "missing -display none"

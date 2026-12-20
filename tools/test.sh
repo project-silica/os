@@ -170,7 +170,8 @@ LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 # architecture: the kernel (and the system's programs), the image tool, the
 # emulator with its firmware, and the tools that boot it and read its log.
 gin() {
-  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1" env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM)
+  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1"
+       env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
 }
 

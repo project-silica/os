@@ -196,7 +196,7 @@ host_hash() {
       a=${1#qemu-}; f=$(firmware_of "$a" code)
       { "qemu-system-$(backend_arch "$a")" --version 2>/dev/null | head -n 1
         [ -n "$f" ] && sha256sum <"$f"
-        [ "$a" = amd64 ] && [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && echo kvm
+        [ "$a" = amd64 ] && have_kvm && echo kvm
       } | sha256sum | cut -c1-40 ;;
     silica-*)
       a=${1#silica-}; s=$(rustc +silica-native --print sysroot 2>/dev/null)
