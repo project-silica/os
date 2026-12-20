@@ -49,6 +49,12 @@ STAGE1="$RUST_BUILD/$HOST/stage1"
 export SILICA_RUSTC="$STAGE1/bin/rustc"
 JOBS=$(nproc 2>/dev/null || echo 8)
 
+# Bootstrap and sysroot construction share their build trees. Readers use
+# installed generations and never have to wait for the builder.
+mkdir -p "$WS/target"
+exec 8>>"$WS/target/toolchain.lock"
+flock 8
+
 [ -d "$LLVM_SRC/llvm" ] || die "missing $LLVM_SRC (clone project-silica/llvm-project)"
 [ -d "$MLIBC_SRC/tools/build-sysroot" ] || die "missing $MLIBC_SRC (clone project-silica/mlibc)"
 [ -d "$RUST_SRC/compiler" ] || die "missing $RUST_SRC (clone project-silica/rust)"
@@ -228,11 +234,15 @@ if [ -d "$STAGE1/lib/rustlib" ]; then
 fi
 
 "$TOOLS/check-target-purity.sh"
-if [ "$SKIP_RUST" = 0 ]; then
+# The self-contained runtime can change on --skip-rust as well. Refresh
+# this workshop's existing installation, leaving other registrations alone.
+installed=$WS/target/native-rust
+if [ "$SKIP_RUST" = 0 ] ||
+   [ "$(rustup which --toolchain silica-native rustc 2>/dev/null || :)" -ef "$installed/current/bin/rustc" ]; then
   if [ "$ARCH" = all ]; then
     (cd "$WS/toolchain" && cargo run --locked --offline -- \
       "$LLVM_PREFIX/bin/clang" "$LLVM_SRC" "$STAGE1/bin/rustc" "$RUST_SRC" --link)
   fi
-  rustup toolchain link silica-native "$STAGE1"
+  "$TOOLS/lib/publish-rust.sh" "$STAGE1" "$LLVM_PREFIX" "$installed" "$HOST" "${ARCHES[@]}"
 fi
 echo "[toolchain] SUCCESS: native Silica C/C++/Rust toolchain ready"
