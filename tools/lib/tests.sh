@@ -1189,9 +1189,22 @@ EOF
   # 5. ELF identity & security hardening verification.
   local elf_ok=1 f h l d
   for f in "$dir/test-cxx-dyn" "$dir/test-c-static-pie" "$dir/libplugin.so"; do
-    h=$("$readelf" -h "$f" 2>>"$log")
-    l=$("$readelf" -lW "$f" 2>>"$log")
-    d=$("$readelf" -d "$f" 2>>"$log")
+    if ! h=$("$readelf" -h "$f" 2>>"$log") ||
+       ! l=$("$readelf" -lW "$f" 2>>"$log") ||
+       ! d=$("$readelf" -d "$f" 2>>"$log"); then
+      echo "$f: llvm-readelf failed" >>"$log"
+      elf_ok=0
+      continue
+    fi
+    # Check the completed dump. A grep -q pipeline can SIGPIPE the reader.
+    printf '%s\n%s\n%s\n%s\n' "$f" "$h" "$l" "$d" >>"$log"
+    if [ "$f" = "$dir/test-cxx-dyn" ]; then
+      grep -Eq '^[[:space:]]*\[Requesting program interpreter: ld-silica\.so\][[:space:]]*$' <<<"$l" ||
+        { echo "$f: bad PT_INTERP" >>"$log"; elf_ok=0; }
+    elif grep -q 'INTERP' <<<"$l"; then
+      echo "$f: unexpected PT_INTERP" >>"$log"
+      elf_ok=0
+    fi
     grep -q 'OS/ABI:[[:space:]]*UNIX - System V' <<<"$h" || { echo "$f: bad OS/ABI" >>"$log"; elf_ok=0; }
     grep -q 'Type:[[:space:]]*DYN' <<<"$h" || { echo "$f: not DYN/PIE" >>"$log"; elf_ok=0; }
     grep -q 'GNU_RELRO' <<<"$l" || { echo "$f: missing GNU_RELRO" >>"$log"; elf_ok=0; }
@@ -1204,11 +1217,6 @@ EOF
       echo "$f: dummy NEEDED library" >>"$log"; elf_ok=0
     fi
   done
-  "$readelf" -lW "$dir/test-cxx-dyn" | grep -q 'Requesting program interpreter: ld-silica.so' \
-    || { echo "test-cxx-dyn: bad PT_INTERP" >>"$log"; elf_ok=0; }
-  if "$readelf" -lW "$dir/test-c-static-pie" | grep -q 'INTERP'; then
-    echo "test-c-static-pie: unexpected PT_INTERP" >>"$log"; elf_ok=0
-  fi
   if [ "$elf_ok" = 1 ]; then record pass "$suite" toolchain_elf
   else record fail "$suite" toolchain_elf "ELF identity/hardening verification failed (log: $log)"; fi
 
