@@ -202,8 +202,10 @@ suite_clippy() {
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The documentation is the interface (a driver or an application is
   # written from it alone): it builds with no broken links or warnings.
+  # Merge the current crates' metadata once. Updating shared indices for
+  # every crate serializes rustdoc and retains old crates in restored caches.
   log=$(logfile "$s" docs)
-  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps; then record pass "$s" docs
+  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps -Zrustdoc-mergeable-info; then record pass "$s" docs
   else record fail "$s" docs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The system repository's programs only build for Silica: lint them there.
   if [ "$r" = system ] && [ -f "$(checkout_of kernel)/targets/amd64-silica-user.json" ]; then
