@@ -315,7 +315,28 @@ fi
 
 vga=(-vga none); [ -n "$shot" ] && vga=(-vga std); [ -n "$vga_arg" ] && vga=(-vga "$vga_arg")
 : >"$serial" || die "cannot write $serial"
-run=(); [ -n "$pin" ] && command -v taskset >/dev/null && run=(taskset -c "$pin${emulator:+,$emulator}")
+run=()
+[ -z "$emulator" ] || [ -n "$pin" ] || die "--emulator needs --pin"
+if [ -n "$pin" ]; then
+  command -v taskset >/dev/null || die "--pin requires taskset"
+  initial=$pin
+  if [ -n "$emulator" ]; then
+    # The watcher can see the launcher before it has exec'd taskset.
+    # Both must give it the same affinity. Only a thread identified as
+    # a virtual processor belongs on a measured CPU.
+    IFS=, read -ra cpus <<<"$pin"
+    IFS=, read -r io_cpu net_cpu others <<<"$emulator"
+    net_cpu=${net_cpu:-$io_cpu}
+    others=${others:-$emulator}
+    # Validate each assignment before boot. A usable union can hide a
+    # virtual CPU outside this job's cpuset.
+    for group in "${cpus[@]}" "$io_cpu" "$net_cpu" "$others"; do
+      taskset -c "$group" true 2>/dev/null || die "unavailable CPU assignment '$group'"
+    done
+    initial=$others
+  fi
+  run=(taskset -c "$initial")
+fi
 serial_arg="file:$serial" stamper=""
 [ -z "$stamp" ] || serial_arg=stdio
 drain_serial() {
@@ -398,10 +419,6 @@ fi
 # emulator runs.
 if [ -n "$pin" ] && [ -n "$emulator" ]; then
   (
-    read -ra cpus <<<"$(echo "$pin" | tr , ' ')"
-    read -ra emu <<<"$(echo "$emulator" | tr , ' ')"
-    io=${emu[0]} net=${emu[1]:-${emu[0]}} others=$(IFS=,; echo "${emu[*]:2}")
-    others=${others:-$emulator}
     # This watch itself stays off the processors being measured.
     taskset -p -c "$others" "$BASHPID" >/dev/null 2>&1
     # A new thread inherits its creator's name before QEMU assigns its
@@ -416,8 +433,8 @@ if [ -n "$pin" ] && [ -n "$emulator" ]; then
           to=${cpus[$((10#${BASH_REMATCH[1]} % ${#cpus[@]}))]}
         else
           case "$name" in
-            "IO "*) to=$io ;;
-            vhost-*) to=$net ;;
+            "IO "*) to=$io_cpu ;;
+            vhost-*) to=$net_cpu ;;
             *) to=$others ;;
           esac
         fi

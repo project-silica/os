@@ -147,11 +147,35 @@ read -r main vcpu < <(awk '/^Cpus_allowed_list:/ {
   print first[1], (first[2]+0 > first[1]+0 ? first[1]+1 : second[1])
 }' /proc/self/status)
 if [ -n "$vcpu" ] && command -v taskset >/dev/null; then
+  # Force the watcher to run before the launcher's taskset. The initial
+  # mask must agree with the placement of an ordinary worker regardless
+  # of which of the two acts first.
+  ln -s "$(command -v taskset)" "$BIN/host-taskset"
+  cat >"$BIN/taskset" <<'LAUNCH'
+#!/usr/bin/env bash
+if [ "$1" = -c ] && [ "$3" != true ] && [[ $FAKE_MODE = place:* ]]; then
+  IFS=: read -r _ main _ <<<"$FAKE_MODE"
+  for _ in $(seq 150); do
+    if awk -v want="$main" '$1=="Cpus_allowed_list:" && $2==want {ok=1} END {exit !ok}' "/proc/$$/status"; then
+      echo placed >"$FAKE_PID.early"
+      break
+    fi
+    sleep 0.02
+  done
+fi
+exec host-taskset "$@"
+LAUNCH
+  chmod +x "$BIN/taskset"
   run "place:$main:$vcpu" --image "$FX/disk.img" --serial "$S" --smp 2 --pin "$vcpu,$main" --emulator "$main"
+  [ -s "$FX/pid.early" ] || bad "the watcher did not run before the launcher"
   expect "TCG and KVM thread affinity" 0 0
+  grep -F 'wrong placement' "$S" && bad "thread failed to move"
   for role in "CPU 0/TCG $vcpu" "CPU 1/KVM $main" "CPU 0/KVM $vcpu"; do
     grep -Fxq "$role" "$S" || bad "never observed $role"
   done
+  run exit:33 --image "$FX/disk.img" --serial "$S" --pin "$vcpu,invalid" --emulator "$main"
+  expect "invalid virtual CPU placement" 2 1
+  [ ! -s "$FX/argv" ] || bad "launched a guest with an invalid CPU assignment"
 fi
 
 run exit:33 --image "$FX/disk.img" --serial "$S" --qmp
