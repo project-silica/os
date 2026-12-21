@@ -16,6 +16,9 @@ on:
           - nightly
           - idle
           - desktop_virtio
+          - http_restart
+          - boot_ok.smp64.mem256
+          - boot_ok.smp64.mem16384
   schedule:
     - cron: "17 3 * * *"
 permissions:
@@ -30,7 +33,7 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.guest == '' || inputs.guest == 'nightly'))
     uses: project-silica/.github/.github/workflows/nightly.yml@main
   guest:
-    if: github.event_name == 'workflow_dispatch' && (inputs.guest == 'idle' || inputs.guest == 'desktop_virtio')
+    if: github.event_name == 'workflow_dispatch' && inputs.guest != '' && inputs.guest != 'nightly'
     name: Hosted guest / ${{ inputs.guest }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -50,11 +53,29 @@ jobs:
           test -r /dev/kvm
           test -w /dev/kvm
           uname -r
+          nproc
+          lscpu
+          dpkg-query -W ovmf qemu-system-x86 libslirp0
+          sha256sum /usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd
+          case "$GUEST" in
+            http_restart)
+              export SILICA_HTTP_CAPTURE="$RUNNER_TEMP/restart.pcap" SILICA_STAMP=1 ;;
+            boot_ok.smp64.mem256|boot_ok.smp64.mem16384) export SILICA_STAMP=1 ;;
+            idle|desktop_virtio) ;;
+            *) exit 2 ;;
+          esac
           ./tools/test.sh --guest "$GUEST" --fresh
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.guest == 'http_restart'
+        with:
+          name: restart-headers
+          path: ${{ runner.temp }}/restart.pcap
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: logs-${{ inputs.guest }}
           path: |
+            ${{ steps.setup.outputs.ws }}/target/logs/test.*/inos.amd64*
             ${{ steps.setup.outputs.ws }}/target/logs/test.*/system.amd64*
             ${{ steps.setup.outputs.ws }}/target/runs/test.*/*.tsv

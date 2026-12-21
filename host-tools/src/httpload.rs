@@ -263,6 +263,9 @@ fn main() {
     let pattern: Vec<u8> = (0..SIZES[SIZES.len() - 1]).map(|i| (i % 251) as u8).collect();
     let state = Mutex::new(State::default());
     let opening = Mutex::new(());
+    // Anchor the monotonic intervals to the packet and serial timestamps.
+    // Only Instant participates in the outage measurement.
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let start = Instant::now();
 
     std::thread::scope(|s| {
@@ -337,29 +340,35 @@ fn main() {
     let errors = st.errors.len();
     if restart {
         st.done.sort();
-        let gap = st
+        let (after, begin, end) = st
             .done
             .windows(2)
-            .map(|w| w[1] - w[0])
-            .max()
-            .unwrap_or_default()
-            .as_secs_f64();
+            .enumerate()
+            .max_by_key(|(_, pair)| pair[1] - pair[0])
+            .map(|(i, pair)| (i + 1, pair[0] - start, pair[1] - start))
+            .unwrap_or_default();
+        let gap = end - begin;
         println!(
             "httpload: {} answers, {errors} connections failed, {} wrong, longest without an answer {:.0} ms, in {took:.2} s",
             st.ok,
             st.wrong,
-            gap * 1000.0
+            gap.as_secs_f64() * 1000.0
         );
+        println!(
+            "httpload: longest interval after answer {after} from {} to {} us since load start",
+            begin.as_micros(),
+            end.as_micros()
+        );
+        if let Ok(epoch) = epoch {
+            println!("httpload: load started at {} us since epoch", epoch.as_micros());
+        }
         st.errors.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, e) in st.errors.iter().take(30) {
             println!("httpload: {e}");
         }
         // A restart that failed no connection did not happen under the load.
-        exit(if st.wrong > 0 || gap > 1.0 || errors == 0 || st.ok + errors != total {
-            1
-        } else {
-            0
-        });
+        let failed = st.wrong > 0 || gap > Duration::from_secs(1) || errors == 0 || st.ok + errors != total;
+        exit(i32::from(failed));
     }
     println!(
         "httpload: {} answers, {errors} errors, {} bytes in {took:.2} s",
