@@ -404,19 +404,25 @@ if [ -n "$pin" ] && [ -n "$emulator" ]; then
     others=${others:-$emulator}
     # This watch itself stays off the processors being measured.
     taskset -p -c "$others" "$BASHPID" >/dev/null 2>&1
-    placed=" " n=0
+    # A new thread inherits its creator's name before QEMU assigns its
+    # role. Cache the applied affinity, not the first name observed.
+    declare -A placed=()
+    n=0
     while kill -0 "$pid" 2>/dev/null; do
       for c in /proc/$pid/task/*/comm; do
-        tid=$(basename "$(dirname "$c")")
-        case "$placed" in *" $tid "*) continue ;; esac
-        name=$(cat "$c" 2>/dev/null) || continue
-        case "$name" in
-          "CPU "*/KVM) v=${name#CPU }; v=${v%/KVM}; to=${cpus[$((v % ${#cpus[@]}))]} ;;
-          "IO "*) to=$io ;;
-          vhost-*) to=$net ;;
-          *) to=$others ;;
-        esac
-        taskset -p -c "$to" "$tid" >/dev/null 2>&1 && placed+="$tid "
+        tid=${c%/*}; tid=${tid##*/}
+        IFS= read -r name <"$c" || continue
+        if [[ $name =~ ^CPU\ ([0-9]+)/(KVM|TCG)$ ]]; then
+          to=${cpus[$((10#${BASH_REMATCH[1]} % ${#cpus[@]}))]}
+        else
+          case "$name" in
+            "IO "*) to=$io ;;
+            vhost-*) to=$net ;;
+            *) to=$others ;;
+          esac
+        fi
+        [ "${placed[$tid]:-}" != "$to" ] || continue
+        taskset -p -c "$to" "$tid" >/dev/null 2>&1 && placed[$tid]=$to
       done
       n=$((n + 1)); sleep "$([ $n -lt 100 ] && echo 0.02 || echo 0.2)"
     done
