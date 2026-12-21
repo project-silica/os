@@ -141,7 +141,18 @@ run_inos() {
   local lines npass nfail nother why
   lines=$(tr -d '\r' <"$serial" 2>/dev/null)
   if [ "$name" = boot_ok ]; then
-    if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$lines"; then record pass "$suite" "$label"; return 0; fi
+    if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$lines"; then
+      if [[ $label =~ ^boot_ok\.smp([0-9]+)\.mem[0-9]+$ ]]; then
+        local requested=${BASH_REMATCH[1]} started
+        started=$(sed -nE 's/^kernel: boot: .*, ([0-9]+) processors started in [0-9]+ us$/\1/p' <<<"$lines" | paste -sd, -)
+        if [ "$started" != "$requested" ]; then
+          record fail "$suite" "$label" "kernel processor count ${started:-missing}, expected $requested (serial: $serial)"
+          return 1
+        fi
+      fi
+      record pass "$suite" "$label"
+      return 0
+    fi
   else
     npass=$(grep -cxF "TEST $name PASS" <<<"$lines")
     nfail=$(grep -cE "^TEST ${name//./\\.} FAIL( .*)?\$" <<<"$lines")
@@ -2029,6 +2040,8 @@ run_http() {
   img=$(build_system_image "$arch" "$log" "checks=$checks httpd.quit=allowed") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   httpload=$(host_tool httpload "$log") || { record fail "$suite" "$name" "httpload did not build: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$name")
+  # Match the longest answer interval to the driver and stack restarts.
+  [ "$mode" != restart ] || extra+=(--stamp "$serial.stamps")
   # A host port of this run's own (runs in parallel must not share one).
   port=$(host_ports 1) || { record fail "$suite" "$name" "no free host port below the ephemeral range"; return 1; }
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-180}" \

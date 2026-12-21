@@ -60,12 +60,21 @@ EOF
 #   sub_*     TEST <n>x PASS (a name that only extends the asked one)
 cat >"$OS/tools/qemu.sh" <<EOF
 #!/bin/bash
-serial="" img=""
-while [ \$# -gt 0 ]; do case "\$1" in --serial) serial=\$2; shift 2 ;; --image) img=\$2; shift 2 ;; *) shift ;; esac; done
+serial="" img="" cpus=1
+while [ \$# -gt 0 ]; do case "\$1" in
+  --serial) serial=\$2; shift 2 ;;
+  --image) img=\$2; shift 2 ;;
+  --smp) cpus=\$2; shift 2 ;;
+  *) shift ;;
+esac; done
 cmd=\$(awk -F'\t' '\$1 == "SILICA/CMDLINE.TXT" { print \$2 }' "\$img" 2>/dev/null)
 echo "\$cmd" >>"$FX/cmdlines.log"
 name=""; for w in \$cmd; do case "\$w" in test=*) name=\${w#test=} ;; esac; done
-if [ -z "\$name" ]; then printf 'BOOT OK\r\n' >"\$serial"; exit 0; fi
+if [ -z "\$name" ]; then
+  if [ -f "$FX/short-boot" ]; then cpus=\$(cat "$FX/short-boot"); fi
+  printf 'kernel: boot: loader 1 us, kernel 2 us, %s processors started in 1 us\r\nBOOT OK\r\n' "\$cpus" >"\$serial"
+  exit 0
+fi
 case "\$name" in
   fail_*) printf 'booting\r\nTEST %s FAIL %s\r\n' "\$name" "assertion left != right" >"\$serial"; exit 1 ;;
   silent_*) printf 'booting\r\n' >"\$serial"; exit 0 ;;
@@ -134,6 +143,26 @@ n=$(awk -F'\t' '$1 == "fail"' "$RES" | wc -l)
 guest_tests boot_ok
 [ "$(status boot_ok)" = pass ] || bad "boot_ok: must pass on BOOT OK: [$(status boot_ok)] $(reason boot_ok)"
 grep -q 'test=' "$FX/cmdlines.log" && bad "boot_ok: the plain boot must not carry test="
+
+# The largest boots must each finish before a second guest starts.
+# Submit an ordinary boot first. The quiet phase must move both 64-way
+# cases ahead of it, once each, for both named and full runs.
+matrix_order() {
+  awk -F'\t' '$2 ~ /^inos\.amd64\/boot_ok\.smp(1\.mem256|64\.mem(256|16384))$/ { print $2 }' "${RES%/*}/units.tsv"
+}
+expected=$(printf 'inos.amd64/boot_ok.smp%s\n' 64.mem256 64.mem16384 1.mem256)
+run --plan --fresh --guest boot_ok.smp1.mem256 --guest boot_ok.smp64.mem256 --guest boot_ok.smp64.mem16384
+[ "$RC" = 0 ] && [ "$(matrix_order)" = "$expected" ] || bad "named boot isolation: $(matrix_order)"
+run --plan --fresh --full --only guests --repo os
+[ "$RC" = 0 ] && [ "$(matrix_order)" = "$expected" ] || bad "full boot isolation: $(matrix_order)"
+for count in 1 missing; do
+  echo "$count" >"$FX/short-boot"
+  run --fresh --guest boot_ok.smp64.mem256
+  [ "$RC" != 0 ] && [ "$(status boot_ok.smp64.mem256)" = fail ] || bad "accepted processor count '$count' as a 64-way boot"
+done
+rm "$FX/short-boot"
+run --fresh --guest boot_ok.smp64.mem256
+[ "$RC" = 0 ] && [ "$(status boot_ok.smp64.mem256)" = pass ] || bad "rejected a complete 64-way boot: $OUT"
 
 # Full coverage defaults to amd64 (--arch amd64) and runs every required
 # architecture when --arch all is requested.

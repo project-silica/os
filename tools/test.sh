@@ -154,8 +154,8 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
   fi
 fi
 # unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
-# two phases: the units that judge a time, one after another with nothing
-# beside them; then all the others at once.
+# two phases. Timing tests and machines that need the whole host run
+# one at a time, then the remaining tests can run together.
 PHASE=rest
 unit() {
   local q=$1; shift
@@ -553,13 +553,17 @@ EOF
 }
 
 suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [name]: that one alone
-  local only=${1:-} c m
+  local only=${1:-} c m phase
   gin amd64
   # unit, unless a name was given and this is not it.
   want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
   for c in 1 2 8 64; do
+    # Firmware brings up all vCPUs in parallel. Do not make two 64-way
+    # rendezvous compete on a four-CPU builder before the loader starts.
+    phase=any
+    [ "$c" != 64 ] || phase=quiet
     for m in 256 16384; do
-      want "boot_ok.smp$c.mem$m" && unit any "inos.amd64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on amd64 inos.amd64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
+      want "boot_ok.smp$c.mem$m" && unit "$phase" "inos.amd64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on amd64 inos.amd64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
     done
   done
   [ -n "$only" ] && [[ $only != cpu.* ]] || suite_cpu_models "$only"
@@ -1107,9 +1111,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
       # by name (boot_ok.smp8.mem256, cpu.no_avx, error.archive_damaged).
       case "$guest" in
         cpu.* | boot_ok.* | error.*)
-          if [ "$PHASE" = rest ]; then
-            suite_matrix "$guest"
-          fi
+          suite_matrix "$guest"
           continue ;;
       esac
       # The kernel's panic tests, by name (aarch64's secondary panic too: its
