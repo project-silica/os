@@ -2141,10 +2141,10 @@ run_remote() {
   cp "$(system_program "$arch" hello "$log")" "$dir/httpd-late.elf" || { record fail "$suite" remote "no hello program (log: $log)"; return 1; }
   printf 'not a program\n' >"$dir/notes.txt"
   serial=$(logfile "$suite" remote)
-  port=$(host_ports 2) || { record fail "$suite" remote "no free host ports below the ephemeral range"; return 1; }
+  port=$(host_ports 3) || { record fail "$suite" remote "no free host ports below the ephemeral range"; return 1; }
   web=$((port + 1))
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
-    --net "user:$port-22,$web-80" --nic "${NIC:-virtio}" --console-port "$serial.port" \
+    --net "user:$port-22,$web-80" --nic "${NIC:-virtio}" --console-port "$serial.port" --ready "$dir/ready" \
     --port-type '^remote: test-owner asks the service manager to start httpd.\]0;owned=log remote\r' \
     --port-type '^remote: test-owner asks the service manager to start freeze-trigger=policy freeze\r' \
     --port-type '^remote: test-owner asks the service manager to start unfreeze-trigger=policy unfreeze\r' >"$serial.qemu" 2>&1 &
@@ -2172,6 +2172,19 @@ run_remote() {
   until_seen() { local k; for k in $(seq 300); do [ "$(tr -d '\r' <"$serial" | grep -acE "$1")" -ge "${2:-1}" ] && return 0; sleep 0.1; done; return 1; }
   step() { [ -n "$why" ] || why=$1; }
   hash_of() { "$rmt" hash "$1" | cut -c1-16; }
+  # Reuse a peer's port while the guest is in TIME-WAIT. Send an empty
+  # frame each time, leaving the write half open so remote closes first.
+  # A reset by the forwarder is not a pass. Both frames must reach remote
+  # without waiting for the forwarder's second SYN (about six seconds).
+  local source=$((port + 2))
+  for i in 1 2; do
+    if ! printf '\0\0' | timeout 4 socat -t0.01 STDIO,ignoreeof "TCP4:127.0.0.1:$port,bind=127.0.0.1,sourceport=$source,reuseaddr" >"$dir/reuse.$i" 2>"$dir/reuse.$i.err"; then
+      step "connection $i from port $source did not close within 4 s: $(head -1 "$dir/reuse.$i.err")"
+      break
+    fi
+    [ ! -s "$dir/reuse.$i" ] || step "an empty frame from port $source got an answer"
+    until_seen "^remote: a connection from .*:$source closed: a message of 0 bytes " "$i" || { step "remote did not reject frame $i from port $source"; break; }
+  done
   # lone_cr <text>: whether a carriage return in it ends no line (a command's
   # output lost its last line end to $(...)).
   lone_cr() { local t="$1"$'\n'; t=${t//$'\r\n'/}; [[ $t == *$'\r'* ]]; }
@@ -2285,8 +2298,18 @@ run_remote() {
   # their timers overlap with the scoped/watcher/updater authorization checks
   # below (which also proves owners stay served while nine silent connections
   # are held).
-  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 >"$dir/silent.out" 2>&1 &
+  # Keep the forward exclusive until all nine handshakes are established
+  # on the guest side. A full host accept queue once hid one connection
+  # from the guest for the entire 14 s. The probe counts setup in that
+  # same budget. As in qemu.sh use the relative path of the Unix socket.
+  local monitor
+  monitor=$(sed -n 's/^monitor=//p' "$dir/ready")
+  (cd "${monitor%/*}" && exec "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 "${monitor##*/}") >"$dir/silent.out" 2>&1 &
   prober=$!
+  while ! grep -qx 'remoteprobe: 9 silent peers established' "$dir/silent.out" 2>/dev/null; do
+    kill -0 "$prober" 2>/dev/null || { step "silent peer setup: $(tail -1 "$dir/silent.out")"; break; }
+    sleep 0.01
+  done
   "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" trickle-session 10 >"$dir/trickle.out" 2>&1 &
   local trickler=$!
   # An owner the owners file gives `observe` alone sees, and changes nothing.
