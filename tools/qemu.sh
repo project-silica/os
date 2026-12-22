@@ -465,7 +465,11 @@ stop_shot() { # a screendump still pending, or the console port's copy, must not
 # it is not what a test measures. The emulated aarch64 firmware sometimes
 # hangs for good before it starts any boot option (spinning on an event, with
 # several processors under TCG); such a boot is tried once more, and the
-# output says so. Nothing of Silica had run.
+# output says so. Nothing of Silica had run. It hangs the same way once the
+# loader has called it for the last time (ExitBootServices), and goes on the
+# moment the monitor looks at the machine: QEMU had missed a wake-up. That
+# is what tells it from a loader or a kernel that hangs, which looking does
+# not cure, and such a boot too is tried once more.
 waited=0 fw=0 fw_limit=${SILICA_FW_TIMEOUT:-120} started=0 last_size=-1 still=0 silent=""
 while kill -0 "$pid" 2>/dev/null; do
   if [ $started = 0 ]; then
@@ -480,6 +484,7 @@ while kill -0 "$pid" 2>/dev/null; do
     [ "$still" -lt "$quiet" ] || silent=1
   fi
   if [ "$waited" -ge $((timeout * 10)) ] || [ -n "$silent" ]; then
+    kernel_ran=; grep -aq "^silica:" "$serial" 2>/dev/null && kernel_ran=1
     # The serial log often ends before a firmware or kernel stall. Keep
     # where the guest is before destroying the VM: eight samples of the boot
     # processor's PC an eighth of a second apart (a spin shows the same few
@@ -521,9 +526,13 @@ while kill -0 "$pid" 2>/dev/null; do
       where=" in the firmware: it never started the loader"
       after=$fw_limit
       firmware_stall=1
-    elif ! grep -aq "^silica:" "$serial" 2>/dev/null; then where=" before the kernel's first line"; fi
+    elif ! grep -aq "^silica:" "$serial" 2>/dev/null; then where=" before the kernel's first line"
+    elif [ -z "$kernel_ran" ]; then
+      where=" in the firmware's exit: the kernel started when the monitor looked"
+      firmware_stall=1
+    fi
     if [ -n "$firmware_stall" ] && [ -z "${SILICA_FW_RETRIED:-}" ]; then
-      echo "qemu: $arch: the firmware stalled for ${fw_limit}s before starting the loader; booting once more"
+      echo "qemu: $arch: stalled for ${after}s$where; booting once more"
       SILICA_FW_RETRIED=1 exec "$0" "${orig_args[@]}"
     fi
     if [ -n "$silent" ]; then echo "ERROR: qemu: $arch: no output for ${quiet}s$where (serial: $serial)"

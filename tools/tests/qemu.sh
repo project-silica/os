@@ -25,7 +25,8 @@ echo disk >"$FX/disk.img"
 
 # The fake QEMU. FAKE_MODE: exit:<n> | silent | hang (after the firmware
 # started the loader) | talk (started, a line every half second for 6 s,
-# then silent) | fwhang (in the firmware) | shot:<n> (serves one
+# then silent) | fwhang (in the firmware) | exithang (after the loader
+# started, until the monitor is asked something) | shot:<n> (serves one
 # monitor "screendump <file>" command, then exits with <n>). It records its
 # argument vector in $FAKE_ARGV and writes a line to the serial file.
 cat >"$BIN/qemu-system-x86_64" <<'FAKE'
@@ -74,6 +75,10 @@ case "$FAKE_MODE" in
     for i in $(seq 12); do echo "still going $i" >>"$serial"; sleep 0.5; done
     exec sleep 300 ;;
   fwhang) exec sleep 300 ;;
+  exithang)
+    echo "BdsDxe: starting Boot0001" >>"$serial"
+    export FAKE_SERIAL=$serial
+    exec socat "UNIX-LISTEN:$mon,fork" EXEC:monitor-command ;;
   trigger)
     export FAKE_SERIAL=$serial
     (while [ ! -S "$mon" ]; do sleep 0.01; done; echo 'silica: ready' >>"$serial") &
@@ -92,6 +97,7 @@ read -r cmd
 case "$cmd" in
   finish) echo done >>"$FAKE_SERIAL" ;;
   capture) echo captured >>"$FAKE_SERIAL" ;;
+  p/x*) echo 'silica: ready' >>"$FAKE_SERIAL" ;;
   *) exit 1 ;;
 esac
 MONITOR
@@ -208,6 +214,7 @@ expect "qemu itself failed" 1 1
 run hang --image "$FX/disk.img" --serial "$S" --timeout 2
 expect "timeout" 124 1
 case "$OUT" in *timeout*) ;; *) bad "timeout ERROR does not say timeout" ;; esac
+case "$OUT" in *"booting once more"*) bad "a loader that hangs whoever looks was tried again" ;; esac
 case "$OUT" in *"$S"*) ;; *) bad "timeout ERROR does not name the serial file" ;; esac
 [ "$SECS" -ge 2 ] && [ "$SECS" -le 8 ] || bad "timeout took ${SECS}s for --timeout 2"
 # --quiet: a guest that keeps talking is not ended by it; one that stops is,
@@ -229,6 +236,11 @@ case "$OUT" in *"booting once more"*) ;; *) bad "a firmware stall must be tried 
 if [ -f "$FX/pid" ] && kill -0 "$(cat "$FX/pid")" 2>/dev/null; then
   bad "the guest is still running after the timeout"; kill -9 "$(cat "$FX/pid")" 2>/dev/null
 fi
+# It may stall when the loader has started, too: the kernel then starts as
+# the monitor looks. (One that hangs whoever looks is not tried again: above.)
+run exithang --image "$FX/disk.img" --serial "$S" --timeout 2
+expect "a stall in the firmware's exit" 124 1
+case "$OUT" in *"in the firmware's exit"*"booting once more"*"timeout after 2s in the firmware's exit"*) ;; *) bad "a stall the monitor ends must be tried once more, and reported if it comes again: $OUT" ;; esac
 grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 
 # ---- default serial file, arguments handed to QEMU ----------------------------
