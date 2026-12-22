@@ -33,6 +33,25 @@ for file in "$llvm"/lib/libLLVM.so.*; do
   [ -f "$file" ] || continue
   cp -L --reflink=auto "$file" lib/
 done
+# Bootstrap links these directories to its mutable source checkout. Keep
+# the standard library sources that belong to this SDK and leave the
+# compiler sources in the pinned compiler checkout.
+sources=lib/rustlib/src/rust
+if [ -L "$sources" ]; then
+  src=$(readlink -e "$sources")
+  test -f "$src/library/Cargo.toml"
+  unlink "$sources"
+  mkdir "$sources"
+  tar -C "$src" --exclude=.git --exclude=target -cf - library | tar -C "$sources" -xf -
+fi
+if [ -L lib/rustlib/rustc-src/rust ]; then unlink lib/rustlib/rustc-src/rust; fi
+find . -type l -print0 >"$work/links"
+while IFS= read -r -d '' file; do
+  if [[ $(readlink "$file") = /* || $(readlink -e "$file") != "$candidate/"* ]]; then
+    echo "ERROR: compiler link does not resolve inside the installation: $file" >&2
+    exit 1
+  fi
+done <"$work/links"
 bin/rustc -vV >/dev/null
 "$linker" -flavor gnu --version >/dev/null
 find . -type l -printf '%P\t%l\n' | sort >SYMLINKS

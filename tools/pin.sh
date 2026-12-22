@@ -10,6 +10,8 @@
 #   pin.sh --check   exit non-zero unless every clone is at its pinned commit
 #                    with no modified or untracked files and bootstrap.pins
 #                    names the same revisions; changes nothing
+#   pin.sh --toolchain   update only the four optional compiler source pins
+#   pin.sh --toolchain --check   check the image and compiler sources together
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 OS=$(realdir "$TOOLS/..")
 BOOT=$WS/bootstrap.pins
@@ -34,11 +36,47 @@ sync_boot() { # rewrite the lines of bootstrap.pins that differ; prints the repo
   if [ ${#moved[@]} -gt 0 ]; then cat "$tmp" >"$BOOT" || die "cannot write bootstrap.pins"; echo "PIN: bootstrap.pins ${moved[*]}"; fi
   rm -f "${tmp:?}"
 }
-case "$#:${1:-}" in
-  0:) mode=pin ;;
-  1:--check) mode=--check ;;
-  *) die "usage: pin.sh [--check]" ;;
+case "$#:${1:-}:${2:-}" in
+  0::) mode=pin ;;
+  1:--check:) mode=--check ;;
+  1:--toolchain:)
+    # shellcheck source=lib/source_pins.sh
+    . "$TOOLS/lib/source_pins.sh"
+    read_source_pins allow-absent
+    for r in "${source_repos[@]}"; do
+      source_pins[$r]=$(git -C "$WS/$r" rev-parse --verify refs/heads/main) || die "$r has no local main"
+    done
+    check_source_trees
+    # Validate all four trees and the pair before replacing a single pin.
+    tmp=$(mktemp "$WS/.bootstrap.pins.XXXXXX") || die "cannot stage source pins"
+    trap 'rm -f "${tmp:?}"' EXIT
+    awk '
+      NR == FNR { keys[++n] = $1; pin[$1] = $2; next }
+      $1 in pin { if (seen[$1]++) exit 1; print $1, pin[$1]; next }
+      { print }
+      END { for (i = 1; i <= n; ++i) if (!seen[keys[i]]) print keys[i], pin[keys[i]] }
+    ' <(for r in "${source_repos[@]}"; do echo "$r ${source_pins[$r]}"; done) "$BOOT" >"$tmp" ||
+      die "cannot update bootstrap.pins (duplicate source pin or read error)"
+    chmod --reference="$BOOT" "$tmp" && mv -T "$tmp" "$BOOT" || die "cannot write bootstrap.pins"
+    trap - EXIT
+    echo "PIN: bootstrap.pins ${source_repos[*]}"
+    exit 0 ;;
+  2:--toolchain:--check|2:--check:--toolchain)
+    # shellcheck source=lib/source_pins.sh
+    . "$TOOLS/lib/source_pins.sh"
+    read_source_pins
+    check_source_trees
+    mode=--check ;;
+  *) die "usage: pin.sh [--check] [--toolchain]" ;;
 esac
+check_clean() {
+  local name=$1 dir=$2 changes
+  if ! changes=$(git -C "$dir" status --porcelain --untracked-files=all --ignore-submodules=none); then
+    echo "ERROR: pin: cannot inspect $name"; fail=1
+  elif [ -n "$changes" ]; then
+    echo "ERROR: pin: $name has modified or untracked files"; fail=1
+  fi
+}
 if [ "$mode" = --check ]; then
   for r in $(manifest_repos); do
     pin=$(manifest_get "$r" commit); d=$WS/$r
@@ -48,9 +86,9 @@ if [ "$mode" = --check ]; then
     fi
     head=$(git -C "$d" rev-parse -q --verify HEAD)
     [ "$head" = "$pin" ] || { echo "ERROR: pin: $r is at ${head:0:12}, pinned ${pin:0:12}"; fail=1; }
-    [ -z "$(git -C "$d" status --porcelain --untracked-files=all)" ] || { echo "ERROR: pin: $r has modified or untracked files"; fail=1; }
+    check_clean "$r" "$d"
   done
-  [ -z "$(git -C "$OS" status --porcelain --untracked-files=all)" ] || { echo "ERROR: pin: os has modified or untracked files"; fail=1; }
+  check_clean os "$OS"
   for r in $(boot_repos); do
     want=$(boot_want "$r"); [ -n "$want" ] || continue
     have=$(awk -v r="$r" '$1 == r { print $2 }' "$BOOT")
@@ -59,7 +97,8 @@ if [ "$mode" = --check ]; then
   [ $fail = 0 ] && echo "PIN: CHECK OK"
   exit $fail
 fi
-[ -z "$(git -C "$OS" status --porcelain -- manifest.toml)" ] || die "os/manifest.toml has uncommitted changes"
+changes=$(git -C "$OS" status --porcelain -- manifest.toml) || die "cannot inspect os/manifest.toml"
+[ -z "$changes" ] || die "os/manifest.toml has uncommitted changes"
 new=$(cat "$MANIFEST")
 changed=()
 for r in $(manifest_repos); do

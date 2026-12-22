@@ -7,6 +7,8 @@
 #   4. project-silica/mlibc -> CRT, C and C++ runtimes using stage1
 #
 # Usage: ./tools/toolchain.sh [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]
+#        ./tools/toolchain.sh --stop-after llvm-core|llvm   the first stages of a
+#                                   build that several machines share
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
@@ -16,18 +18,24 @@ source "$TOOLS/lib/common.sh"
 ARCH=all
 SKIP_LLVM=0
 SKIP_RUST=0
+STOP=
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH=$2; shift 2 ;;
     --skip-llvm) SKIP_LLVM=1; shift ;;
     --skip-rust) SKIP_RUST=1; shift ;;
+    --stop-after)
+      STOP=${2:-}
+      case "$STOP" in llvm-core|llvm) shift 2 ;; *) die "--stop-after takes llvm-core or llvm" ;; esac ;;
     -h|--help)
-      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]"
+      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust] [--stop-after llvm-core|llvm]"
       exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+
+[ -z "$STOP" ] || [ "$SKIP_LLVM" = 0 ] || die "--stop-after stops the build --skip-llvm leaves out"
 
 case "$ARCH" in
   amd64) ARCHES=(amd64) ;;
@@ -75,6 +83,7 @@ if [ "$SKIP_LLVM" = 0 ]; then
     -DLLVM_INCLUDE_TESTS=ON \
     -DCLANG_INCLUDE_TESTS=ON \
     -DLLD_INCLUDE_TESTS=ON
+  if [ "$STOP" = llvm-core ]; then exec ninja -C "$LLVM_BUILD" -j"$JOBS" LLVM; fi
   ninja -C "$LLVM_BUILD" -j"$JOBS" \
     install-clang install-clang-cpp install-clang-resource-headers install-lld \
     install-libclang install-libclang-headers \
@@ -84,6 +93,7 @@ if [ "$SKIP_LLVM" = 0 ]; then
     install-llvm-strip install-llvm-symbolizer install-llvm-cov \
     install-llvm-profdata install-llvm-size install-llvm-as install-llvm-dis \
     install-llvm-link install-llc install-opt
+  [ "$STOP" != llvm ] || exit 0
 fi
 
 CLANG_VER=$("$LLVM_PREFIX/bin/clang" -dumpversion | cut -d. -f1)
@@ -137,8 +147,9 @@ if [ "$SKIP_RUST" = 0 ]; then
   RUST_CFG="$WS/target/rust-bootstrap.toml"
   TARGET_LIST="$HOST"
   for a in "${ARCHES[@]}"; do
-    TARGET_LIST="$TARGET_LIST,$a-projectsilica-silica"
+    TARGET_LIST="$TARGET_LIST,$a-projectsilica-silica,$(kernel_target "$a")"
   done
+  if [ "$ARCH" = all ]; then TARGET_LIST="$TARGET_LIST,$(kernel_target riscv64)"; fi
   cat >"$RUST_CFG" <<EOF
 change-id = "ignore"
 
@@ -153,12 +164,14 @@ extended = false
 sanitizers = false
 profiler = false
 locked-deps = true
+optimized-compiler-builtins = false
 
 [llvm]
 download-ci-llvm = false
 link-shared = true
 
 [rust]
+channel = "stable"
 omit-git-hash = false
 download-rustc = false
 lld = false
@@ -181,6 +194,12 @@ cxx = "$LLVM_PREFIX/bin/clang++"
 ar = "$LLVM_PREFIX/bin/llvm-ar"
 ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
 
+$(for a in amd64 aarch64 riscv64; do
+  # The kernel's core. Its memory routines are Rust; the bootstrap asks for a
+  # C compiler of every target all the same.
+  printf '[target.%s]\ncc = "%s"\nar = "%s"\nranlib = "%s"\n\n' "$(kernel_target "$a")" \
+    "$LLVM_PREFIX/bin/clang" "$LLVM_PREFIX/bin/llvm-ar" "$LLVM_PREFIX/bin/llvm-ranlib"
+done)
 [target.$HOST]
 llvm-config = "$LLVM_PREFIX/bin/llvm-config"
 llvm-has-rust-patches = true
@@ -188,8 +207,10 @@ EOF
 
   (
     cd "$RUST_SRC"
-    export LDFLAGS="-Wl,-rpath,$LLVM_PREFIX/lib"
-    export RUSTFLAGS="-C link-arg=-Wl,-rpath,$LLVM_PREFIX/lib"
+    # Bootstrap runs the new compiler before its sysroot is complete.
+    # Limit library discovery to that build, keeping absolute host paths
+    # out of the installed compiler's dynamic search path.
+    export LD_LIBRARY_PATH="$LLVM_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     # Bootstrap recreates stage1 on each invocation. Preserve the core-only
     # target while building the other targets with their full libraries.
     if [ "$ARCH" = all ]; then
@@ -199,7 +220,7 @@ EOF
       trap 'rm -rf "${saved:?}"' EXIT
       mv "$STAGE1/lib/rustlib/$rv" "$saved/"
     fi
-    ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test --target "$TARGET_LIST"
+    ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test src/tools/clippy --target "$TARGET_LIST"
     if [ "$ARCH" = all ]; then
       mv "$saved/$rv" "$STAGE1/lib/rustlib/"
     fi
@@ -207,11 +228,16 @@ EOF
 
   mkdir -p "$STAGE1/lib/rustlib/$HOST/bin"
   ln -sf "$LLVM_PREFIX/bin/lld" "$STAGE1/lib/rustlib/$HOST/bin/rust-lld"
+  cp -L --reflink=auto "$LLVM_PREFIX"/lib/libLLVM.so.* "$STAGE1/lib/"
+  "$STAGE1/bin/rustc" -vV
+  "$STAGE1/bin/clippy-driver" --version
 
   # The SDK's no_std binaries provide their own entry and heap. Keep their
   # aborting core, alloc and memory intrinsics separate from hosted std.
   for a in "${ARCHES[@]}"; do
-    "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding"
+    for model in static pic; do
+      "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding" "$model"
+    done
   done
 fi
 

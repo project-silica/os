@@ -178,6 +178,10 @@ for r in spec idl; do [ "$(bp "$r")" = "$(pinned "$r")" ] || bad "bootstrap: $r 
 [ "$(bp other)" = keepme ] && grep -qx '# pins' "$WS/bootstrap.pins" || bad "bootstrap: unrelated lines were not kept"
 [ -z "$(bp .github)" ] || bad "bootstrap: a line was added for a repository that had none"
 run pin.sh --check; want_ok "bootstrap check" '^PIN: CHECK OK$'
+mv "$WS/idl/.git/index" "$FX/index"
+printf broken >"$WS/idl/.git/index"
+S=$(snap); run pin.sh --check; want_err "unreadable index" 'cannot inspect idl'
+mv "$FX/index" "$WS/idl/.git/index"
 sed -i "s/^idl .*/idl $ZERO40/" "$WS/bootstrap.pins"; S=$(snap)
 run pin.sh --check; want_err "bootstrap stale" '^ERROR: pin: bootstrap.pins has idl'
 run pin.sh

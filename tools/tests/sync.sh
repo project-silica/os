@@ -140,6 +140,24 @@ run
 [ "$(errs)" = 1 ] || bad "plain directory in the way: want exactly 1 ERROR line, got $(errs): $OUT"
 [ "$(cat "$WS/.dot/notes.txt" 2>/dev/null)" = precious ] || bad "sync deleted or changed a directory that is not a clone"
 rm -rf "$WS/.dot"
+# A second writer may create files at the final name between the existence
+# check and a checkout error. Git's post-checkout hook makes that race
+# deterministic without a timer or a fake Git executable.
+mkdir "$FX/hooks"
+git config --file "$FX/home/.gitconfig" core.hooksPath "$FX/hooks"
+cat >"$FX/hooks/post-checkout" <<'HOOK'
+#!/usr/bin/env bash
+mkdir -p "$SILICA_WS/.dot"
+echo concurrent >"$SILICA_WS/.dot/notes.txt"
+exit 1
+HOOK
+chmod +x "$FX/hooks/post-checkout"
+run
+[ $RC != 0 ] || bad "checkout failed but sync succeeded"
+[ "$(cat "$WS/.dot/notes.txt" 2>/dev/null)" = concurrent ] || bad "sync discarded another writer's files after checkout failed"
+[ ! -e "$WS/.dot/.git" ] || bad "failed checkout published an incomplete work tree"
+unlink "$FX/hooks/post-checkout"
+rm -rf "$WS/.dot"
 mkdir -p "$WS/.dot"   # an empty directory is fine
 run
 [ $RC = 0 ] || bad "empty directory in the way: exit $RC, want 0: $OUT"

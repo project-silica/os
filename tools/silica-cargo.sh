@@ -50,7 +50,7 @@ if "$freestanding"; then
   root=$prefix/freestanding
   inputs=("$root/lib/rustlib/$target/lib")
   flags=("--sysroot=$root" -Cpanic=abort -Crelocation-model=static -Cforce-frame-pointers=yes
-         -Zlink-native-libraries=no -Clink-arg=--image-base=0x400000)
+         -Clink-self-contained=no -Clink-arg=--image-base=0x400000)
   if [ "$target" = aarch64-projectsilica-silica ]; then flags+=(-Clink-arg=--fix-cortex-a53-843419); fi
   printf -v CARGO_ENCODED_RUSTFLAGS '%s\037' "${flags[@]}"
   export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\037'}
