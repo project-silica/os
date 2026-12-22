@@ -1894,18 +1894,24 @@ run_faults() {
 # 250 ms or a request was lost or failed. Then the host reads the scratch
 # image: every block b must hold the words 4 << 40 | b << 16 | i (its last
 # round's), so a write the guest was told had completed and was flushed,
-# and was then lost or overtaken by an older one, fails it.
+# and was then lost or overtaken by an older one, fails it. The disk is in
+# the host's memory while the guest runs: two of the ten kills land on a
+# flush, whose answer the recovery waits for, and with the disk on the
+# host's storage that timed the host's fdatasync (262 ms on a hosted runner
+# on 2026-12-22, 4 ms on a quiet one), not Silica.
 run_recovery() {
-  local arch=$1 suite=$2 test=recovery${3:+_$3} log img serial rc scratch bad driver
+  local arch=$1 suite=$2 test=recovery${3:+_$3} log img serial rc scratch ram bad driver
   local -a disk
   log=$(logfile "$suite" "build.$test")
   img=$(build_system_image "$arch" "$log" "checks=load") || { record fail "$suite" "$test" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$test")
   scratch=$(dirname "$serial")/$test.scratch.img
-  rm -f "$scratch"; truncate -s 16M "$scratch" || { record fail "$suite" "$test" "cannot create $scratch"; return 1; }
-  disk=(--disk "$scratch"); [ "${3:-}" != nvme ] || disk=(--nvme-disk "$scratch")
+  rm -f "$scratch"
+  ram=$(mktemp -p /dev/shm silica-recovery.XXXXXX) && truncate -s 16M "$ram" || { record fail "$suite" "$test" "cannot create a disk in /dev/shm"; return 1; }
+  disk=(--disk "$ram"); [ "${3:-}" != nvme ] || disk=(--nvme-disk "$ram")
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-120}" "${disk[@]}" >"$serial.qemu" 2>&1
   rc=$?
+  mv "$ram" "$scratch" || { rm -f "$ram"; record fail "$suite" "$test" "cannot keep the disk as $scratch"; return 1; }
   if [ $rc != 0 ] || ! serial_has "$serial" -x 'BLKLOAD OK'; then
     record fail "$suite" "$test" "$(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (exit status $rc; serial: $serial)"; return 1
   fi
@@ -3693,7 +3699,10 @@ run_nvme_admin_missed() {
 # registering and withdrawing memory 5000 times, and breaking its ring with
 # 32 requests on the device. Each must fail; and the kernel must never have
 # refused the disk a DMA write (the memory of the broken ring's requests
-# was not pulled from under the device).
+# was not pulled from under the device). The run ends at init's verdict, said
+# once every service's text is on the console: its word that blkcheck ended
+# may come before blkcheck's own last lines, each program's text reaching the
+# log service on its own.
 run_hostile_clients() {
   local arch=$1 suite=$2 log img serial rc text name port
   log=$(logfile "$suite" build.hostile_clients)
@@ -3702,7 +3711,7 @@ run_hostile_clients() {
   port=${serial%.log}.port
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-90}" --no-exit-device \
     --device VGA --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --console-port "$port" \
-    --until '^init: blkcheck (passed|ended with status)' >"$serial.qemu" 2>&1
+    --until '^(BOOT OK$|ERROR: init: )' >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
   for name in device_manager_bounded dma_churn broken_ring_in_flight takeover_input takeover_port takeover_display; do

@@ -103,6 +103,8 @@ new_run() { # private per-run directory
   find "$OUTBASE/runs" -mindepth 1 -maxdepth 1 -mmin +360 \
     -exec sh -c 'chmod -R u+rwx "$@" 2>/dev/null; rm -rf "$@"' sh {} + 2>/dev/null
   find "$TMPDIR" -maxdepth 1 -name 'silica-patch.*.toml' -mmin +60 -delete 2>/dev/null || true
+  # The disk of a recovery check that was killed (tests.sh: run_recovery).
+  find /dev/shm -maxdepth 1 -name 'silica-recovery.*' -mmin +60 -delete 2>/dev/null || true
   RUN=$(mktemp -d "$OUTBASE/runs/$TOOL_NAME.$(date +%Y%m%dT%H%M%S).XXXX") || die "cannot create a run under $OUTBASE/runs"
   case "$TOOL_NAME" in
     test)
