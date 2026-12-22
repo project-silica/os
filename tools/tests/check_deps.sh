@@ -83,6 +83,9 @@ idlc = { git = \"$ORG/idl\" }"
 mkcrate "$WS/kernel/kernel-core" kernel-core
 mkcrate "$WS/kernel/libsys" libsys "[dependencies]
 kernel-core = { path = \"../kernel-core\" }"
+mkcrate "$WS/kernel/accel" silica-accel "[dependencies]
+kernel-core = { path = \"../kernel-core\" }"
+mkcrate "$WS/kernel/boot" boot
 mkdir -p "$WS/kernel/vendor/junk"
 mk system system "libsys = { git = \"$ORG/kernel\" }
 idlc = { git = \"$ORG/idl.git\", branch = \"main\" }
@@ -149,6 +152,26 @@ allowed "system on libsys by path" system "libsys3 = { package = \"libsys\", pat
 violation "system on kernel-core by path" system "kc = { package = \"kernel-core\", path = \"../kernel/kernel-core\" }" 'system.*kernel/kernel-core'
 violation "idl on kernel by path" idl "libsys = { path = \"../kernel/libsys\" }" 'idl.*kernel/libsys'
 violation "renamed dependency is judged by its package" system "lib2 = { package = \"kernel-core\", git = \"$ORG/kernel\" }" 'system.*kernel/kernel-core'
+
+# The processor's instructions are for programs: any may use the crate that
+# holds them, and nothing the kernel's repository builds may reach it, itself
+# or through a crate beside it, in any kind of dependency.
+allowed "system on silica-accel by path" system "silica-accel = { path = \"../kernel/accel\" }"
+allowed "drivers on silica-accel" drivers "silica-accel = { git = \"$ORG/kernel\" }"
+violation "kernel on silica-accel" kernel "silica-accel = { path = \"accel\" }" 'kernel/kernel.*silica-accel'
+violation "kernel on silica-accel by another name" kernel "fast = { package = \"silica-accel\", path = \"accel\", optional = true }" 'kernel/kernel.*silica-accel'
+violation "kernel on silica-accel to build" kernel "
+[target.'cfg(unix)'.build-dependencies]
+silica-accel = { path = \"accel\" }" 'kernel/kernel.*silica-accel'
+for via in libsys boot; do # one the kernel links, and one nothing else here does
+  cp "$WS/kernel/$via/Cargo.toml" "$FX/$via.toml"
+  mkcrate "$WS/kernel/$via" "$via" "[dependencies]
+silica-accel = { path = \"../accel\" }"
+  run
+  [ $RC = 1 ] && [ "$(errs)" = 1 ] && grep "^ERROR:.*kernel/$via.*silica-accel" <<<"$OUT" >/dev/null ||
+    bad "silica-accel through $via: want 1 ERROR naming both, exit 1, got exit $RC: $OUT"
+  cp "$FX/$via.toml" "$WS/kernel/$via/Cargo.toml"
+done
 
 # ---- 3. kinds and spellings --------------------------------------------------
 violation "build-dependency" system "

@@ -3,7 +3,11 @@
 #   check-deps.sh
 # idl depends on nothing; kernel only on idl; os (the integration repository)
 # on any; every other repository only on idl and the kernel's interface
-# crates (libsys, silica-formats); nothing depends on os or workshop. Code of another repository is named by a path
+# crates (libsys, silica-formats, silica-accel); nothing depends on os or
+# workshop. silica-accel holds the processor's instructions, for programs: no
+# other crate of the kernel's repository may name it. They reach only each
+# other and idl, and every manifest is read, so none of its `unsafe` can come
+# into the kernel or the loader. Code of another repository is named by a path
 # into its checkout beside this one (the workshop layout is the build
 # layout: a git URL cannot be resolved offline even when it is overridden),
 # or by the git URL of the published repository; either way the direction
@@ -47,7 +51,7 @@ allowed() { # allowed <from repo> <to repo> <crate>
     # protocols with the system's own crates.
     os:*) return 0 ;;
     *:idl) return 0 ;;
-    *:kernel) [ "$3" = libsys ] || [ "$3" = silica-formats ] ;;
+    *:kernel) case "$3" in libsys | silica-formats | silica-accel) ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
 }
@@ -67,6 +71,10 @@ check_manifest() { # check_manifest <repo> <dir> <manifest> <root|nested>; adds 
   SEEN+=$'\n'$(jq -r '.packages[].manifest_path' <<<"$meta")$'\n'
   local pkg dep src path to
   while IFS=$'\t' read -r pkg dep src path; do
+    if [ "$r" = kernel ] && [ "$dep" = silica-accel ]; then
+      bad "$r/$pkg depends on silica-accel, which is for programs only (not allowed: tools/check-deps.sh)"
+      continue
+    fi
     if [ "$path" != - ]; then
       path=$(realdir "$path" || echo "$path")
       case "$path/" in

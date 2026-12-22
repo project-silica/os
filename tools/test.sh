@@ -292,8 +292,8 @@ suite_arch_boundary() {
     while IFS= read -r f; do
       [ -n "$f" ] && bad="$bad kernel/$f"
     done < <(cd "$dir" && git ls-files --cached --others --exclude-standard \
-      kernel-core/src abi/src formats/src 2>/dev/null | grep -E '\.rs$' |
-      grep -vE '^formats/src/elf\.rs$' |
+      kernel-core/src abi/src formats/src accel/src 2>/dev/null | grep -E '\.rs$' |
+      grep -vE '^formats/src/elf\.rs$|^accel/src/arch/' |
       xargs -r grep -lE 'target_arch' -- 2>/dev/null)
   fi
   dir=$(checkout_of idl)
