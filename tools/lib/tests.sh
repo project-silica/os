@@ -3607,51 +3607,57 @@ CHECKS
   return 1
 }
 
-# run_systest <arch> <suite>: the tests of what programs do to each other
-# (root task: the system repository's systest) on eight processors. Each
+# run_systest <arch> <suite> [<label> <model> <features>]: the tests of what
+# programs do to each other (root task: the system repository's systest) on
+# eight processors. Each
 # `TEST <name> PASS` line is one result; an `ERROR: systest: <name>: ...`
 # line is that test's failure; a run that does not end with SYSTEST OK and
-# status 0 is a failure of its own.
+# status 0 is a failure of its own. With a label, on an emulated processor of
+# that model, where programs must find just those features in use: one that
+# lacks an instruction runs the portable code in its place.
 run_systest() {
-  local arch=$1 suite=$2 log img serial rc l name expected=""
+  local arch=$1 suite=$2 label=${3:-} model=${4:-} features=${5:-} log img serial rc l name expected="" sfx=${3:+.$3}
   local -A seen=()
   local plan='^systest: ([0-9]+) processors, ([1-9][0-9]*) tests$'
   local passed='^TEST ([^[:space:]]+) PASS( \([0-9]+ ms\))?$'
-  log=$(logfile "$suite" build.systest)
-  img=$(build_system_image "$arch" "$log" "" systest) || { record fail "$suite" systest "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" systest)
+  log=$(logfile "$suite" "build.systest$sfx")
+  img=$(build_system_image "$arch" "$log" "" systest) || { record fail "$suite" "systest$sfx" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" "systest$sfx")
   # A hang is a minute without a line (systest says every 10 s that it still
   # waits, and fails a program itself at its limits, which follow the
   # machine's pace); the total is only a backstop.
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 8 --timeout "${SILICA_SYSTEST_TIMEOUT:-3600}" --quiet 60 >"$serial.qemu" 2>&1
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 8 ${model:+--cpu "$model"} --timeout "${SILICA_SYSTEST_TIMEOUT:-3600}" --quiet 60 >"$serial.qemu" 2>&1
   rc=$?
   while IFS= read -r l; do
     if [[ "$l" =~ $plan ]]; then
       expected=${BASH_REMATCH[2]}
-      if [ "${BASH_REMATCH[1]}" != 8 ]; then record fail "$suite" systest "guest did not start eight processors (serial: $serial)"; fi
+      if [ "${BASH_REMATCH[1]}" != 8 ]; then record fail "$suite" "systest$sfx" "guest did not start eight processors (serial: $serial)"; fi
       continue
     fi
     if [[ "$l" =~ $passed ]]; then
       name=${BASH_REMATCH[1]}
       if [ -n "${seen[$name]:-}" ]; then
-        record fail "$suite" "$name" "duplicate result (serial: $serial)"
+        record fail "$suite" "$name$sfx" "duplicate result (serial: $serial)"
       else
         seen[$name]=1
-        record pass "$suite" "$name"
+        record pass "$suite" "$name$sfx"
       fi
       continue
     fi
     case "$l" in
-      "TEST "*) record fail "$suite" systest "malformed result: $l (serial: $serial)" ;;
-      "ERROR: systest: "*": "*) name=${l#ERROR: systest: }; record fail "$suite" "${name%%: *}" "${name#*: } (serial: $serial)" ;;
+      "TEST "*) record fail "$suite" "systest$sfx" "malformed result: $l (serial: $serial)" ;;
+      "ERROR: systest: "*": "*) name=${l#ERROR: systest: }; record fail "$suite" "${name%%: *}$sfx" "${name#*: } (serial: $serial)" ;;
     esac
   done < <(tr -d '\r' <"$serial")
   if [ $rc = 0 ] && serial_has "$serial" -x 'SYSTEST OK'; then
+    if [ -n "$features" ] && ! serial_has "$serial" -xF "systest: in use: $features"; then
+      record fail "$suite" "systest$sfx" "programs on $model do not use just $features (serial: $serial)"; return 1
+    fi
     [ "${#seen[@]}" = "$expected" ] && return 0
-    record fail "$suite" systest "guest announced ${expected:-no} tests and reported ${#seen[@]} distinct passes (serial: $serial)"; return 1
+    record fail "$suite" "systest$sfx" "guest announced ${expected:-no} tests and reported ${#seen[@]} distinct passes (serial: $serial)"; return 1
   fi
   [ -x "$TOOLS/symbolize.sh" ] && "$TOOLS/symbolize.sh" --arch "$arch" "$serial" >"$serial.symbolized" 2>&1
-  record fail "$suite" systest "the run did not end with SYSTEST OK: $(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (exit status $rc; serial: $serial)"
+  record fail "$suite" "systest$sfx" "the run did not end with SYSTEST OK: $(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (exit status $rc; serial: $serial)"
   return 1
 }
 

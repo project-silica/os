@@ -22,8 +22,8 @@
 #   --plan   runs nothing: what would run, how long it took the last time
 #            and which of its inputs changed
 #   --guest  always runs the named guest test (repeatable). With --arch all,
-#            also run the aarch64 kernel cases in its manifest, hosted and
-#            toolchain. Use hosted_aarch64 or toolchain_aarch64 for Arm alone.
+#            also run the aarch64 kernel cases in its manifest, hosted,
+#            systest and toolchain. Use hosted_aarch64 or toolchain_aarch64 for Arm alone.
 #            Names include kernel tests and the system image's (SYSTEM_TESTS below,
 #            faults or a reported fault case, svcload and systest; panic_backtrace, null_object_faults
 #            and panic_screen)
@@ -552,6 +552,23 @@ EOF
   fi
 }
 
+# suite_systest [name]: the tests between programs, on this machine's
+# processor and on emulated ones that lack an instruction programs use where
+# it is (silica_accel): SHA-NI, then the carry-less multiply of the CRC-32.
+# With a name (systest.no_sha), that one alone.
+suite_systest() {
+  local only=${1:-} label model features
+  gin amd64 system
+  [ -n "$only" ] && [ "$only" != systest ] || unit any systest.amd64/systest "${GIN[@]}" -- run_systest amd64 systest.amd64
+  while IFS='|' read -r label model features; do
+    [ -z "$only" ] || [ "$only" = "systest.$label" ] || continue
+    unit any "systest.amd64/$label" "${GIN[@]}" -- run_systest amd64 systest.amd64 "$label" "$model" "$features"
+  done <<EOF
+no_sha|max,-sha-ni|Features(2)
+no_clmul|max,-pclmulqdq|Features(1)
+EOF
+}
+
 suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [name]: that one alone
   local only=${1:-} c m phase
   gin amd64
@@ -1040,7 +1057,7 @@ guests() {
         system_test watchdog
         system_test idle
         system_test http_restart
-        unit any systest.amd64/systest "${GIN[@]}" -- run_systest amd64 systest.amd64
+        suite_systest
       fi
     fi
   fi
@@ -1092,11 +1109,17 @@ if [ "${#guests[@]}" -gt 0 ]; then
         done
       fi
       # The system image's own tests, by name.
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
-          elif [ "$guest" = systest ]; then
-            [ "$PHASE" = rest ] && { gin amd64 system; unit any systest.amd64/systest "${GIN[@]}" -- run_systest amd64 systest.amd64; }
+          elif [[ $guest == systest* ]]; then
+            if [ "$PHASE" = rest ]; then
+              suite_systest "$guest"
+              if [ "$guest" = systest ] && [ "$arch_scope" = all ]; then
+                gin aarch64 system
+                unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
+              fi
+            fi
           elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
             system_test "${guest%_aarch64}" aarch64
           else
