@@ -8,12 +8,12 @@ commit = "cf0eb07db34f495f898f335779b084be13564713"
 [repos.kernel]
 url = "https://github.com/project-silica/kernel"
 milestone = 0
-commit = "233595a316abbb0e718c1d0e7248b36905f10323"
+commit = "f1426364fa5964df7186d1f9aef71d799dc4379c"
 
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "51193b47acdec1167ca9623e8c33cc6b6ee2a5eb"
+commit = "e7d3b947959932b6e86543d451c94f087783502a"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
