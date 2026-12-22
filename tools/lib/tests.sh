@@ -3699,7 +3699,10 @@ run_nvme_admin_missed() {
 # registering and withdrawing memory 5000 times, and breaking its ring with
 # 32 requests on the device. Each must fail; and the kernel must never have
 # refused the disk a DMA write (the memory of the broken ring's requests
-# was not pulled from under the device).
+# was not pulled from under the device). The run ends at init's verdict, said
+# once every service's text is on the console: its word that blkcheck ended
+# may come before blkcheck's own last lines, each program's text reaching the
+# log service on its own.
 run_hostile_clients() {
   local arch=$1 suite=$2 log img serial rc text name port
   log=$(logfile "$suite" build.hostile_clients)
@@ -3708,7 +3711,7 @@ run_hostile_clients() {
   port=${serial%.log}.port
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-90}" --no-exit-device \
     --device VGA --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --console-port "$port" \
-    --until '^init: blkcheck (passed|ended with status)' >"$serial.qemu" 2>&1
+    --until '^(BOOT OK$|ERROR: init: )' >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
   for name in device_manager_bounded dma_churn broken_ring_in_flight takeover_input takeover_port takeover_display; do
