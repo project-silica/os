@@ -1,5 +1,5 @@
 //! A hostile host on the guest's link, for the interop test:
-//! `nethostile <relay> <guest address> <host address> <arp|synflood|timewait|shutwindow|crosslisten>`.
+//! `nethostile <relay> <guest address> <host address> <arp|synflood|returning|timewait|shutwindow|crosslisten>`.
 //!
 //! The host is the guest's router on a tap interface of the test's own.
 //! This program forges frames for that link and hands each to `<relay>`, a
@@ -19,6 +19,11 @@
 //!   evicts an unfinished handshake for the host's SYN must give the SYN
 //!   that place at once, as the first connection is asked for only once.
 //!
+//! - `returning`: the host connects, the guest answers and closes first, and
+//!   after the same flood the host comes back from the port it had. A guest
+//!   that gives new peers the place of an unfinished handshake, and none to
+//!   one whose last connection is still in TIME-WAIT, lets a flood shut out
+//!   whoever was there in the last minute.
 //! - `timewait`: 400 short connections in a row, each answered and closed
 //!   by the guest first, so each stays in TIME-WAIT there for a minute. A
 //!   guest whose TIME-WAIT holds places in its table of live connections
@@ -35,7 +40,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
-use std::process::exit;
+use std::process::{Command, Stdio, exit};
 use std::time::{Duration, Instant};
 
 /// Frames go to the relay, which puts each on the link.
@@ -190,6 +195,46 @@ fn answer_once(guest: Ipv4Addr) -> Result<(), String> {
     }
 }
 
+/// 300 SYNs to port 80 from addresses on the link that do not exist, each
+/// `round` from ports and hardware addresses of its own.
+fn flood(link: &Link, guest_mac: Mac, host: Ipv4Addr, guest: Ipv4Addr, round: u8) {
+    let [a0, a1, a2, _] = host.octets();
+    for i in 0..300u32 {
+        let src = Ipv4Addr::new(a0, a1, a2, 100 + (i % 150) as u8);
+        let src_mac: Mac = [0x02, 0x5f, round, 0, (i >> 8) as u8, i as u8];
+        let port = 20_000 + round as u16 * 1_000 + i as u16;
+        let packet = syn(src, port, guest, 80, i.wrapping_mul(2_654_435_761));
+        link.send(&ether(guest_mac, src_mac, 0x0800, &packet));
+    }
+}
+
+/// One answer from the guest over a connection from the host's port `port`,
+/// closed by the guest first. (socat, which the test has already: the
+/// standard library's sockets cannot be given a port to connect from.)
+fn answer_from(host: Ipv4Addr, port: u16, guest: Ipv4Addr) -> Result<(), String> {
+    let mut child = Command::new("socat")
+        .args(["-t0.1", "-"])
+        .arg(format!(
+            "TCP4:{guest}:80,bind={host}:{port},reuseaddr,connect-timeout=5"
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("socat did not start: {e}"))?;
+    // (Its input stays open until it ends: it would close this side first.)
+    let mut to = child.stdin.take();
+    if let Some(to) = to.as_mut() {
+        let _ = to.write_all(b"GET /1000 HTTP/1.1\r\nHost: guest\r\nConnection: close\r\n\r\n");
+    }
+    let done = child.wait_with_output().map_err(|e| format!("socat: {e}"))?;
+    drop(to);
+    match done.stdout.starts_with(b"HTTP/1.1 200") {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&done.stderr).trim().to_string()),
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (Some(relay), Some(guest), Some(host), Some(case)) = (
@@ -199,7 +244,7 @@ fn main() {
         a.get(4),
     ) else {
         eprintln!(
-            "usage: nethostile <relay address:port> <guest address> <host address> <arp|synflood|timewait|shutwindow|crosslisten>"
+            "usage: nethostile <relay address:port> <guest address> <host address> <arp|synflood|returning|timewait|shutwindow|crosslisten>"
         );
         exit(2);
     };
@@ -236,13 +281,7 @@ fn main() {
             }
         }
         "synflood" => {
-            let [a0, a1, a2, _] = host.octets();
-            for i in 0..300u32 {
-                let src = Ipv4Addr::new(a0, a1, a2, 100 + (i % 150) as u8);
-                let src_mac: Mac = [0x02, 0x5f, 0, 0, (i >> 8) as u8, i as u8];
-                let packet = syn(src, 20_000 + i as u16, guest, 80, i.wrapping_mul(2_654_435_761));
-                link.send(&ether(guest_mac, src_mac, 0x0800, &packet));
-            }
+            flood(&link, guest_mac, host, guest, 0);
             std::thread::sleep(Duration::from_millis(100));
             // The host's first connection is taken, not refused: the flood
             // has every place httpd paid for, so a guest that resets the
@@ -258,6 +297,19 @@ fn main() {
             if let Err(e) = answer(guest, Duration::from_secs(5)) {
                 fail(format!(
                     "after 300 SYNs from addresses that never answer, the guest does not take the host's connection: {e}"
+                ));
+            }
+        }
+        "returning" => {
+            let port = 45_000 + (std::process::id() % 5_000) as u16;
+            if let Err(e) = answer_from(host, port, guest) {
+                fail(format!("the first connection from port {port} was not answered: {e}"));
+            }
+            flood(&link, guest_mac, host, guest, 2);
+            std::thread::sleep(Duration::from_millis(100));
+            if let Err(e) = answer_from(host, port, guest) {
+                fail(format!(
+                    "after 300 SYNs from addresses that never answer, the guest refuses the host coming back from port {port}: {e}"
                 ));
             }
         }
@@ -317,7 +369,6 @@ fn main() {
             // flood, then the host's ACK. A guest that keeps unfinished
             // handshakes in one pool for every listener gives the place
             // of 22's to the flood, and answers the ACK with a reset.
-            let [a0, a1, a2, _] = host.octets();
             let other = std::thread::spawn(move || -> Result<(), String> {
                 let mut s = TcpStream::connect_timeout(&SocketAddr::from((guest, 22)), Duration::from_secs(5))
                     .map_err(|e| format!("connect: {e}"))?;
@@ -329,23 +380,14 @@ fn main() {
                 }
             });
             std::thread::sleep(Duration::from_millis(20));
-            for i in 0..300u32 {
-                let src = Ipv4Addr::new(a0, a1, a2, 100 + (i % 150) as u8);
-                let src_mac: Mac = [0x02, 0x5f, 1, 0, (i >> 8) as u8, i as u8];
-                link.send(&ether(
-                    guest_mac,
-                    src_mac,
-                    0x0800,
-                    &syn(src, 30_000 + i as u16, guest, 80, i.wrapping_mul(2_654_435_761)),
-                ));
-            }
+            flood(&link, guest_mac, host, guest, 1);
             if let Err(e) = other.join().unwrap_or_else(|_| Err("panicked".into())) {
                 fail(format!(
                     "a handshake with port 22 under way while 300 SYNs that never finish arrived for port 80 was lost to them: {e}"
                 ));
             }
         }
-        _ => fail("no such case (arp, synflood, timewait, shutwindow, crosslisten)".into()),
+        _ => fail("no such case (arp, synflood, returning, timewait, shutwindow, crosslisten)".into()),
     }
     println!("nethostile: {case}: ok");
 }
