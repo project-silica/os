@@ -60,8 +60,9 @@ EOF
 #   sub_*     TEST <n>x PASS (a name that only extends the asked one)
 cat >"$OS/tools/qemu.sh" <<EOF
 #!/bin/bash
-serial="" img="" cpus=1
+serial="" img="" cpus=1 arch=""
 while [ \$# -gt 0 ]; do case "\$1" in
+  --arch) arch=\$2; shift 2 ;;
   --serial) serial=\$2; shift 2 ;;
   --image) img=\$2; shift 2 ;;
   --smp) cpus=\$2; shift 2 ;;
@@ -70,9 +71,18 @@ esac; done
 cmd=\$(awk -F'\t' '\$1 == "SILICA/CMDLINE.TXT" { print \$2 }' "\$img" 2>/dev/null)
 echo "\$cmd" >>"$FX/cmdlines.log"
 name=""; for w in \$cmd; do case "\$w" in test=*) name=\${w#test=} ;; esac; done
+if [ -f "$FX/short-boot" ]; then cpus=\$(cat "$FX/short-boot"); fi
+boot() {
+  local prefix="loader 1 us, kernel 2 us, "
+  [ "\$arch" = aarch64 ] && prefix=""
+  printf 'kernel: boot: %s%s processors started in 1 us\r\n' "\$prefix" "\$cpus"
+}
+{
+  if [ "\$cpus" = duplicate ]; then cpus=8; boot; fi
+  if [ "\$cpus" != missing ]; then boot; fi
+} >"\$serial"
 if [ -z "\$name" ]; then
-  if [ -f "$FX/short-boot" ]; then cpus=\$(cat "$FX/short-boot"); fi
-  printf 'kernel: boot: loader 1 us, kernel 2 us, %s processors started in 1 us\r\nBOOT OK\r\n' "\$cpus" >"\$serial"
+  printf 'BOOT OK\r\n' >>"\$serial"
   exit 0
 fi
 case "\$name" in
@@ -84,7 +94,7 @@ case "\$name" in
   hang_*) printf 'booting\r\n' >"\$serial"; echo "ERROR: qemu: amd64: timeout after 1s (serial: \$serial)"; exit 124 ;;
   sub_*) printf 'TEST %sx PASS\r\n' "\$name" >"\$serial"; exit 0 ;;
 esac
-printf 'TEST %s PASS\r\n' "\$name" >"\$serial"; exit 0
+printf 'TEST %s PASS\r\n' "\$name" >>"\$serial"; exit 0
 EOF
 chmod +x "$OS/tools/qemu.sh"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
@@ -170,6 +180,24 @@ echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-amd64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
+# A guest can report success with fewer workers (for example a two-way
+# fallback for a cross-processor flood). Verify the machine independently.
+for arch in amd64 aarch64; do
+  probe=parallel_$arch
+  echo "$probe smp=8 quiet" >>"$K/tests/inos-$arch.txt"
+  for count in 7 missing duplicate 8; do
+    echo "$count" >"$FX/short-boot"
+    run --fresh --arch all --guest "$probe"
+    if [ "$count" = 8 ]; then
+      [ "$RC" = 0 ] && [ "$(status "$probe")" = pass ] || bad "$arch rejected a complete eight-way run: $OUT"
+    else
+      [ "$RC" != 0 ] && [ "$(status "$probe")" = fail ] &&
+        [[ $(reason "$probe") == *"processor count"*"expected 8"* ]] ||
+        bad "$arch accepted processor count '$count' as an eight-way run or lost its reason: $OUT"
+    fi
+  done
+  rm "$FX/short-boot"
+done
 run --arch all --guest ok_full --guest ok_arm
 grep -q $'pass\tinos.amd64\tok_full' "$RES" || bad "named amd64 test omitted"
 grep -q $'pass\tinos.aarch64\tok_arm' "$RES" || bad "named Arm test omitted"

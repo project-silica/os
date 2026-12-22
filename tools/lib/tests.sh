@@ -140,19 +140,23 @@ run_inos() {
   rc=$?
   local lines npass nfail nother why
   lines=$(tr -d '\r' <"$serial" 2>/dev/null)
-  if [ "$name" = boot_ok ]; then
-    if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$lines"; then
-      if [[ $label =~ ^boot_ok\.smp([0-9]+)\.mem[0-9]+$ ]]; then
-        local requested=${BASH_REMATCH[1]} started
-        started=$(sed -nE 's/^kernel: boot: .*, ([0-9]+) processors started in [0-9]+ us$/\1/p' <<<"$lines" | paste -sd, -)
-        if [ "$started" != "$requested" ]; then
-          record fail "$suite" "$label" "kernel processor count ${started:-missing}, expected $requested (serial: $serial)"
-          return 1
-        fi
+  # Firmware can advertise a processor that never comes online. Even a
+  # successful test then exercised a different machine. Check the actual
+  # launch arguments, including named cases without a shape in the label.
+  if [ "$rc" = 0 ]; then
+    local i requested started
+    for ((i=0; i<${#INOS_QEMU[@]}; i++)); do
+      [ "${INOS_QEMU[i]}" = --smp ] || continue
+      requested=${INOS_QEMU[i+1]}
+      started=$(sed -nE 's/^kernel: boot: (loader .*, )?([0-9]+) processors started in [0-9]+ us$/\2/p' <<<"$lines" | paste -sd, -)
+      if [ "$started" != "$requested" ]; then
+        record fail "$suite" "$label" "kernel processor count ${started:-missing}, expected $requested (serial: $serial)"
+        return 1
       fi
-      record pass "$suite" "$label"
-      return 0
-    fi
+    done
+  fi
+  if [ "$name" = boot_ok ]; then
+    if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$lines"; then record pass "$suite" "$label"; return 0; fi
   else
     npass=$(grep -cxF "TEST $name PASS" <<<"$lines")
     nfail=$(grep -cE "^TEST ${name//./\\.} FAIL( .*)?\$" <<<"$lines")
