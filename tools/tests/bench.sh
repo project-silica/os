@@ -51,7 +51,7 @@ transcript() {
     while [ $# -gt 0 ]; do printf 'BENCH %s %s %s\r\n' "$1" "$2" "$3"; shift 3; done
     echo "BENCH DONE"; } >"$f"
 }
-GOOD=(ipc_roundtrip 400 ns ctx_switch 200 ns timer_overshoot_p99 4500 ns ipc_scaling 7.5 x page_fault 505 ns null_syscall 80 ns
+GOOD=(ipc_roundtrip 400 ns ctx_switch 200 ns timer_overshoot_p99 4500 ns ipc_scaling 7.5 x page_fault 505 ns null_syscall 80 ns unmap_shared 600 ns
   ipc_roundtrip_p99 430 ns ctx_switch_p99 220 ns timer_overshoot 1200 ns ipc_cross_pairs1 950000 ops/s ipc_cross_pairs4 3900000 ops/s
   ipc_cross_scaling 3.8 x ipc_pairs1 2500000 ops/s ipc_pairs8 20000000 ops/s)
 
@@ -73,11 +73,11 @@ errs() { grep -c '^ERROR:' <<<"$OUT"; }
 
 # ---- 1. clean run passes hardware-limit gates and writes schema 3 json --------
 reset; run 2 --runs 2
-[ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "good run: exit $RC, $(errs) ERROR: $OUT"
+[ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "good run: exit $RC: $(grep "^ERROR:" <<<"$OUT"; echo "$OUT")"
 has '^bench: ipc_roundtrip: silica 400 ns' || bad "good run: ipc line wrong: $OUT"
 has '^bench: boot_userspace: silica 22 ms' || bad "good run: boot time must come from host stamps: $OUT"
 has '^bench: ipc_scaling: silica 7\.5 x' || bad "good run: ipc_scaling line wrong: $OUT"
-has '^RESULT: pass=20 fail=0 skipped=23 ' || bad "good run: RESULT wrong: $OUT"
+has '^RESULT: pass=21 fail=0 skipped=23 ' || bad "good run: RESULT wrong: $OUT"
 jq -e '.schema == 3 and .metrics.ipc_roundtrip.silica == 400 and .metrics.ipc_scaling.silica == 7.5' "$WS/target/logs/bench/results.json" >/dev/null 2>&1 ||
   bad "good run: results.json schema 3 wrong"
 

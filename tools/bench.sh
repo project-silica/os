@@ -53,6 +53,7 @@ ipc_cross_pairs4 ops/s higher none 0 2
 ipc_cross_scaling x higher min 3.5 2
 page_fault ns lower none 0 2
 null_syscall ns lower none 0 2
+unmap_shared ns lower none 0 2
 ipc_roundtrip_p99 ns lower none 0 2
 ctx_switch_p99 ns lower none 0 2
 timer_overshoot ns lower none 0 2 25
