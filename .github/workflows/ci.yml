@@ -19,6 +19,7 @@ on:
           - http_restart
           - smp_global_flood
           - smp_global_flood8
+          - syscall
           - boot_ok.smp64.mem256
           - boot_ok.smp64.mem16384
   schedule:
@@ -62,7 +63,7 @@ jobs:
           case "$GUEST" in
             http_restart)
               export SILICA_HTTP_CAPTURE="$RUNNER_TEMP/restart.pcap" SILICA_STAMP=1 ;;
-            boot_ok.smp64.mem256|boot_ok.smp64.mem16384|smp_global_flood|smp_global_flood8) export SILICA_STAMP=1 ;;
+            boot_ok.smp64.mem256|boot_ok.smp64.mem16384|smp_global_flood|smp_global_flood8|syscall) export SILICA_STAMP=1 ;;
             idle|desktop_virtio) ;;
             *) exit 2 ;;
           esac
