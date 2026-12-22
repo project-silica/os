@@ -12,7 +12,8 @@ trap 'rm -rf "$FX"' EXIT
 fails=0
 bad() { echo "ERROR: init-test: $1"; fails=$((fails + 1)); }
 
-TC=nightly-2026-10-01
+TC=1.99.0
+NIGHTLY=$(sed -n 's/^nightly *= *"\(.*\)"/\1/p' "$SRC/../manifest.toml")
 REAL_WS=${SILICA_WS:-$(cd "$SRC/../.." && pwd -P)}
 
 # ---- build a fake environment: $FX/<name>/{bin,ws,fw} ----------------------
@@ -33,11 +34,14 @@ EOF
   cat >"$e/bin/rustup" <<'EOF'
 #!/bin/bash
 # fake: rustup component list --installed --toolchain <tc>
-[ -f "$FAKE_TC_DIR/toolchain-missing" ] && exit 1
+#       rustup run silica-native rustc --version
+[ "$1" != run ] || exec cat "$FAKE_TC_DIR/silica"
+[ ! -f "$FAKE_TC_DIR/missing-$5" ] || exit 1
 cat "$FAKE_TC_DIR/components"
 EOF
   chmod +x "$e/bin/rustup"
-  printf 'rust-src-amd64\nclippy-amd64\nrustfmt-amd64\nmiri-amd64\ncargo-amd64\n' >"$e/components"
+  printf 'rust-src-amd64\nclippy-amd64\nrustfmt-amd64\nmiri-amd64\ncargo-amd64\nllvm-tools-amd64\n' >"$e/components"
+  echo "rustc $TC (0123456 2026-01-01)" >"$e/silica"
   printf '[toolchain]\nchannel = "%s"\n' "$TC" >"$e/ws/kernel/rust-toolchain.toml"
   echo "${2:-0}" >"$e/ws/MILESTONE"
   : >"$e/fw/usr/share/OVMF/OVMF_CODE_4M.fd"
@@ -116,13 +120,20 @@ mkenv no-qemu; rm -f "$FX/no-qemu/bin/qemu-system-x86_64"
 expect_one_error no-qemu qemu-system-x86_64 'QEMU'
 mkenv no-ovmf; rm -f "$FX/no-ovmf/fw/usr/share/OVMF/OVMF_CODE_4M.fd"
 expect_one_error no-ovmf OVMF 'edk2-ovmf'
-mkenv no-toolchain; touch "$FX/no-toolchain/toolchain-missing"
+mkenv no-toolchain; touch "$FX/no-toolchain/missing-$TC"
 expect_one_error no-toolchain "$TC" "rustup toolchain install $TC"
+mkenv no-nightly; touch "$FX/no-nightly/missing-$NIGHTLY"
+expect_one_error no-nightly "$NIGHTLY" "rustup toolchain install $NIGHTLY"
+mkenv no-silica; rm "$FX/no-silica/silica"
+expect_one_error no-silica "Silica's compiler is not $TC: .*No such file" 'tools/toolchain.sh'
+mkenv old-silica; echo 'rustc 1.98.0-dev' >"$FX/old-silica/silica"
+expect_one_error old-silica 'rustc 1.98.0-dev' 'tools/toolchain.sh'
 mkenv no-pin; : >"$FX/no-pin/ws/kernel/rust-toolchain.toml"
 expect_one_error no-pin 'pinned toolchain' 'sync.sh'
-for c in rust-src clippy rustfmt miri; do
+for c in clippy:$TC rustfmt:$TC llvm-tools:$TC rust-src:$NIGHTLY miri:$NIGHTLY; do
+  want=${c#*:} c=${c%%:*}
   mkenv "no-$c"; grep -v "^$c" "$FX/no-$c/components" >"$FX/no-$c/c2" && mv "$FX/no-$c/c2" "$FX/no-$c/components"
-  expect_one_error "no-$c" "component $c" "rustup component add $c --toolchain $TC"
+  expect_one_error "no-$c" "component $c" "rustup component add $c --toolchain $want"
 done
 mkenv no-repo; rm -rf "$FX/no-repo/ws/os/.git"
 expect_one_error no-repo 'repository os' 'sync.sh'

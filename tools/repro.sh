@@ -8,9 +8,8 @@
 # from its own copy of the kernel and os checkouts (tracked files and files not
 # ignored, so uncommitted work is checked too) in a different directory with its
 # own build cache, and compares the artifacts byte for byte in the order kernel
-# (kernel.elf), loader (BOOTX64.EFI), disk image (disk.img). The directory a
-# build ran in must not show in its output, so every build remaps the paths of
-# its copies, its caches and the workshop (--remap-path-prefix).
+# (kernel.elf), loader (BOOTX64.EFI), disk image (disk.img). The builds are
+# those of every image (lib/build.sh, lib/rustc.sh), with nothing added.
 # Prints one line per artifact and a final "REPRO: OK". On the first artifact
 # that differs, or a build that fails, prints one "ERROR: repro: ..." line and
 # "REPRO: FAILED", and keeps both copies of a differing artifact under
@@ -49,7 +48,7 @@ copy_tree() { # copy_tree <checkout> <dir>: the working tree without ignored fil
 
 # build <n> <dir-name>: builds in $RUN/<dir-name> and keeps the artifacts in $RUN/out<n>.
 build() (
-  local n=$1 base=$RUN/$2 sysroot flags p r
+  local n=$1 base=$RUN/$2 p r
   # These cold builds have no later cache consumer. Removing the run
   # reclaims their caches as well as their source copies.
   OUTBASE=$base
@@ -58,19 +57,6 @@ build() (
     copy_tree "$(checkout_of "$r")" "$base/$r" || fail "build $n: cannot copy $r"
     SRC[$r]=$base/$r
   done
-  sysroot=$(cd "$base/kernel" && rustc --print sysroot 2>/dev/null)
-  # Everything that differs between the two builds is mapped to the same name.
-  # rustc uses the last matching mapping, so the broad ones come first.
-  flags="--remap-path-prefix=$WS=/silica/workshop"
-  [ -n "$sysroot" ] && flags+=" --remap-path-prefix=$sysroot=/rust"
-  for r in "${repos[@]}"; do
-    flags+=" --remap-path-prefix=$base/$r=/silica/$r --remap-path-prefix=$(cache_of "$r")=/silica/cache/$r"
-    if [ -d "$base/$r/vendor" ]; then
-      vend=$(merged_vendor "$r" 2>/dev/null || true)
-      [ -n "$vend" ] && flags+=" --remap-path-prefix=$vend=/silica/vendor/$r"
-    fi
-  done
-  CARGO_ENV=("RUSTFLAGS=$flags")
   p=$(build_kernel amd64 "$OUT/build$n.kernel.log") || fail "build $n: kernel: $(first_error "$OUT/build$n.kernel.log")"
   mkdir -p "$RUN/out$n"
   [ -f "$p" ] || fail "build $n: kernel.elf was not produced"

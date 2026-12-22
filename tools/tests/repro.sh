@@ -127,21 +127,13 @@ grep -q '^new.rs$' "$FX/seen.log" || bad "the build did not see an untracked, no
 grep -q 'junk.bin' "$FX/seen.log" && bad "an ignored file (target/junk.bin) was copied into the build directory"
 (cd "$K" && git checkout -q -- kernel/src/main.rs && rm -f kernel/src/new.rs)
 
-# ---- 4. paths of the copies are remapped the same way in both builds ------------------
+# ---- 4. what is compared is what ships: the build gets no flags of its own -----------
+# (lib/rustc.sh keeps the paths out of every image; tests/rustc_paths.sh.)
 run
 for s in kernel loader image; do
   for n in 1 2; do
-    fl=$(field $s $n flags); kd=$(field $s $n kernel); od=$(field $s $n os); cd_=$(field $s $n cache)
-    for d in "$kd" "$od" "$cd_" "$WS" /fake/sysroot; do
-      grep -q -- "--remap-path-prefix=$d=" <<<"$fl" || bad "$s build $n: RUSTFLAGS do not remap $d: '$fl'"
-    done
+    [ -z "$(field $s $n flags)" ] || bad "$s build $n: RUSTFLAGS no image is built with: '$(field $s $n flags)'"
   done
-  m1=$(field $s 1 flags | grep -o -- "--remap-path-prefix=$(field $s 1 kernel)=[^ ]*" | sed 's/^[^=]*=[^=]*=//')
-  m2=$(field $s 2 flags | grep -o -- "--remap-path-prefix=$(field $s 2 kernel)=[^ ]*" | sed 's/^[^=]*=[^=]*=//')
-  [ -n "$m1" ] && [ "$m1" = "$m2" ] || bad "$s: the kernel directories map to different names ('$m1' and '$m2')"
-  m1=$(field $s 1 flags | grep -o -- "--remap-path-prefix=$(field $s 1 cache)=[^ ]*" | sed 's/^[^=]*=[^=]*=//')
-  m2=$(field $s 2 flags | grep -o -- "--remap-path-prefix=$(field $s 2 cache)=[^ ]*" | sed 's/^[^=]*=[^=]*=//')
-  [ -n "$m1" ] && [ "$m1" = "$m2" ] || bad "$s: the caches map to different names ('$m1' and '$m2')"
 done
 
 # ---- 5. a differing artifact: exit 1, one ERROR naming the first one ----------------------

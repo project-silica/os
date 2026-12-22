@@ -3,6 +3,12 @@
 #
 #   CARGO_TARGET_DIR=<dir> tools/silica-cargo.sh build --target amd64-projectsilica-silica ...
 #
+# --freestanding first: a program with no C library or std (the system's own).
+# --kernel first: the kernel, which has no system below it and is built for
+# Rust's own bare-metal targets (common.sh: kernel_target). Any stable Rust
+# builds it; Silica's saves no registers on the ways into it (cpu.rs). A
+# program is built for Silica and nothing else.
+#
 # Cargo knows a compiler by its version alone, which a rebuild of ours keeps:
 # it would link what an earlier standard library and C library gave with what
 # these give. So what was built for Silica in <dir> is kept only as long as
@@ -14,8 +20,8 @@ WS=${SILICA_WS:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)}
 
 # Bind the cache to the target Cargo will actually build. Never derive a
 # removal path from an unchecked command-line argument.
-freestanding=false
-if [ "${1:-}" = --freestanding ]; then freestanding=true; shift; fi
+kind=hosted
+case "${1:-}" in --freestanding|--kernel) kind=${1#--}; shift ;; esac
 target=
 args=("$@")
 while [ "$#" -gt 0 ]; do
@@ -30,8 +36,9 @@ while [ "$#" -gt 0 ]; do
         target=${1#--target=}
       fi
       case "$target" in
-        amd64-projectsilica-silica|aarch64-projectsilica-silica) ;;
-        *) echo "error: unsupported Silica target $target" >&2; exit 2 ;;
+        amd64-projectsilica-silica|aarch64-projectsilica-silica)
+          [ "$kind" != kernel ] || { echo "error: $target is a program's target, not the kernel's" >&2; exit 2; } ;;
+        *) [ "$kind" = kernel ] || { echo "error: unsupported Silica target $target" >&2; exit 2; } ;;
       esac ;;
     --target-dir|--target-dir=*) echo "error: use CARGO_TARGET_DIR" >&2; exit 2 ;;
   esac
@@ -44,7 +51,7 @@ if [ "$target" = amd64-projectsilica-silica ]; then export NASMENV=-felf64; fi
 prefix=$(rustc +silica-native --print sysroot)
 std=$prefix/lib/rustlib/$target/lib
 sysroot=${SILICA_SYSROOT:-$WS/target/sysroot-$target}
-if "$freestanding"; then
+case "$kind" in freestanding)
   # The compiler's hosted alloc can unwind and expects a C runtime.
   # Link only the aborting libraries built with compiler-builtins-mem.
   root=$prefix/freestanding
@@ -53,20 +60,22 @@ if "$freestanding"; then
          -Clink-self-contained=no -Clink-arg=--image-base=0x400000)
   if [ "$target" = aarch64-projectsilica-silica ]; then flags+=(-Clink-arg=--fix-cortex-a53-843419); fi
   printf -v CARGO_ENCODED_RUSTFLAGS '%s\037' "${flags[@]}"
-  export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\037'}
-else
-  inputs=("$std" "$std/self-contained" "$sysroot/include" "$sysroot/lib")
-fi
+  export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\037'} ;;
+hosted) inputs=("$std" "$std/self-contained" "$sysroot/include" "$sysroot/lib") ;;
+kernel) inputs=("$std") ;;
+esac
 for d in "${inputs[@]}"; do
   [ -d "$d" ] || { echo "error: $d is missing: run os/tools/toolchain.sh" >&2; exit 1; }
 done
-# Stage 1 provides rustc. Select the workshop's pinned host Cargo explicitly
-# instead of letting rustup pick an arbitrary installed nightly.
+# Stage 1 provides rustc, of the release the workshop pins; its Cargo is that
+# release's own.
 channel=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' "$WS/system/rust-toolchain.toml")
 : "${channel:?missing workspace Cargo version}"
 export RUSTC=$prefix/bin/rustc
-# Host wrappers may inject host-only linker options (e.g. -fuse-ld=mold).
-export RUSTC_WRAPPER=""
+# No wrapper but this suite's own: one of the host's may add options for the
+# host's linker (-fuse-ld=mold).
+case "${RUSTC_WRAPPER:-}" in */tools/lib/rustc.sh) ;; *) export RUSTC_WRAPPER="" ;; esac
+export SILICA_PATHS="${SILICA_PATHS:-}"$'\n'"$(realpath "$prefix")=/silica/toolchain"$'\n'"$prefix=/silica/toolchain"
 mkdir -p "$CARGO_TARGET_DIR"
 exec 9>>"$CARGO_TARGET_DIR/.$target.lock"
 flock 9
@@ -85,5 +94,12 @@ if [ "$(cat "$built/.built-with" 2>/dev/null)" != "$id" ]; then
   rm -rf "$built"
   mkdir -p "$built"
   echo "$id" >"$built/.built-with"
+fi
+if [ "${args[0]}" = clippy ]; then
+  # A driver from the bootstrap host's nightly would load a different
+  # compiler library and interpret a different set of target triples.
+  CARGO=$(rustup which --toolchain "$channel" cargo)
+  export CARGO
+  exec "$prefix/bin/cargo-clippy" "${args[@]}"
 fi
 exec cargo "+$channel" "${args[@]}"

@@ -141,11 +141,11 @@ for arch in amd64 aarch64; do
   done
 done
 
-# 8. Verify no legacy *-silica-hosted.json target files remain.
-for legacy in "$K/targets/amd64-silica-hosted.json" "$K/targets/aarch64-silica-hosted.json"; do
-  if [ -e "$legacy" ]; then
-    fail "legacy hermit target spec still exists: $legacy"
-  fi
+# 8. Every target is one the compiler has built in (a specification of one's
+# own exists in nightly Rust only).
+for spec in "$K"/targets/*.json; do
+  [ -e "$spec" ] || [ -L "$spec" ] || continue
+  fail "target profile outside the compiler: $spec"
 done
 
 if [ "$FAIL" -ne 0 ]; then

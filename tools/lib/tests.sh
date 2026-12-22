@@ -193,7 +193,7 @@ run_inos() {
 run_panic_reset() {
   local arch=$1 suite=$2 log img serial rc rec said="" until='^kernel: end of the last boot.s record'
   log=$(logfile "$suite" build.panic_reset)
-  if [ -f "$(checkout_of system)/Cargo.toml" ] && [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
+  if [ -f "$(checkout_of system)/Cargo.toml" ] && has_userspace "$arch"; then
     said=1 until='^init: end of the last boot.s panic record'
     img=$(UNATTENDED=1 build_system_image "$arch" "$log" "checks= panic=test") || { record fail "$suite" panic_reset "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   else
@@ -1098,14 +1098,19 @@ run_toolchain() {
   strip=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/llvm-strip
   sysroot=$WS/target/sysroot-$arch-projectsilica-silica
   tsrc=$WS/mlibc/tests/silica
-  if [ ! -x "$cc" ] || [ ! -x "$cxx" ] || [ ! -d "$sysroot/lib" ] || [ ! -d "$tsrc" ]; then
-    if [ -z "${CI:-}" ]; then
-      record fail "$suite" toolchain "native Silica C/C++ toolchain or sysroot for $arch not installed (run ./tools/toolchain.sh --arch all)"
+  local required
+  for required in "$cc" "$cxx" "$readelf" "$strip"; do
+    if [ ! -x "$required" ]; then
+      record fail "$suite" toolchain "missing compiler tool $required (run ./tools/toolchain.sh --arch all)"
       return 1
     fi
-    record skip "$suite" toolchain "native Silica C/C++ toolchain or sysroot for $arch not installed"
-    return 0
-  fi
+  done
+  for required in "$sysroot/lib" "$tsrc" "$WS/llvm-project/silica/cmake/silica-$arch.cmake"; do
+    if [ ! -e "$required" ]; then
+      record fail "$suite" toolchain "missing $required (run ./bootstrap.sh --toolchain and ./tools/toolchain.sh --arch all)"
+      return 1
+    fi
+  done
 
   log=$(logfile "$suite" build.toolchain)
   : >"$log"

@@ -23,13 +23,24 @@ if [ -z "$tc" ]; then
 elif ! command -v rustup >/dev/null 2>&1; then
   :   # already reported above; the toolchain cannot be checked without rustup
 else
-  if installed=$(rustup component list --installed --toolchain "$tc" 2>/dev/null); then
-    for c in rust-src clippy rustfmt miri; do
+  has_toolchain() { # has_toolchain <toolchain> <component>...
+    local tc=$1 c installed; shift
+    if ! installed=$(rustup component list --installed --toolchain "$tc" 2>/dev/null); then
+      need "toolchain $tc is not installed" "rustup toolchain install $tc --profile minimal --component $(IFS=,; echo "$*")"; return
+    fi
+    for c in "$@"; do
       grep -q "^$c" <<<"$installed" || need "component $c missing from $tc" "rustup component add $c --toolchain $tc"
     done
-  else
-    need "toolchain $tc is not installed" "rustup toolchain install $tc --profile minimal"
-  fi
+  }
+  has_toolchain "$tc" clippy rustfmt llvm-tools
+  has_toolchain "$(nightly)" rust-src miri
+  # Silica's own compiler, of the same release: the kernel and every program
+  # are built with it.
+  silica=$(rustup run silica-native rustc --version 2>&1); silica=${silica##*$'\n'}
+  case "$silica" in
+    "rustc $tc "*) ;;
+    *) need "Silica's compiler is not $tc: ${silica:-it says nothing}" "tools/toolchain.sh --prebuilt" ;;
+  esac
 fi
 command -v "$QEMU_AMD64" >/dev/null || need "$QEMU_AMD64 is not installed" "install QEMU (qemu-system-x86 and qemu-system-gui)"
 if command -v "$QEMU_AMD64" >/dev/null && ! "$QEMU_AMD64" -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then

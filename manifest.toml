@@ -1,3 +1,10 @@
+# Miri and the sanitizers of fuzzing exist in nightly Rust only.
+nightly = "nightly-2026-11-11"
+# The compiler, C library and linker the hosted checks install: a release of
+# project-silica/toolchain, and its content.
+toolchain = "bootstrap-0d0cc328b1608666686bedc739f822685a36bc72"
+toolchain_sha256 = "be6d762bf289dafbcbb57c6e7e0386efe6747f9cc0c3d6e34c028a95c7526bba"
+
 # Pinned component revisions for the system image.
 
 [repos.idl]

@@ -73,6 +73,8 @@ num "$grace" || die "SILICA_FUZZ_GRACE must be a positive number of seconds, got
 for r in ${repos[@]+"${repos[@]}"}; do all_repos | grep -xF "$r" >/dev/null || die "unknown repo $r"; done
 [ ${#repos[@]} -gt 0 ] || mapfile -t repos < <(all_repos | awk '!s[$0]++')
 
+# libFuzzer's instrumentation and the sanitizers are nightly Rust's.
+toolchain=$(nightly); [ -z "$toolchain" ] || export RUSTUP_TOOLCHAIN=$toolchain
 FUZZ_OUT=$OUTBASE/fuzz
 COV=$FUZZ_OUT/coverage.tsv
 

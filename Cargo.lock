@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "silica-fdpass"
+version = "0.0.0"
+
+[[package]]
 name = "silica-formats"
 version = "0.0.0"
 
@@ -39,6 +43,7 @@ name = "silica-host"
 version = "0.0.0"
 dependencies = [
  "silica-crypto",
+ "silica-fdpass",
  "silica-formats",
  "silica-golden",
  "silica-idl-rt",

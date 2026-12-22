@@ -9,6 +9,7 @@
 # Usage: ./tools/toolchain.sh [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]
 #        ./tools/toolchain.sh --stop-after llvm-core|llvm   the first stages of a
 #                                   build that several machines share
+#        ./tools/toolchain.sh --prebuilt   download the published one instead
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
@@ -28,8 +29,9 @@ while [ $# -gt 0 ]; do
     --stop-after)
       STOP=${2:-}
       case "$STOP" in llvm-core|llvm) shift 2 ;; *) die "--stop-after takes llvm-core or llvm" ;; esac ;;
+    --prebuilt) [ $# = 1 ] || die "--prebuilt takes nothing else"; . "$TOOLS/lib/prebuilt.sh"; exit 0 ;;
     -h|--help)
-      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust] [--stop-after llvm-core|llvm]"
+      echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust] [--stop-after llvm-core|llvm] | --prebuilt"
       exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -62,6 +64,11 @@ JOBS=$(nproc 2>/dev/null || echo 8)
 mkdir -p "$WS/target"
 exec 8>>"$WS/target/toolchain.lock"
 flock 8
+
+# A published toolchain is never built into.
+for d in "$LLVM_PREFIX" "$WS"/target/sysroot-*-projectsilica-silica; do
+  if [ -L "$d" ]; then unlink "$d"; fi
+done
 
 [ -d "$LLVM_SRC/llvm" ] || die "missing $LLVM_SRC (clone project-silica/llvm-project)"
 [ -d "$MLIBC_SRC/tools/build-sysroot" ] || die "missing $MLIBC_SRC (clone project-silica/mlibc)"

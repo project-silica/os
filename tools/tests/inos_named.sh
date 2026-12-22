@@ -18,18 +18,19 @@ bad() { echo "ERROR: inos-named-test: $1"; fails=$((fails + 1)); }
 WS=$FX/ws
 OS=$WS/os
 K=$WS/kernel
-mkdir -p "$FX/bin" "$OS/tools/tests" "$K/targets" "$WS/spec"
+mkdir -p "$FX/bin" "$OS/tools/tests" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"
 echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"
 printf '# fake manifest: no pinned repositories\n' >"$OS/manifest.toml"
-for a in amd64 aarch64 riscv64; do echo '{}' >"$K/targets/$a-silica.json"; done
+for a in amd64 aarch64 riscv64; do mkdir -p "$K/kernel/arch/$a"; touch "$K/kernel/arch/$a/mod.rs"; done
 
 # Builds are not under test: the kernel, the loader and the image tool are
 # placeholders, appended to the real build.sh so the real build_image runs.
 cat >>"$OS/tools/lib/build.sh" <<'EOF'
 build_kernel() { local o; o=$(art_dir "$1")/kernel.elf; echo k >"$o"; echo k >"${o%.elf}.stripped"; echo "$o"; }
+build_root() { local o; o=$(art_dir "$1")/root.elf; echo r >"$o"; echo "$o"; }
 build_loader() { local o; o=$(art_dir amd64)/BOOTX64.EFI; echo l >"$o"; echo "$o"; }
 build_image_tool() {
   local o; o=$(cache_of os)/fake-silica-image; mkdir -p "$(dirname "$o")"

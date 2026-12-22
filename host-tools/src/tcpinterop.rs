@@ -27,8 +27,6 @@
 //!   the guest goes on serving (the next connection is answered).
 //! - `many`: 64 connections at once, 256 KiB each.
 
-#![feature(tcp_linger)]
-
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::process::exit;
@@ -172,7 +170,9 @@ fn case(addr: SocketAddr, name: &str) -> Result<String, String> {
                 .map_err(|e| e.to_string())?;
             let mut part = vec![0u8; 100_000];
             s.read_exact(&mut part).map_err(|e| format!("before the reset: {e}"))?;
-            s.set_linger(Some(Duration::ZERO)).map_err(|e| e.to_string())?;
+            // The host's stack answers a close with a reset, not a FIN, when
+            // bytes that came were never read.
+            s.peek(&mut [0]).map_err(|e| format!("more of the answer: {e}"))?;
             drop(s);
             get(addr, 50_000).map_err(|e| format!("after a reset: {e}"))?;
             Ok("reset 100 KB into 4 MiB; the next connection answered".into())
