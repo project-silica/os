@@ -15,6 +15,10 @@
 //! complete only when the host retransmits, up to 30 s later. That is the
 //! emulator's port forwarding, not the system under test, which never sees
 //! them. A connection made anew after a failure is opened the same way.
+//! All are open before the load runs because a driver restarted under it
+//! takes the frames in its device with it: a handshake's first packet lost
+//! so is sent again by QEMU's network only 6 s later, with every
+//! connection still to be opened waiting behind it.
 //!
 //! With `restart`, the network stack is restarted during the load: a
 //! connection that fails (reset, or closed with no answer) is made anew and
@@ -31,7 +35,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::exit;
-use std::sync::Mutex;
+use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 const SIZES: [usize; 6] = [1024, 4096, 16384, 65536, 262_144, 1_048_576];
@@ -263,6 +267,7 @@ fn main() {
     let pattern: Vec<u8> = (0..SIZES[SIZES.len() - 1]).map(|i| (i % 251) as u8).collect();
     let state = Mutex::new(State::default());
     let opening = Mutex::new(());
+    let all_open = Barrier::new(conns);
     // Anchor the monotonic intervals to the packet and serial timestamps.
     // Only Instant participates in the outage measurement.
     let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -273,7 +278,15 @@ fn main() {
             s.spawn(|| {
                 let mut c = Conn { port, stream: None };
                 let mut first = true;
+                // Each connection waits once for all the others, whether or
+                // not its first request was answered or there was one for it.
+                let (mut tried, mut waited) = (false, false);
                 loop {
+                    if tried && !waited {
+                        all_open.wait();
+                        waited = true;
+                    }
+                    tried = true;
                     // A connection's first request is made alone (QEMU's
                     // backlog of 1), the others at once.
                     let _alone = first.then(|| opening.lock().unwrap_or_else(|e| e.into_inner()));
@@ -314,6 +327,9 @@ fn main() {
                             first = true;
                         }
                     }
+                }
+                if !waited {
+                    all_open.wait();
                 }
             });
         }
