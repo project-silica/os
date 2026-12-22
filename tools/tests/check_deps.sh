@@ -254,6 +254,32 @@ done
 write idl ""; write system ""; write drivers ""
 run; [ $RC = 0 ] || bad "after the violations were removed: exit $RC: $OUT"
 
+# ---- 7. vendored crates are the published ones -------------------------------
+v=$WS/system/vendor/dep; sum=$(printf dep | sha256sum | cut -c1-64)
+lay() { # a vendored crate as cargo writes it, and the lock file naming it
+  rm -rf "$WS/system/vendor"; mkdir -p "$v/src"
+  echo 'pub fn f() {}' >"$v/src/lib.rs"; printf '[package]\nname = "dep"\nversion = "1.0.0"\n' >"$v/Cargo.toml"
+  printf '{"files":{"Cargo.toml":"%s","src/lib.rs":"%s"},"package":"%s"}' \
+    "$(sha256sum <"$v/Cargo.toml" | cut -c1-64)" "$(sha256sum <"$v/src/lib.rs" | cut -c1-64)" "$sum" >"$v/.cargo-checksum.json"
+  printf 'version = 4\n\n[[package]]\nname = "dep"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "%s"\n' \
+    "$sum" >"$WS/system/Cargo.lock"
+}
+vendored() { # vendored <what> <pattern>: one ERROR line, matching
+  run
+  [ $RC = 1 ] && [ "$(errs)" = 1 ] && grep -q "^ERROR:.*$2" <<<"$OUT" || bad "$1: want one ERROR line for /$2/, got: $OUT"
+}
+lay; run; [ $RC = 0 ] || bad "a published vendored crate: exit $RC: $OUT"
+echo '// edited' >>"$v/src/lib.rs"; vendored "an edited file" 'vendor/dep/src/lib.rs is not the published file'
+lay; rm "$v/src/lib.rs"; vendored "a missing file" 'vendor/dep/src/lib.rs is not the published file'
+lay; echo x >"$v/src/extra.rs"; vendored "an added file" 'vendor/dep/src/extra.rs is not the published file'
+lay; printf '{"files":{},"package":"%s"}' "$sum" >"$v/.cargo-checksum.json"; vendored "an emptied file list" 'vendor/dep/src/lib.rs is code in a crate that lists no files'
+echo '// a stub' >"$v/src/lib.rs"; run; [ $RC = 0 ] || bad "a stub crate: exit $RC: $OUT"
+lay; sed -i 's/,"package":"[^"]*"//' "$v/.cargo-checksum.json"; vendored "no package checksum" 'vendor/dep is not a package'
+lay; sed -i "s/$sum/$(printf other | sha256sum | cut -c1-64)/" "$v/.cargo-checksum.json"; vendored "another package's checksum" 'vendor/dep is not a package'
+lay; rm -rf "$WS/system/vendor"; sed -i /checksum/d "$WS/system/Cargo.lock"; vendored "a lock file without a checksum" 'Cargo.lock: "dep" has no checksum'
+rm -rf "$WS/system/vendor" "$WS/system/Cargo.lock"
+run; [ $RC = 0 ] || bad "after the vendored crates were removed: exit $RC: $OUT"
+
 # ---- 8. usage ----------------------------------------------------------------
 run bogus
 [ $RC = 2 ] || bad "unknown argument: exit $RC, want 2: $OUT"
