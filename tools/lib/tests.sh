@@ -2578,8 +2578,10 @@ run_interop() {
   # A hostile host on the link (host-tools' nethostile; socat, as root, puts
   # each datagram it sends on the tap as a frame): ARP packets naming the
   # router at another hardware address, then 300 SYNs from addresses that
-  # never finish the handshake, then 400 short connections the guest closes
-  # first (each in TIME-WAIT there for a minute). After each the guest must
+  # never finish the handshake, then the same flood before the host comes
+  # back from a port the guest just served it on, then 400 short connections
+  # the guest closes first (each in TIME-WAIT there for a minute). After each
+  # the guest must
   # still answer the host (before 2026-11-25 one forged ARP packet sent its
   # answers astray, the SYNs filled httpd's backlog, and TIME-WAIT held
   # places in the table of live connections).
@@ -2591,7 +2593,7 @@ run_interop() {
     sudo -n socat -u "UDP-RECV:$rport,bind=127.0.0.1" "INTERFACE:$tap" 2>>"${serial%.log}.interop" &
     relay=$!
     sleep 0.3
-    for c in arp synflood timewait shutwindow crosslisten; do
+    for c in arp synflood returning timewait shutwindow crosslisten; do
       # shutwindow: the host advertises at most 4 KiB on this route, so an
       # answer it never reads shuts its window with most of it unsent.
       [ $c != shutwindow ] || sudo -n ip route replace "$guest/32" dev "$tap" window 4096 || why=${why:-"could not clamp the route's window"}
