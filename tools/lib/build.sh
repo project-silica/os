@@ -131,7 +131,7 @@ build_wasi_programs() {
 # programs built on it. The runtime is one object, $out/silica.o, with
 # silica.h beside it. Rust's Silica platform layer and the C application
 # interface both use it. It is the staticlib linked into one relocatable
-# object whose only global symbols are the ABI (sys_*, silica_*, _start and
+# object whose only global symbols are the ABI (silica_*, _start and
 # the C library functions compilers call): the runtime's own copy of core
 # and alloc stays inside it, so it never meets the program's std. Then the
 # test programs: $out/hosted-std.elf (system/hosted/programs/hosted-std, a
@@ -150,7 +150,7 @@ build_hosted() {
   t=$out/.hosted.$BASHPID; mkdir -p "$t" || return 1
   "$bin/ld.lld" -r --whole-archive "$lib" -o "$t/whole.o" >>"$log" 2>&1 || return 1
   "$bin/llvm-objcopy" -w \
-    --keep-global-symbol='sys_*' --keep-global-symbol='silica_*' --keep-global-symbol=_start \
+    --keep-global-symbol='silica_*' --keep-global-symbol=_start \
     --keep-global-symbol=memcpy --keep-global-symbol=memmove --keep-global-symbol=memset \
     --keep-global-symbol=memcmp --keep-global-symbol=bcmp --keep-global-symbol=strlen \
     "$t/whole.o" "$t/silica.o" >>"$log" 2>&1 || return 1

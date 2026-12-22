@@ -315,88 +315,27 @@ suite_arch_boundary() {
   else record fail "$s" boundary "target_arch outside HAL/arch allowlist:$bad"; fi
 }
 
-# Zero Shadow-POSIX CI gate (spec/INVARIANTS.md §3): inspect every exported
-# `extern "C"` symbol in system/hosted/src/ (and declarations in
-# system/hosted/include/silica.h). Fails if any banned POSIX symbol appears or
-# if any exported `extern "C"` function falls outside the explicit allowlist
-# (Rust std Silica PAL `sys_*` symbols, capability-scoped `silica_*` C SDK,
-# and `strlen`).
+# The C interface is silica.h and nothing more: what system/hosted exports is
+# exactly what the header declares, and no name in it is a POSIX call that
+# carries ambient authority (spec/SPEC.md).
 suite_hosted_non_posix() {
-  local s=hosted_non_posix dir hdr sym banned="" unlisted="" count=0
+  local s=hosted_non_posix dir exported declared differ banned
   dir=$(checkout_of system)
   [ -d "$dir/hosted/src" ] || return 0
-  local banned_re='^(sys_|silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)$'
-  local -A allow=()
-  for sym in \
-    sys_exit sys_abort sys_get_errno sys_errno sys_getpid sys_getpagesize \
-    sys_available_parallelism sys_get_processor_count \
-    sys_malloc sys_alloc sys_alloc_zeroed sys_realloc sys_free sys_dealloc \
-    sys_spawn2 sys_join sys_yield sys_futex_wait sys_futex_wake \
-    sys_usleep sys_nanosleep sys_clock_gettime sys_read_entropy \
-    sys_read sys_write sys_readv sys_writev sys_lseek sys_close sys_dup sys_fsync \
-    sys_open sys_opendir sys_mkdir sys_unlink sys_rmdir sys_stat sys_lstat sys_fstat sys_getdents64 \
-    sys_socket sys_bind sys_listen sys_accept sys_connect sys_recv sys_recvfrom \
-    sys_send sys_sendto sys_shutdown sys_shutdown_socket sys_getpeername sys_getsockname \
-    sys_getsockopt sys_setsockopt sys_ioctl sys_getaddrinfo sys_freeaddrinfo \
-    sys_fcntl sys_poll sys_eventfd \
-    silica_open silica_read silica_write silica_seek silica_close silica_sync \
-    silica_truncate silica_mkdir silica_remove silica_rename silica_stat \
-    silica_next_entry silica_pipe \
-    silica_thread_start silica_thread_join silica_futex_wait silica_futex_wake \
-    silica_clock_ns silica_sleep_ns silica_random silica_alloc silica_free \
-    silica_option silica_exit \
-    strlen; do
-    allow[$sym]=1
-  done
-  while IFS= read -r sym; do
-    [ -n "$sym" ] || continue
-    count=$((count + 1))
-    if [[ $sym =~ $banned_re ]]; then
-      banned="$banned $sym"
-    elif [ -z "${allow[$sym]:-}" ]; then
-      unlisted="$unlisted $sym"
-    fi
-  done < <(cd "$dir" && own_files "$dir" | grep -E '^hosted/src/.*\.rs$' | xargs -r awk '
-    {
-      line = $0
-      sub(/\/\/.*/, "", line)
-      if (line ~ /none![[:space:]]*\{/) { in_none = 1; next }
-      if (in_none) {
-        if (line ~ /\}/) { in_none = 0; next }
-        if (line ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(/) {
-          s = line
-          sub(/^[[:space:]]*/, "", s)
-          sub(/[[:space:]]*\(.*/, "", s)
-          print s
-        }
-        next
-      }
-      if (line ~ /#\[.*no_mangle/) { want_nm = 1; next }
-      if (want_nm && line ~ /^[[:space:]]*#\[/) { next }
-      if (line ~ /pub[[:space:]]+(unsafe[[:space:]]+)?extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/ ||
-          (want_nm && line ~ /extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
-        s = line
-        sub(/.*extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+/, "", s)
-        sub(/[^A-Za-z0-9_].*/, "", s)
-        if (s != "") print s
-        want_nm = 0
-        next
-      }
-      if (line !~ /^[[:space:]]*$/) want_nm = 0
-    }
-  ' | sort -u)
-  hdr="$dir/hosted/include/silica.h"
-  if [ -f "$hdr" ]; then
-    while IFS= read -r sym; do
-      [ -n "$sym" ] && banned="$banned silica.h:$sym"
-    done < <(awk '{ sub(/\/\/.*/, ""); print }' "$hdr" | grep -oE '\b(sys_|silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)[[:space:]]*\(' | sed 's/[[:space:]]*($//' | sort -u)
-  fi
-  if [ "$count" -eq 0 ]; then
-    record fail "$s" symbols "found 0 exported extern \"C\" symbols in system/hosted/src/"
+  exported=$(cd "$dir" && own_files "$dir" | grep -E '^hosted/src/.*\.rs$' | xargs -r cat |
+    sed 's|//.*||' | grep -A2 no_mangle | grep -oE 'extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' |
+    sed -E 's/[[:space:]]*\($//; s/.*[[:space:]]//' | sort -u)
+  # Without comments, a declaration is a line with a name before "(".
+  declared=$(sed -E 's|/\*.*\*/||; /\/\*/,/\*\//d' "$dir/hosted/include/silica.h" |
+    grep -vE '^[[:space:]]*#' | grep -oE '^[A-Za-z_][^(]*\(' | sed -E 's/[[:space:]]*\($//; s/.*[^A-Za-z0-9_]//' | sort -u)
+  differ=$(comm -3 <(echo "$exported") <(echo "$declared") | tr -s '\t\n' ' ')
+  banned=$(grep -xE '(silica_)?(fork|vfork|execve|execv|execl|kill|sigaction|signal|chmod|chown|setuid|setgid|chroot|mount|umount|ptrace|mknod|symlink|link)' <<<"$declared" | tr '\n' ' ')
+  if [ -z "$exported" ]; then
+    record fail "$s" symbols "found no exported extern \"C\" function in system/hosted/src"
   elif [ -n "$banned" ]; then
-    record fail "$s" symbols "banned POSIX symbol(s) in hosted ABI:$banned"
-  elif [ -n "$unlisted" ]; then
-    record fail "$s" symbols "unlisted extern \"C\" symbol(s) outside hosted allowlist:$unlisted"
+    record fail "$s" symbols "banned POSIX function(s) in silica.h: $banned"
+  elif [ -n "$differ" ]; then
+    record fail "$s" symbols "silica.h and what system/hosted exports differ: $differ"
   else
     record pass "$s" symbols
   fi
