@@ -14,11 +14,25 @@ mkdir -p "$stage/$lib/self-contained"
 cp /bin/true "$stage/bin/rustc"
 cp /bin/true "$tmp/llvm/lld"
 ln -s "$tmp/llvm/lld" "$stage/lib/rustlib/host/bin/rust-lld"
+mkdir -p "$tmp/source/library/backtrace" "$stage/lib/rustlib"/{src,rustc-src}
+echo 'library sources' >"$tmp/source/library/Cargo.toml"
+echo 'gitdir: outside' >"$tmp/source/library/backtrace/.git"
+ln -s "$tmp/source" "$stage/lib/rustlib/src/rust"
+ln -s "$tmp/source" "$stage/lib/rustlib/rustc-src/rust"
 echo first >"$stage/$lib/libstd-test.rlib"
 echo runtime >"$stage/$lib/self-contained/libc.a"
 publish() { "$src/lib/publish-rust.sh" "$stage" "$tmp/llvm" "$tmp/installed" host amd64; }
 publish
 first=$(readlink -f "$tmp/installed/current")
+for destination in "$tmp/source" ../absent ../../outside; do
+  ln -s "$destination" "$stage/bin/extra"
+  if publish >/dev/null 2>&1; then
+    echo 'ERROR: registered a broken or external link' >&2
+    exit 1
+  fi
+  unlink "$stage/bin/extra"
+  test "$first" = "$(readlink -f "$tmp/installed/current")"
+done
 test "$(cat "$first/$lib/libstd-test.rlib")" = first
 test "$(rustup which --toolchain silica-native rustc)" -ef "$first/bin/rustc"
 echo second >"$stage/$lib/libstd-test.rlib"
@@ -53,7 +67,14 @@ unlink "$first/$lib/stale.rlib"
 test "$second" = "$(readlink -f "$tmp/installed/current")"
 mv "$stage" "$tmp/replaced"
 mv "$tmp/llvm" "$tmp/rebuilt"
+mv "$tmp/source" "$tmp/changed"
 for release in "$first" "$second"; do
+  test "$(cat "$release/lib/rustlib/src/rust/library/Cargo.toml")" = 'library sources'
+  test ! -e "$release/lib/rustlib/src/rust/library/backtrace/.git"
+  if grep -q $'\t/' "$release/SYMLINKS"; then
+    echo 'ERROR: registered a link into a mutable build or source tree' >&2
+    exit 1
+  fi
   (cd "$release" && sha256sum --quiet -c SHA256SUMS)
   "$release/lib/rustlib/host/bin/rust-lld"
 done

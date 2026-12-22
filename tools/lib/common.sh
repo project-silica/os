@@ -21,6 +21,16 @@ find_ws() { # workshop root: SILICA_WS, else the first ancestor of the tool suit
 }
 WS=$(find_ws) || die "cannot find the workshop root above $TOOLS"
 export SILICA_WS=$WS
+# The kernel, a program with no system below it, is built for Rust's own
+# bare-metal targets.
+kernel_target() {
+  case "$1" in
+    amd64) echo x86_64-unknown-none ;;
+    aarch64) echo aarch64-unknown-none-softfloat ;;
+    riscv64) echo riscv64gc-unknown-none-elf ;;
+    *) die "unsupported Silica architecture: $1" ;;
+  esac
+}
 # External tools use the backend ISA spelling for UEFI, cfg and QEMU.
 backend_arch() {
   case "$1" in
