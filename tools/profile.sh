@@ -79,7 +79,8 @@ rm -f "$out/serial" "$out/counts"
 
 if [ $kvm = 1 ]; then
   command -v perf >/dev/null || die "perf is not installed"
-  [ -w /dev/kvm ] || die "KVM is not available"
+  have_kvm || die "KVM is not available"
+  export SILICA_REQUIRE_KVM=1
   sudo -n true 2>/dev/null || die "--kvm needs passwordless sudo for perf (guest samples are privileged)"
   if [ $system = 2 ]; then
     img=$(build_system_image amd64 "$out/build.log" "checks=fsbench off=netd bench fsbench.profile=$fsprof") || die "image build failed (log: $out/build.log)"

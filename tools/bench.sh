@@ -127,7 +127,7 @@ wanted() {
 # paths (the benchmark image), the filesystem (the system image with fsbench,
 # on a data disk of its own, new each boot).
 group_of() { case "$1" in insns_*) echo counts ;; fs_*) echo fs ;; blk_*|net_*|spawn|spawn_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
-accel=tcg; [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=kvm
+accel=tcg; have_kvm && accel=kvm
 SMP=${SILICA_BENCH_SMP:-8} MEM=${SILICA_BENCH_MEM:-512}
 
 finish() {

@@ -47,6 +47,25 @@ if [ "$FAKE_MODE" = prompt ]; then
 fi
 echo "hello from the fake guest" >>"$serial"
 case "$FAKE_MODE" in
+  place:*)
+    # A thread can be visible under its creator's name before QEMU
+    # assigns its role. The first affinity change proves it was seen.
+    IFS=: read -r _ main vcpu <<<"$FAKE_MODE"
+    move_to() {
+      printf '%s' "$1" >/proc/self/comm
+      for _ in $(seq 150); do
+        if awk -v want="$2" '$1=="Cpus_allowed_list:" && $2==want {ok=1} END {exit !ok}' "/proc/$$/status"; then
+          echo "$1 $2" >>"$serial"; return
+        fi
+        sleep 0.02
+      done
+      echo "wrong placement for $1" >>"$serial"; exit 35
+    }
+    move_to worker "$main"
+    move_to "CPU 0/TCG" "$vcpu"
+    move_to "CPU 1/KVM" "$main"
+    move_to "CPU 0/KVM" "$vcpu"
+    exit 33 ;;
   exit:*) exit "${FAKE_MODE#exit:}" ;;
   silent) exit 0 ;;
   hang) echo "BdsDxe: starting Boot0001" >>"$serial"; exec sleep 300 ;;
@@ -83,6 +102,7 @@ run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, stat
   local t0=$SECONDS
   : >"$FX/argv"
   OUT=$(cd "$FX" && env -i PATH="$BIN:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
+    SILICA_NO_KVM="${NO_KVM:-}" SILICA_REQUIRE_KVM="${REQUIRE_KVM:-}" \
     SILICA_FW_ROOT="$FW" SILICA_FW_TIMEOUT="${SILICA_FW_TIMEOUT:-}" FAKE_MODE="$mode" FAKE_ARGV="$FX/argv" FAKE_PID="$FX/pid" \
     bash "$OS/tools/qemu.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
@@ -119,6 +139,44 @@ grep -qx 'hello from the fake guest' "$S" || bad "serial output not in the seria
 grep -qx stale "$S" && bad "the serial file was not truncated at start"
 [ -z "$OUT" ] || bad "success printed output: $OUT"
 grep -qx -- -qmp "$FX/argv" && bad "ordinary boot exposed QMP"
+
+# Select two CPUs available to this job, even in a sparse cpuset. Use
+# real affinity operations on the private emulator process only.
+read -r main vcpu < <(awk '/^Cpus_allowed_list:/ {
+  split($2, masks, ","); split(masks[1], first, "-"); split(masks[2], second, "-")
+  print first[1], (first[2]+0 > first[1]+0 ? first[1]+1 : second[1])
+}' /proc/self/status)
+if [ -n "$vcpu" ] && command -v taskset >/dev/null; then
+  # Force the watcher to run before the launcher's taskset. The initial
+  # mask must agree with the placement of an ordinary worker regardless
+  # of which of the two acts first.
+  ln -s "$(command -v taskset)" "$BIN/host-taskset"
+  cat >"$BIN/taskset" <<'LAUNCH'
+#!/usr/bin/env bash
+if [ "$1" = -c ] && [ "$3" != true ] && [[ $FAKE_MODE = place:* ]]; then
+  IFS=: read -r _ main _ <<<"$FAKE_MODE"
+  for _ in $(seq 150); do
+    if awk -v want="$main" '$1=="Cpus_allowed_list:" && $2==want {ok=1} END {exit !ok}' "/proc/$$/status"; then
+      echo placed >"$FAKE_PID.early"
+      break
+    fi
+    sleep 0.02
+  done
+fi
+exec host-taskset "$@"
+LAUNCH
+  chmod +x "$BIN/taskset"
+  run "place:$main:$vcpu" --image "$FX/disk.img" --serial "$S" --smp 2 --pin "$vcpu,$main" --emulator "$main"
+  [ -s "$FX/pid.early" ] || bad "the watcher did not run before the launcher"
+  expect "TCG and KVM thread affinity" 0 0
+  grep -F 'wrong placement' "$S" && bad "thread failed to move"
+  for role in "CPU 0/TCG $vcpu" "CPU 1/KVM $main" "CPU 0/KVM $vcpu"; do
+    grep -Fxq "$role" "$S" || bad "never observed $role"
+  done
+  run exit:33 --image "$FX/disk.img" --serial "$S" --pin "$vcpu,invalid" --emulator "$main"
+  expect "invalid virtual CPU placement" 2 1
+  [ ! -s "$FX/argv" ] || bad "launched a guest with an invalid CPU assignment"
+fi
 
 run exit:33 --image "$FX/disk.img" --serial "$S" --qmp
 expect "QMP without a ready file" 2 1
@@ -174,6 +232,19 @@ fi
 grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 
 # ---- default serial file, arguments handed to QEMU ----------------------------
+# A run that needs KVM must not silently substitute an emulated CPU.
+REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img"
+expect "KVM required but disabled" 2 1
+[ ! -s "$FX/argv" ] || bad "started a default machine without required KVM"
+# CPU model tests explicitly request emulation, including inside that run.
+REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img" --cpu max
+expect "explicit processor emulation" 0 0
+option_is -cpu max && option_is -machine q35 || bad "explicit CPU model did not use emulation"
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+  REQUIRE_KVM=1 run exit:33 --image "$FX/disk.img"
+  expect "KVM required" 0 0
+  option_is -cpu host && option_is -machine q35,accel=kvm,kernel-irqchip=split || bad "required KVM not passed to QEMU"
+fi
 run exit:33 --image "$FX/disk.img" --timeout 20
 expect "default serial file" 0 0
 option_is -display none || bad "missing -display none"

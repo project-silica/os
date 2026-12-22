@@ -13,7 +13,11 @@ trap 'rm -rf "${FX:?}"' EXIT
 fails=0
 bad() { echo "ERROR: bench-test: $1"; fails=$((fails + 1)); }
 command -v jq >/dev/null || { echo "ERROR: bench-test: jq is not installed"; exit 2; }
-[ -w /dev/kvm ] || { echo "bench-test: no KVM on this host: gates are not enforced here, nothing to check"; exit 0; }
+if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+  [ -z "${SILICA_REQUIRE_KVM:-}" ] || { echo "ERROR: bench-test: lost access to required KVM"; exit 1; }
+  echo "bench-test: no KVM on this host: gates are not enforced here, nothing to check"
+  exit 0
+fi
 
 WS=$FX/ws; OS=$WS/os; SER=$FX/serials
 mkdir -p "$OS/tools" "$OS/bench" "$SER"

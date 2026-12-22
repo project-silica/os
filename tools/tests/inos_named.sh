@@ -60,12 +60,31 @@ EOF
 #   sub_*     TEST <n>x PASS (a name that only extends the asked one)
 cat >"$OS/tools/qemu.sh" <<EOF
 #!/bin/bash
-serial="" img=""
-while [ \$# -gt 0 ]; do case "\$1" in --serial) serial=\$2; shift 2 ;; --image) img=\$2; shift 2 ;; *) shift ;; esac; done
+serial="" img="" cpus=1 arch=""
+while [ \$# -gt 0 ]; do case "\$1" in
+  --arch) arch=\$2; shift 2 ;;
+  --serial) serial=\$2; shift 2 ;;
+  --image) img=\$2; shift 2 ;;
+  --smp) cpus=\$2; shift 2 ;;
+  *) shift ;;
+esac; done
 cmd=\$(awk -F'\t' '\$1 == "SILICA/CMDLINE.TXT" { print \$2 }' "\$img" 2>/dev/null)
 echo "\$cmd" >>"$FX/cmdlines.log"
 name=""; for w in \$cmd; do case "\$w" in test=*) name=\${w#test=} ;; esac; done
-if [ -z "\$name" ]; then printf 'BOOT OK\r\n' >"\$serial"; exit 0; fi
+if [ -f "$FX/short-boot" ]; then cpus=\$(cat "$FX/short-boot"); fi
+boot() {
+  local prefix="loader 1 us, kernel 2 us, "
+  [ "\$arch" = aarch64 ] && prefix=""
+  printf 'kernel: boot: %s%s processors started in 1 us\r\n' "\$prefix" "\$cpus"
+}
+{
+  if [ "\$cpus" = duplicate ]; then cpus=8; boot; fi
+  if [ "\$cpus" != missing ]; then boot; fi
+} >"\$serial"
+if [ -z "\$name" ]; then
+  printf 'BOOT OK\r\n' >>"\$serial"
+  exit 0
+fi
 case "\$name" in
   fail_*) printf 'booting\r\nTEST %s FAIL %s\r\n' "\$name" "assertion left != right" >"\$serial"; exit 1 ;;
   silent_*) printf 'booting\r\n' >"\$serial"; exit 0 ;;
@@ -75,7 +94,7 @@ case "\$name" in
   hang_*) printf 'booting\r\n' >"\$serial"; echo "ERROR: qemu: amd64: timeout after 1s (serial: \$serial)"; exit 124 ;;
   sub_*) printf 'TEST %sx PASS\r\n' "\$name" >"\$serial"; exit 0 ;;
 esac
-printf 'TEST %s PASS\r\n' "\$name" >"\$serial"; exit 0
+printf 'TEST %s PASS\r\n' "\$name" >>"\$serial"; exit 0
 EOF
 chmod +x "$OS/tools/qemu.sh"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
@@ -135,12 +154,50 @@ guest_tests boot_ok
 [ "$(status boot_ok)" = pass ] || bad "boot_ok: must pass on BOOT OK: [$(status boot_ok)] $(reason boot_ok)"
 grep -q 'test=' "$FX/cmdlines.log" && bad "boot_ok: the plain boot must not carry test="
 
+# The largest boots must each finish before a second guest starts.
+# Submit an ordinary boot first. The quiet phase must move both 64-way
+# cases ahead of it, once each, for both named and full runs.
+matrix_order() {
+  awk -F'\t' '$2 ~ /^inos\.amd64\/boot_ok\.smp(1\.mem256|64\.mem(256|16384))$/ { print $2 }' "${RES%/*}/units.tsv"
+}
+expected=$(printf 'inos.amd64/boot_ok.smp%s\n' 64.mem256 64.mem16384 1.mem256)
+run --plan --fresh --guest boot_ok.smp1.mem256 --guest boot_ok.smp64.mem256 --guest boot_ok.smp64.mem16384
+[ "$RC" = 0 ] && [ "$(matrix_order)" = "$expected" ] || bad "named boot isolation: $(matrix_order)"
+run --plan --fresh --full --only guests --repo os
+[ "$RC" = 0 ] && [ "$(matrix_order)" = "$expected" ] || bad "full boot isolation: $(matrix_order)"
+for count in 1 missing; do
+  echo "$count" >"$FX/short-boot"
+  run --fresh --guest boot_ok.smp64.mem256
+  [ "$RC" != 0 ] && [ "$(status boot_ok.smp64.mem256)" = fail ] || bad "accepted processor count '$count' as a 64-way boot"
+done
+rm "$FX/short-boot"
+run --fresh --guest boot_ok.smp64.mem256
+[ "$RC" = 0 ] && [ "$(status boot_ok.smp64.mem256)" = pass ] || bad "rejected a complete 64-way boot: $OUT"
+
 # Full coverage defaults to amd64 (--arch amd64) and runs every required
 # architecture when --arch all is requested.
 echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-amd64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
+# A guest can report success with fewer workers (for example a two-way
+# fallback for a cross-processor flood). Verify the machine independently.
+for arch in amd64 aarch64; do
+  probe=parallel_$arch
+  echo "$probe smp=8 quiet" >>"$K/tests/inos-$arch.txt"
+  for count in 7 missing duplicate 8; do
+    echo "$count" >"$FX/short-boot"
+    run --fresh --arch all --guest "$probe"
+    if [ "$count" = 8 ]; then
+      [ "$RC" = 0 ] && [ "$(status "$probe")" = pass ] || bad "$arch rejected a complete eight-way run: $OUT"
+    else
+      [ "$RC" != 0 ] && [ "$(status "$probe")" = fail ] &&
+        [[ $(reason "$probe") == *"processor count"*"expected 8"* ]] ||
+        bad "$arch accepted processor count '$count' as an eight-way run or lost its reason: $OUT"
+    fi
+  done
+  rm "$FX/short-boot"
+done
 run --arch all --guest ok_full --guest ok_arm
 grep -q $'pass\tinos.amd64\tok_full' "$RES" || bad "named amd64 test omitted"
 grep -q $'pass\tinos.aarch64\tok_arm' "$RES" || bad "named Arm test omitted"

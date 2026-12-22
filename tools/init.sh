@@ -50,7 +50,13 @@ if ! command -v qemu-system-aarch64 >/dev/null || [ $aa = 0 ]; then
   if [ "$ms" -ge 2 ]; then need "qemu-system-aarch64 or its UEFI firmware is missing" "install QEMU aarch64 and edk2-aarch64"
   else later "qemu-system-aarch64 and edk2-aarch64 firmware" 2 "install QEMU aarch64 and edk2-aarch64"; fi
 fi
-[ -w /dev/kvm ] || echo "init: no KVM; QEMU uses TCG (slower, still correct)"
+if ! have_kvm; then
+  if [ -n "${SILICA_REQUIRE_KVM:-}" ]; then
+    need "KVM is required" "grant read and write access to /dev/kvm and unset SILICA_NO_KVM"
+  else
+    echo "init: default amd64 guests use TCG. The idle measurement requires KVM."
+  fi
+fi
 for r in $(manifest_repos) os; do
   [ -e "$WS/$r/.git" ] || need "repository $r is not cloned" "run tools/sync.sh"
 done

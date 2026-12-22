@@ -155,6 +155,7 @@ run_test() { # run_test <args...>: test.sh in the fake workshop
     FAKE_FX="$FX" "${ENVX[@]+"${ENVX[@]}"}" bash "$OS/tools/test.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
 }
+has_file() { local f; for f; do [ ! -f "$f" ] || return 0; done; return 1; }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 has() { grep -qE -- "$1" <<<"$OUT"; }
 expect() { # expect <name> <rc> <ERROR lines>
@@ -207,7 +208,7 @@ run --target ok_parse --time 5 --unit-timeout 7
 expect "bare name, second run" 0 0
 grep -q -- "$K/kernel-core/fuzz/corpus/ok_parse" "$RUNS" || bad "the checked-in seed corpus is not passed: $(cat "$RUNS")"
 grep -q -- "-timeout=7" "$RUNS" || bad "--unit-timeout is not passed: $(cat "$RUNS")"
-ls "$F"/kernel/*ok_parse/corpus | grep -q '^new-' || bad "the corpus was not kept between runs"
+has_file "$F"/kernel/*ok_parse/corpus/new-* || bad "the corpus was not kept between runs"
 rm -f "$K/kernel-core/fuzz/corpus/ok_parse/seed1"
 
 # ---- 2b. the coverage floor ------------------------------------------------------
@@ -225,7 +226,7 @@ expect "save under the floor" 1 1
 grep -q -- '-max_total_time' "$RUNS" || bad "save under the floor: the fuzzer did not run: $(cat "$RUNS")"
 has "^ERROR: fuzz: $OKID: coverage dropped: after this run the committed seeds reach [0-9]* edges, still under the floor 50" || bad "save under the floor: wrong ERROR line: $OUT"
 grep -qP '^ok_parse\t50$' "$FL" || bad "save under the floor: the floor was lowered: $(cat "$FL")"
-ls "$K/kernel-core/fuzz/corpus/ok_parse" | grep -q '^new-' || bad "save under the floor: what the run found was not kept"
+has_file "$K/kernel-core/fuzz/corpus/ok_parse"/new-* || bad "save under the floor: what the run found was not kept"
 rm -f "$K"/kernel-core/fuzz/corpus/ok_parse/new-*
 for f in "/^ok_parse\t/d" 's/^ok_parse\t50$/ok_parse\t0/'; do
   cp "$FX/floor.orig" "$FL"; sed -i 's/^ok_parse\t5$/ok_parse\t50/' "$FL"; sed -i "$f" "$FL"
@@ -238,7 +239,7 @@ cp "$FX/floor.orig" "$FL"; sed -i '/^ok_parse\t/d' "$FL"
 run --target ok_parse --time 5 --save
 expect "save" 0 0
 n=$(ls "$K/kernel-core/fuzz/corpus/ok_parse" | wc -l)
-[ "$n" -ge 2 ] && ls "$K/kernel-core/fuzz/corpus/ok_parse" | grep -q '^new-' || bad "save: the found inputs were not merged into the committed corpus: $(ls "$K/kernel-core/fuzz/corpus/ok_parse")"
+[ "$n" -ge 2 ] && has_file "$K/kernel-core/fuzz/corpus/ok_parse"/new-* || bad "save: the found inputs were not merged into the committed corpus: $(ls "$K/kernel-core/fuzz/corpus/ok_parse")"
 [ "$(cat "$K/kernel-core/fuzz/corpus/ok_parse/seed-ok_parse" 2>/dev/null)" = "seed ok_parse" ] || bad "save: a committed seed lost its name or content"
 grep -q -- "-merge=1 .* $K/kernel-core/fuzz/corpus/ok_parse " "$RUNS" || bad "save: the merge does not go into the committed corpus itself: $(grep merge "$RUNS")"
 grep -qP "^ok_parse\t$((4 + n))$" "$FL" || bad "save: the floor is not the coverage of the new seeds ($((4 + n))): $(cat "$FL")"
@@ -268,7 +269,7 @@ touch "$FX/fixed"; echo fixed >"$repro"
 run --target "$CRID" --time 5
 expect "fixed crash" 0 0
 [ ! -e "$repro" ] || bad "fixed crash: the reproducer was not retired from crashes/"
-ls "$F"/kernel/*crash_decode/corpus | grep -q 'regress-crash-deadbeef' || bad "fixed crash: the reproducer did not become a corpus regression input"
+has_file "$F"/kernel/*crash_decode/corpus/regress-crash-deadbeef || bad "fixed crash: the reproducer did not become a corpus regression input"
 rm -f "$FX/fixed"
 
 # ---- 4. hard time limit, build failure, invalid crate ----------------------------
@@ -332,7 +333,7 @@ echo SEEDCRASH >"$SD/corpus/ok_parse/seed-bad"
 run --target ok_parse --time 1
 [ "$RC" != 0 ] && grep -q '^ERROR: fuzz: kernel/kernel-core::ok_parse: a committed seed fails: .*a seed broke it' <<<"$OUT" ||
   bad "a failing seed: not said as one: $OUT"
-ls "$SD" | grep -q '^crash-' && bad "a failing seed left a reproducer in the checkout: $(ls "$SD")"
+has_file "$SD"/crash-* && bad "a failing seed left a reproducer in the checkout: $(ls "$SD")"
 find "$WS/target/fuzz" -name crash-5eed | grep -q . || bad "a failing seed's reproducer was not kept under target/fuzz"
 rm -f "$SD/corpus/ok_parse/seed-bad"; find "$WS/target/fuzz" -name crash-5eed -delete
 
@@ -342,5 +343,25 @@ run --target ok_parse --target ok_root --time 1
 ENVX=()
 [ "$(printf '%s\n' "$OUT" | grep -o '^fuzz: [^:]*::[a-z_]*' | tr '\n' ' ')" = "fuzz: kernel/kernel-core::ok_parse fuzz: os::ok_root " ] ||
   bad "side by side: lines out of order or missing: $OUT"
+
+# Publishing coverage is part of finishing a target. A directory at the
+# destination must neither swallow a temporary file nor count as success.
+mv "$F/coverage.tsv" "$F/previous"
+mkdir "$F/coverage.tsv"
+run --target ok_parse --time 1
+expect "coverage publication failed" 1 1
+has '^ERROR: fuzz: kernel/kernel-core::ok_parse: ' && has '^RESULT: pass=0 fail=1 skipped=0 ' ||
+  bad "unpublished coverage counted as success: $OUT"
+rmdir "$F/coverage.tsv" || bad "a temporary coverage file escaped into the destination"
+mv "$F/previous" "$F/coverage.tsv"
+
+# Fault the worker itself, before it can report. A successful sibling
+# cannot stand in for a missing target, including in a parallel shard.
+sed -i '/^run_target() {/a\  if [ "$1" = "os::ok_root" ]; then exit 23; fi' "$OS/tools/fuzz.sh"
+ENVX=(SILICA_FUZZ_JOBS=2)
+run --target ok_parse --target ok_root --time 1
+expect "worker disappeared" 1 1
+has '^ERROR: fuzz: os::ok_root: ' && has '^RESULT: pass=1 fail=1 skipped=0 ' ||
+  bad "worker disappeared: missing target accepted: $OUT"
 
 [ "$fails" = 0 ]

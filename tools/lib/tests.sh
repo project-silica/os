@@ -140,6 +140,21 @@ run_inos() {
   rc=$?
   local lines npass nfail nother why
   lines=$(tr -d '\r' <"$serial" 2>/dev/null)
+  # Firmware can advertise a processor that never comes online. Even a
+  # successful test then exercised a different machine. Check the actual
+  # launch arguments, including named cases without a shape in the label.
+  if [ "$rc" = 0 ]; then
+    local i requested started
+    for ((i=0; i<${#INOS_QEMU[@]}; i++)); do
+      [ "${INOS_QEMU[i]}" = --smp ] || continue
+      requested=${INOS_QEMU[i+1]}
+      started=$(sed -nE 's/^kernel: boot: (loader .*, )?([0-9]+) processors started in [0-9]+ us$/\2/p' <<<"$lines" | paste -sd, -)
+      if [ "$started" != "$requested" ]; then
+        record fail "$suite" "$label" "kernel processor count ${started:-missing}, expected $requested (serial: $serial)"
+        return 1
+      fi
+    done
+  fi
   if [ "$name" = boot_ok ]; then
     if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$lines"; then record pass "$suite" "$label"; return 0; fi
   else
@@ -2029,6 +2044,8 @@ run_http() {
   img=$(build_system_image "$arch" "$log" "checks=$checks httpd.quit=allowed") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   httpload=$(host_tool httpload "$log") || { record fail "$suite" "$name" "httpload did not build: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$name")
+  # Match the longest answer interval to the driver and stack restarts.
+  [ "$mode" != restart ] || extra+=(--stamp "$serial.stamps")
   # A host port of this run's own (runs in parallel must not share one).
   port=$(host_ports 1) || { record fail "$suite" "$name" "no free host port below the ephemeral range"; return 1; }
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
@@ -2141,10 +2158,10 @@ run_remote() {
   cp "$(system_program "$arch" hello "$log")" "$dir/httpd-late.elf" || { record fail "$suite" remote "no hello program (log: $log)"; return 1; }
   printf 'not a program\n' >"$dir/notes.txt"
   serial=$(logfile "$suite" remote)
-  port=$(host_ports 2) || { record fail "$suite" remote "no free host ports below the ephemeral range"; return 1; }
+  port=$(host_ports 3) || { record fail "$suite" remote "no free host ports below the ephemeral range"; return 1; }
   web=$((port + 1))
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-180}" \
-    --net "user:$port-22,$web-80" --nic "${NIC:-virtio}" --console-port "$serial.port" \
+    --net "user:$port-22,$web-80" --nic "${NIC:-virtio}" --console-port "$serial.port" --ready "$dir/ready" \
     --port-type '^remote: test-owner asks the service manager to start httpd.\]0;owned=log remote\r' \
     --port-type '^remote: test-owner asks the service manager to start freeze-trigger=policy freeze\r' \
     --port-type '^remote: test-owner asks the service manager to start unfreeze-trigger=policy unfreeze\r' >"$serial.qemu" 2>&1 &
@@ -2172,6 +2189,19 @@ run_remote() {
   until_seen() { local k; for k in $(seq 300); do [ "$(tr -d '\r' <"$serial" | grep -acE "$1")" -ge "${2:-1}" ] && return 0; sleep 0.1; done; return 1; }
   step() { [ -n "$why" ] || why=$1; }
   hash_of() { "$rmt" hash "$1" | cut -c1-16; }
+  # Reuse a peer's port while the guest is in TIME-WAIT. Send an empty
+  # frame each time, leaving the write half open so remote closes first.
+  # A reset by the forwarder is not a pass. Both frames must reach remote
+  # without waiting for the forwarder's second SYN (about six seconds).
+  local source=$((port + 2))
+  for i in 1 2; do
+    if ! printf '\0\0' | timeout 4 socat -t0.01 STDIO,ignoreeof "TCP4:127.0.0.1:$port,bind=127.0.0.1,sourceport=$source,reuseaddr" >"$dir/reuse.$i" 2>"$dir/reuse.$i.err"; then
+      step "connection $i from port $source did not close within 4 s: $(head -1 "$dir/reuse.$i.err")"
+      break
+    fi
+    [ ! -s "$dir/reuse.$i" ] || step "an empty frame from port $source got an answer"
+    until_seen "^remote: a connection from .*:$source closed: a message of 0 bytes " "$i" || { step "remote did not reject frame $i from port $source"; break; }
+  done
   # lone_cr <text>: whether a carriage return in it ends no line (a command's
   # output lost its last line end to $(...)).
   lone_cr() { local t="$1"$'\n'; t=${t//$'\r\n'/}; [[ $t == *$'\r'* ]]; }
@@ -2285,8 +2315,18 @@ run_remote() {
   # their timers overlap with the scoped/watcher/updater authorization checks
   # below (which also proves owners stay served while nine silent connections
   # are held).
-  "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 >"$dir/silent.out" 2>&1 &
+  # Keep the forward exclusive until all nine handshakes are established
+  # on the guest side. A full host accept queue once hid one connection
+  # from the guest for the entire 14 s. The probe counts setup in that
+  # same budget. As in qemu.sh use the relative path of the Unix socket.
+  local monitor
+  monitor=$(sed -n 's/^monitor=//p' "$dir/ready")
+  (cd "${monitor%/*}" && exec "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" silent 9 14 "${monitor##*/}") >"$dir/silent.out" 2>&1 &
   prober=$!
+  while ! grep -qx 'remoteprobe: 9 silent peers established' "$dir/silent.out" 2>/dev/null; do
+    kill -0 "$prober" 2>/dev/null || { step "silent peer setup: $(tail -1 "$dir/silent.out")"; break; }
+    sleep 0.01
+  done
   "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" trickle-session 10 >"$dir/trickle.out" 2>&1 &
   local trickler=$!
   # An owner the owners file gives `observe` alone sees, and changes nothing.
@@ -2587,7 +2627,12 @@ idle_counters() {
   jq -cse --argjson cpus "$1" '
     def reply($id):
       map(select(.id == $id)) | select(length == 1) | .[0].return;
-    select(reply("cap") == {} and (reply("status") | .running == true and .status == "running"))
+    select(reply("cap") == {} and (reply("status") | .running == true and .status == "running")
+           and (reply("kvm") | .present == true and .enabled == true))
+    | reply("cpus") as $online
+    | select(($online | type == "array" and length == $cpus)
+             and ($online | map(."cpu-index") | sort) == [range($cpus)])
+    | ($online | map(."qom-path") | sort) as $paths
     | reply("halt")
     | select(type == "array" and length == $cpus)
     | map(select(.provider == "kvm" and (."qom-path" | type == "string" and length > 0)
@@ -2595,7 +2640,7 @@ idle_counters() {
                  and .stats[0].name == "halt_wakeup"
                  and (.stats[0].value | type == "number" and . >= 0 and . < 9007199254740992 and . == floor))
           | {key: ."qom-path", value: .stats[0].value})
-    | from_entries | select(length == $cpus)'
+    | from_entries | select(length == $cpus and keys == $paths)'
 }
 
 idle_delta() {
@@ -2613,12 +2658,26 @@ idle_sample() (
   socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP' | tee -a /dev/stderr | idle_counters "$cpus"
 {"execute":"qmp_capabilities","id":"cap"}
 {"execute":"query-status","id":"status"}
+{"execute":"query-kvm","id":"kvm"}
+{"execute":"query-cpus-fast","id":"cpus"}
 {"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm","names":["halt_wakeup"]}]},"id":"halt"}
 QMP
 )
 
+# Keep the failing machine's available statistics beside the sample.
+# A name-filtered QMP request can otherwise return an unexplained [].
+idle_diagnose() (
+  local socket=$1
+  cd "${socket%/*}" || exit 1
+  socat -T5 -t5 - "UNIX-CONNECT:${socket##*/}" <<'QMP'
+{"execute":"qmp_capabilities"}
+{"execute":"query-stats-schemas","arguments":{"provider":"kvm"}}
+{"execute":"query-stats","arguments":{"target":"vcpu","providers":[{"provider":"kvm"}]}}
+QMP
+)
+
 # run_idle <arch> <suite>: the idle server makes no periodic wake-ups (M4;
-# spec/TESTING.md: "Idle wakeups over 60 s: 0 on the server image", observed
+# spec/SPEC.md: "0 idle wakeups over 60 s", observed
 # from the host as the virtual processors' wake-ups from halt). The system
 # boots with its services and the network (netd has its lease and the
 # router answers), settles for 10 s, and KVM's count of halt wake-ups for the
@@ -2630,7 +2689,7 @@ run_idle() {
   log=$(logfile "$suite" build.idle)
   img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" idle "image build failed: $(first_error "$log") (log: $log)"; return 1; }
   serial=$(logfile "$suite" idle)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "$cpus" --timeout 180 --net user \
+  SILICA_REQUIRE_KVM=1 "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "$cpus" --timeout 180 --net user \
     --ready "$serial.ready" --qmp >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
@@ -2649,6 +2708,7 @@ run_idle() {
   if [ -z "$socket" ] || ! a=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
      ! sleep 60 || ! b=$(idle_sample "$socket" "$cpus" 2>>"$serial.qemu") ||
      ! delta=$(idle_delta "$a" "$b"); then
+    if [ -n "$socket" ]; then idle_diagnose "$socket" >>"$serial.qemu" 2>&1 || :; fi
     stop_idle
     record fail "$suite" idle "missing or inconsistent KVM halt_wakeup counters for $cpus running CPUs (log: $serial.qemu)"; return 1
   fi
@@ -3265,8 +3325,7 @@ run_rogue() {
 # virtio-pci asserts on that refusal instead (hw/pci/msix.c), so that run
 # does not try it.
 run_rogue_tcg() {
-  local SILICA_NO_KVM=1; export SILICA_NO_KVM
-  rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0'
+  rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0' --cpu max
 }
 
 # run_installed <arch> <suite>: an installed disk (`silica-image

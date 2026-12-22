@@ -1,6 +1,6 @@
 # os
 
-Integration repository: component pins (`manifest.toml`), disk image builder, host tools, Linux benchmark baselines (`bench/`), and the workshop build/test/benchmark/CI scripts (`tools/`).
+Integration repository for component pins (`manifest.toml`), the disk image builder, host tools, Silica benchmark gates (`bench/`), and the workshop build and verification scripts (`tools/`).
 
 ## Workspace Crates
 
@@ -20,6 +20,12 @@ Integration repository: component pins (`manifest.toml`), disk image builder, ho
 - `ci.sh`, `toolchain-image.sh`, `image/Containerfile` — CI runner and reproducible container definition.
 
 ## Local Checks
+
+Set `SILICA_REQUIRE_KVM=1` to require acceleration for default AMD64
+machines throughout a run. CPU model tests explicitly use emulation.
+The server idle check always requires KVM and compares the running
+machine's per-CPU halt wakeups over 60 seconds. With `SILICA_NO_KVM=1`
+you can exercise other guests under emulation.
 
 ```sh
 ./tools/test.sh --fast --repo os                                  # fast checks for os crates and size gate

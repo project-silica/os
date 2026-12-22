@@ -205,11 +205,19 @@ nicdev=$nicdev$nicprops
 case "$arch" in
   amd64)
     bin=$QEMU_AMD64
-    # TCG needs -cpu max: the kernel requires x2APIC, the TSC-deadline timer and XSAVE.
-    accel=(-machine q35 -cpu max); [ -w /dev/kvm ] && [ -z "${SILICA_NO_KVM:-}" ] && accel=(-machine q35,accel=kvm -cpu host)
-    # --cpu: an emulated processor of that model (TCG), to boot on what
-    # the host is not: one without AVX, without NX, without PCID.
-    [ -z "$cpu_model" ] || accel=(-machine q35 -cpu "$cpu_model")
+    # --cpu explicitly exercises an emulated model (e.g. no AVX or PCID).
+    # For default machines a required accelerator must survive throughout
+    # the run, even when the host reconfigures the device between boots.
+    if [ -n "$cpu_model" ]; then
+      accel=(-machine q35 -cpu "$cpu_model")
+    elif have_kvm; then
+      accel=(-machine "q35,accel=kvm" -cpu host)
+    elif [ -n "${SILICA_REQUIRE_KVM:-}" ]; then
+      die "KVM required: check /dev/kvm read and write access and unset SILICA_NO_KVM"
+    else
+      # TCG needs x2APIC, the TSC-deadline timer and XSAVE.
+      accel=(-machine q35 -cpu max)
+    fi
     extra=(); [ -z "$exitdev" ] || extra=(-device isa-debug-exit,iobase=0xf4,iosize=0x04)
     # The boot disk is a virtio 1.0 device; with the IOMMU it is told to do
     # its DMA through it (without that, QEMU's virtio devices bypass it).
@@ -307,7 +315,28 @@ fi
 
 vga=(-vga none); [ -n "$shot" ] && vga=(-vga std); [ -n "$vga_arg" ] && vga=(-vga "$vga_arg")
 : >"$serial" || die "cannot write $serial"
-run=(); [ -n "$pin" ] && command -v taskset >/dev/null && run=(taskset -c "$pin${emulator:+,$emulator}")
+run=()
+[ -z "$emulator" ] || [ -n "$pin" ] || die "--emulator needs --pin"
+if [ -n "$pin" ]; then
+  command -v taskset >/dev/null || die "--pin requires taskset"
+  initial=$pin
+  if [ -n "$emulator" ]; then
+    # The watcher can see the launcher before it has exec'd taskset.
+    # Both must give it the same affinity. Only a thread identified as
+    # a virtual processor belongs on a measured CPU.
+    IFS=, read -ra cpus <<<"$pin"
+    IFS=, read -r io_cpu net_cpu others <<<"$emulator"
+    net_cpu=${net_cpu:-$io_cpu}
+    others=${others:-$emulator}
+    # Validate each assignment before boot. A usable union can hide a
+    # virtual CPU outside this job's cpuset.
+    for group in "${cpus[@]}" "$io_cpu" "$net_cpu" "$others"; do
+      taskset -c "$group" true 2>/dev/null || die "unavailable CPU assignment '$group'"
+    done
+    initial=$others
+  fi
+  run=(taskset -c "$initial")
+fi
 serial_arg="file:$serial" stamper=""
 [ -z "$stamp" ] || serial_arg=stdio
 drain_serial() {
@@ -390,25 +419,27 @@ fi
 # emulator runs.
 if [ -n "$pin" ] && [ -n "$emulator" ]; then
   (
-    read -ra cpus <<<"$(echo "$pin" | tr , ' ')"
-    read -ra emu <<<"$(echo "$emulator" | tr , ' ')"
-    io=${emu[0]} net=${emu[1]:-${emu[0]}} others=$(IFS=,; echo "${emu[*]:2}")
-    others=${others:-$emulator}
     # This watch itself stays off the processors being measured.
     taskset -p -c "$others" "$BASHPID" >/dev/null 2>&1
-    placed=" " n=0
+    # A new thread inherits its creator's name before QEMU assigns its
+    # role. Cache the applied affinity, not the first name observed.
+    declare -A placed=()
+    n=0
     while kill -0 "$pid" 2>/dev/null; do
       for c in /proc/$pid/task/*/comm; do
-        tid=$(basename "$(dirname "$c")")
-        case "$placed" in *" $tid "*) continue ;; esac
-        name=$(cat "$c" 2>/dev/null) || continue
-        case "$name" in
-          "CPU "*/KVM) v=${name#CPU }; v=${v%/KVM}; to=${cpus[$((v % ${#cpus[@]}))]} ;;
-          "IO "*) to=$io ;;
-          vhost-*) to=$net ;;
-          *) to=$others ;;
-        esac
-        taskset -p -c "$to" "$tid" >/dev/null 2>&1 && placed+="$tid "
+        tid=${c%/*}; tid=${tid##*/}
+        IFS= read -r name <"$c" || continue
+        if [[ $name =~ ^CPU\ ([0-9]+)/(KVM|TCG)$ ]]; then
+          to=${cpus[$((10#${BASH_REMATCH[1]} % ${#cpus[@]}))]}
+        else
+          case "$name" in
+            "IO "*) to=$io_cpu ;;
+            vhost-*) to=$net_cpu ;;
+            *) to=$others ;;
+          esac
+        fi
+        [ "${placed[$tid]:-}" != "$to" ] || continue
+        taskset -p -c "$to" "$tid" >/dev/null 2>&1 && placed[$tid]=$to
       done
       n=$((n + 1)); sleep "$([ $n -lt 100 ] && echo 0.02 || echo 0.2)"
     done

@@ -15,6 +15,10 @@
 //! complete only when the host retransmits, up to 30 s later. That is the
 //! emulator's port forwarding, not the system under test, which never sees
 //! them. A connection made anew after a failure is opened the same way.
+//! All are open before the load runs because a driver restarted under it
+//! takes the frames in its device with it: a handshake's first packet lost
+//! so is sent again by QEMU's network only 6 s later, with every
+//! connection still to be opened waiting behind it.
 //!
 //! With `restart`, the network stack is restarted during the load: a
 //! connection that fails (reset, or closed with no answer) is made anew and
@@ -31,7 +35,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::exit;
-use std::sync::Mutex;
+use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 const SIZES: [usize; 6] = [1024, 4096, 16384, 65536, 262_144, 1_048_576];
@@ -263,6 +267,10 @@ fn main() {
     let pattern: Vec<u8> = (0..SIZES[SIZES.len() - 1]).map(|i| (i % 251) as u8).collect();
     let state = Mutex::new(State::default());
     let opening = Mutex::new(());
+    let all_open = Barrier::new(conns);
+    // Anchor the monotonic intervals to the packet and serial timestamps.
+    // Only Instant participates in the outage measurement.
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let start = Instant::now();
 
     std::thread::scope(|s| {
@@ -270,7 +278,15 @@ fn main() {
             s.spawn(|| {
                 let mut c = Conn { port, stream: None };
                 let mut first = true;
+                // Each connection waits once for all the others, whether or
+                // not its first request was answered or there was one for it.
+                let (mut tried, mut waited) = (false, false);
                 loop {
+                    if tried && !waited {
+                        all_open.wait();
+                        waited = true;
+                    }
+                    tried = true;
                     // A connection's first request is made alone (QEMU's
                     // backlog of 1), the others at once.
                     let _alone = first.then(|| opening.lock().unwrap_or_else(|e| e.into_inner()));
@@ -312,6 +328,9 @@ fn main() {
                         }
                     }
                 }
+                if !waited {
+                    all_open.wait();
+                }
             });
         }
     });
@@ -337,29 +356,35 @@ fn main() {
     let errors = st.errors.len();
     if restart {
         st.done.sort();
-        let gap = st
+        let (after, begin, end) = st
             .done
             .windows(2)
-            .map(|w| w[1] - w[0])
-            .max()
-            .unwrap_or_default()
-            .as_secs_f64();
+            .enumerate()
+            .max_by_key(|(_, pair)| pair[1] - pair[0])
+            .map(|(i, pair)| (i + 1, pair[0] - start, pair[1] - start))
+            .unwrap_or_default();
+        let gap = end - begin;
         println!(
             "httpload: {} answers, {errors} connections failed, {} wrong, longest without an answer {:.0} ms, in {took:.2} s",
             st.ok,
             st.wrong,
-            gap * 1000.0
+            gap.as_secs_f64() * 1000.0
         );
+        println!(
+            "httpload: longest interval after answer {after} from {} to {} us since load start",
+            begin.as_micros(),
+            end.as_micros()
+        );
+        if let Ok(epoch) = epoch {
+            println!("httpload: load started at {} us since epoch", epoch.as_micros());
+        }
         st.errors.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, e) in st.errors.iter().take(30) {
             println!("httpload: {e}");
         }
         // A restart that failed no connection did not happen under the load.
-        exit(if st.wrong > 0 || gap > 1.0 || errors == 0 || st.ok + errors != total {
-            1
-        } else {
-            0
-        });
+        let failed = st.wrong > 0 || gap > Duration::from_secs(1) || errors == 0 || st.ok + errors != total;
+        exit(i32::from(failed));
     }
     println!(
         "httpload: {} answers, {errors} errors, {} bytes in {took:.2} s",

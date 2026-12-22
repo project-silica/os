@@ -154,8 +154,8 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
   fi
 fi
 # unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
-# two phases: the units that judge a time, one after another with nothing
-# beside them; then all the others at once.
+# two phases. Timing tests and machines that need the whole host run
+# one at a time, then the remaining tests can run together.
 PHASE=rest
 unit() {
   local q=$1; shift
@@ -170,7 +170,8 @@ LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 # architecture: the kernel (and the system's programs), the image tool, the
 # emulator with its firmware, and the tools that boot it and read its log.
 gin() {
-  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1" env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM)
+  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1"
+       env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
 }
 
@@ -552,13 +553,17 @@ EOF
 }
 
 suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [name]: that one alone
-  local only=${1:-} c m
+  local only=${1:-} c m phase
   gin amd64
   # unit, unless a name was given and this is not it.
   want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
   for c in 1 2 8 64; do
+    # Firmware brings up all vCPUs in parallel. Do not make two 64-way
+    # rendezvous compete on a four-CPU builder before the loader starts.
+    phase=any
+    [ "$c" != 64 ] || phase=quiet
     for m in 256 16384; do
-      want "boot_ok.smp$c.mem$m" && unit any "inos.amd64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on amd64 inos.amd64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
+      want "boot_ok.smp$c.mem$m" && unit "$phase" "inos.amd64/boot_ok.smp$c.mem$m" "${GIN[@]}" -- inos_on amd64 inos.amd64 boot_ok "boot_ok.smp$c.mem$m" --smp "$c" --mem "$m"
     done
   done
   [ -n "$only" ] && [[ $only != cpu.* ]] || suite_cpu_models "$only"
@@ -1106,9 +1111,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
       # by name (boot_ok.smp8.mem256, cpu.no_avx, error.archive_damaged).
       case "$guest" in
         cpu.* | boot_ok.* | error.*)
-          if [ "$PHASE" = rest ]; then
-            suite_matrix "$guest"
-          fi
+          suite_matrix "$guest"
           continue ;;
       esac
       # The kernel's panic tests, by name (aarch64's secondary panic too: its
@@ -1208,7 +1211,14 @@ else
     fi
     # The hosted CI definitions test themselves (every workflow parses).
     if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
-      for t in "$(checkout_of .github)"/tests/*.sh; do held_bg ".github.tests/${t##*/}" repo:.github host:actionlint -- run_named .github "tests/${t##*/}" .github.tests; done
+      for t in "$(checkout_of .github)"/tests/*.sh; do
+        checks=(repo:.github host:actionlint)
+        # Inventory and shard membership depend on every fuzz checkout.
+        if [ "${t##*/}" = nightly_fuzz.sh ]; then
+          while read -r r; do checks+=("repo:$r"); done < <(all_repos)
+        fi
+        held_bg ".github.tests/${t##*/}" "${checks[@]}" -- run_named .github "tests/${t##*/}" .github.tests
+      done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
       held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size

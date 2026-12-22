@@ -12,9 +12,10 @@
 //!     sends one owner's first handshake message made <seconds> ago (as one
 //!     recorded then and sent now); succeeds if the machine closes the
 //!     connection without answering it
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> silent <n> <seconds>
-//!     opens <n> connections that send nothing; succeeds if the machine
-//!     closed every one of them within <seconds>
+//! remoteprobe -i <owner key> -m <machine key> <host>:<port> silent <n> <seconds> [monitor]
+//!     opens <n> connections that send nothing. With a private QEMU monitor
+//!     checks each guest handshake on the otherwise idle forward. Every
+//!     connection must close within <seconds> including setup.
 //! remoteprobe -i <owner key> -m <machine key> <host>:<port> trickle-session <seconds>
 //!     as an owner, opens a session and makes one call, then starts a frame
 //!     that never ends, a byte a second; succeeds if the machine closed the
@@ -48,7 +49,7 @@ use silica_remote::{Frames, MAX_FRAME, PROLOGUE, STAMP, stamp};
 
 fn usage() -> ! {
     eprintln!(
-        "usage: remoteprobe -i <owner key> -m <machine key> <host>:<port> replay <n> <seconds> | old-first <seconds> | silent <n> <seconds> | trickle-session <seconds> | send-hold <bytes> <seconds>"
+        "usage: remoteprobe -i <owner key> -m <machine key> <host>:<port> replay <n> <seconds> | old-first <seconds> | silent <n> <seconds> [monitor] | trickle-session <seconds> | send-hold <bytes> <seconds>"
     );
     std::process::exit(2)
 }
@@ -66,7 +67,7 @@ fn main() {
         "replay" => replay(host, &owner, &machine, num(6) as usize, num(7)),
         "send-hold" => send_hold(host, &owner, &machine, num(6), num(7)),
         "old-first" => old_first(host, &owner, &machine, num(6)),
-        "silent" => silent(host, num(6) as usize, num(7)),
+        "silent" => silent(host, num(6) as usize, num(7), a.get(8).map(String::as_str)),
         "trickle-session" => trickle_session(host, &owner, &machine, num(6)),
         _ => usage(),
     }
@@ -124,15 +125,113 @@ fn replay(host: &str, owner: &Keypair, machine: &[u8; 32], n: usize, seconds: u6
             t
         })
         .collect();
-    hold(conns, seconds, "replayed handshakes", true);
+    hold(conns, Instant::now(), seconds, "replayed handshakes", true);
+}
+
+/// HMP acknowledges a command with a fresh prompt. Only the private
+/// monitor of the guest under test is connected here.
+fn monitor_reply(socket: &mut std::os::unix::net::UnixStream) -> std::io::Result<String> {
+    let mut reply = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !reply.ends_with(b"(qemu) ") {
+        let n = socket.read(&mut buf)?;
+        if n == 0 || reply.len() + n > 256 * 1024 {
+            return Err(std::io::Error::other("incomplete or oversized monitor reply"));
+        }
+        reply.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8(reply).map_err(std::io::Error::other)
+}
+
+/// Count only completed guest handshakes on the specified loopback
+/// forward. A listening socket or a host connection waiting for its SYN
+/// to reach the guest cannot stand in for a silent peer.
+fn established(reply: &str, port: u16) -> usize {
+    reply
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            fields.next() == Some("TCP[ESTABLISHED]")
+                && fields.nth(1) == Some("127.0.0.1")
+                && fields.next().and_then(|s| s.parse().ok()) == Some(port)
+                && fields.nth(1) == Some("22")
+        })
+        .count()
+}
+
+fn forwarded(host: &str, n: usize, monitor: &str) -> std::io::Result<Vec<TcpStream>> {
+    let address: std::net::SocketAddr = host.parse().map_err(std::io::Error::other)?;
+    let mut socket = std::os::unix::net::UnixStream::connect(monitor)?;
+    let setup = Duration::from_secs(4);
+    let start = Instant::now();
+    socket.set_write_timeout(Some(setup))?;
+    socket.set_read_timeout(Some(setup))?;
+    monitor_reply(&mut socket)?;
+    let mut conns = Vec::new();
+    // The host's TCP connect can finish even with a full accept queue.
+    // Wait for each peer *inside* the forwarder before opening the next.
+    // Until all n are present no other client uses this forward.
+    for expected in 0..=n {
+        if expected > 0 {
+            conns.push(TcpStream::connect_timeout(
+                &address,
+                setup.saturating_sub(start.elapsed()),
+            )?);
+        }
+        loop {
+            socket.write_all(b"info usernet\n")?;
+            let seen = established(&monitor_reply(&mut socket)?, address.port());
+            if seen > expected || start.elapsed() >= setup {
+                return Err(std::io::Error::other(format!(
+                    "QEMU reports {seen} established peers, expected {expected} within {setup:?}"
+                )));
+            }
+            if seen == expected {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    Ok(conns)
+}
+
+#[test]
+fn an_incomplete_monitor_reply_cannot_confirm_a_handshake() {
+    let (mut peer, mut monitor) = std::os::unix::net::UnixStream::pair().unwrap();
+    peer.write_all(b"TCP[ESTABLISHED] 23 127.0.0.1 18221 10.0.2.15 22 0 0\r\n")
+        .unwrap();
+    drop(peer);
+    assert!(monitor_reply(&mut monitor).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn count_only_the_guests_established_remote_peers() {
+    let reply = "Hub -1 (net0):\r\n\
+        TCP[HOST_FORWARD] 21 127.0.0.1 18221 10.0.2.15 22 0 0\r\n\
+        TCP[SYN_SENT] 22 127.0.0.1 18221 10.0.2.15 22 0 0\r\n\
+        TCP[ESTABLISHED] 23 127.0.0.1 18221 10.0.2.15 22 0 0\r\n\
+        TCP[ESTABLISHED] 24 127.0.0.1 18221 10.0.2.15 80 0 0\r\n\
+        TCP[ESTABLISHED] 25 127.0.0.1 18220 10.0.2.15 22 0 0\r\n\
+        TCP[ESTABLISHED] 26 127.0.0.1 18221 10.0.2.15 22 0 0\r\n(qemu) ";
+    assert_eq!(established(reply, 18221), 2);
+    assert_eq!(established(reply, 12345), 0);
 }
 
 /// See the module's documentation.
-fn silent(host: &str, n: usize, seconds: u64) {
-    let conns = (0..n)
-        .map(|_| TcpStream::connect(host).unwrap_or_else(|e| fail(format!("{host}: {e}"))))
-        .collect();
-    hold(conns, seconds, "silent connections", false);
+fn silent(host: &str, n: usize, seconds: u64, monitor: Option<&str>) {
+    let start = Instant::now();
+    let conns = match monitor {
+        Some(path) => {
+            let peers = forwarded(host, n, path).unwrap_or_else(|e| fail(format!("silent peers: {e}")));
+            eprintln!("remoteprobe: {n} silent peers established");
+            peers
+        }
+        None => (0..n)
+            .map(|_| TcpStream::connect(host).unwrap_or_else(|e| fail(format!("{host}: {e}"))))
+            .collect(),
+    };
+    hold(conns, start, seconds, "silent connections", false);
 }
 
 /// See the module's documentation.
@@ -155,7 +254,7 @@ fn trickle_session(host: &str, owner: &Keypair, machine: &[u8; 32], seconds: u64
         .unwrap_or_else(|e| fail(format!("{host}: {e}")));
     let mut t = tcp;
     let _ = t.write_all(&Frames::length(MAX_FRAME));
-    hold(vec![t], seconds, "trickling owner sessions", true);
+    hold(vec![t], Instant::now(), seconds, "trickling owner sessions", true);
 }
 
 /// Keep `conns` open for at most `seconds`, reading what comes, with
@@ -163,13 +262,13 @@ fn trickle_session(host: &str, owner: &Keypair, machine: &[u8; 32], seconds: u64
 /// every one of them, having answered none with as much as a byte (a
 /// replayed first message answered is the machine taking it for the
 /// owner's).
-fn hold(mut conns: Vec<TcpStream>, seconds: u64, what: &str, trickle: bool) {
+fn hold(mut conns: Vec<TcpStream>, start: Instant, seconds: u64, what: &str, trickle: bool) {
     let n = conns.len();
-    let start = Instant::now();
     let mut closed: Vec<Option<Duration>> = vec![None; n];
     let mut answered = 0;
     for t in &conns {
-        t.set_read_timeout(Some(Duration::from_millis(20))).ok();
+        t.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap_or_else(|e| fail(format!("read timeout for {what}: {e}")));
     }
     let mut buf = [0u8; 4096];
     let mut tick = 0;
@@ -186,11 +285,19 @@ fn hold(mut conns: Vec<TcpStream>, seconds: u64, what: &str, trickle: bool) {
                     answered += 1;
                     false
                 }
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => false,
-                Err(_) => true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    false
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => true,
+                Err(e) => fail(format!("reading {what}: {e}")),
             };
             if gone || (send && t.write_all(&[0]).is_err()) {
-                *c = Some(now);
+                *c = Some(start.elapsed());
             }
         }
     }
@@ -201,6 +308,9 @@ fn hold(mut conns: Vec<TcpStream>, seconds: u64, what: &str, trickle: bool) {
         shut.len(),
         last.as_secs_f64()
     );
+    if last > Duration::from_secs(seconds) {
+        fail(format!("{what} closed after their {seconds} s deadline"));
+    }
     if shut.len() != n {
         fail(format!("{} {what} were still open after {seconds} s", n - shut.len()));
     }

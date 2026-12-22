@@ -51,6 +51,7 @@ EOF
 run() { # run <name>: init.sh in env <name>; output in $OUT, status in $RC
   local e=$FX/$1
   OUT=$(cd "$e" && env -i PATH="$e/bin" HOME="$e" SILICA_WS="$e/ws" SILICA_FW_ROOT="$e/fw" \
+    SILICA_NO_KVM="${NO_KVM:-}" SILICA_REQUIRE_KVM="${REQUIRE_KVM:-}" \
     FAKE_TC_DIR="$e" TMPDIR="$FX" "$e/bin/bash" "$SRC/init.sh" 2>&1)
   RC=$?
 }
@@ -78,6 +79,9 @@ before=$(cd "$FX/ok" && find . -type f -o -type d | sort | sha256sum)
 run ok
 after=$(cd "$FX/ok" && find . -type f -o -type d | sort | sha256sum)
 [ "$before" = "$after" ] || bad "ok: init.sh changed the environment it checks"
+NO_KVM=1 REQUIRE_KVM=1 expect_one_error ok 'KVM' 'SILICA_NO_KVM'
+NO_KVM=1 run ok
+[ "$RC" = 0 ] && grep -q 'TCG' <<<"$OUT" || bad "explicit emulation on a development machine: $OUT"
 
 # ---- 2. SKIP for later-milestone pieces, ERROR once the milestone needs them -
 mkenv later 0; rm -f "$FX/later/fw/usr/share/AAVMF/AAVMF_CODE.fd"
