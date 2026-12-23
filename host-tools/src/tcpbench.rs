@@ -1,5 +1,5 @@
 //! TCP measured from the host against a guest's HTTP server: M4's gates of
-//! spec/TESTING.md section 4.2, taken the same way of both systems (Silica's
+//! spec/SPEC.md section 6.3, taken the same way of both systems (Silica's
 //! `httpd`, the Linux baseline's server in bench/linux/init.c), so that the
 //! instrument is the host's and not either guest's.
 //!

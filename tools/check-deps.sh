@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dependency direction (spec/REPOSITORIES.md, Dependencies).
+# Dependency direction (spec/SPEC.md section 4, Dependencies).
 #   check-deps.sh
 # idl depends on nothing; kernel only on idl; os (the integration repository)
 # on any; every other repository only on idl and the kernel's interface
@@ -90,14 +90,14 @@ check_manifest() { # check_manifest <repo> <dir> <manifest> <root|nested>; adds 
         *)
           to=$(repo_of_path "$path")
           if [ -z "$to" ]; then bad "$r/$pkg: path dependency $dep leaves the repository for a place that is no repository of the workshop ($path)"
-          elif ! allowed "$r" "$to" "$dep"; then bad "$r/$pkg depends on $to/$dep (not allowed: spec/REPOSITORIES.md, Dependencies)"; fi ;;
+          elif ! allowed "$r" "$to" "$dep"; then bad "$r/$pkg depends on $to/$dep (not allowed: spec/SPEC.md section 4, Dependencies)"; fi ;;
       esac
     fi
     case "$src" in
       git+*)
         to=$(repo_of_url "$src")
         [ -n "$to" ] || continue
-        allowed "$r" "$to" "$dep" || bad "$r/$pkg depends on $to/$dep (not allowed: spec/REPOSITORIES.md, Dependencies)" ;;
+        allowed "$r" "$to" "$dep" || bad "$r/$pkg depends on $to/$dep (not allowed: spec/SPEC.md section 4, Dependencies)" ;;
     esac
   done < <(jq -r '.packages[] | .name as $p | .dependencies[] | [$p, .name, (.source // "-"), (.path // "-")] | @tsv' <<<"$meta")
 }

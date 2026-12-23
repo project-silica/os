@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test for tools/check-deps.sh (component A11;
-# spec/REPOSITORIES.md, Dependencies): idl depends on nothing, kernel
+# spec/SPEC.md section 4, Dependencies): idl depends on nothing, kernel
 # only on idl, every other repository only on idl and the kernel's interface
 # crates, nothing on os or workshop; a path dependency into a sibling
 # checkout is judged by the same rules and one that leaves for anywhere else

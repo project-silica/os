@@ -552,7 +552,7 @@ build_system_image_locked() {
 }
 
 # build_server_image <arch> <log> [words]: the minimal server image
-# (ARCHITECTURE.md section 2's budget): init, the services that start at boot
+# (spec/SPEC.md section 2's budget): init, the services that start at boot
 # and the drivers, no checks run and none in it, every piece built without
 # `harness` (above). Kept as server.img in the kernel's artifacts, where
 # size.sh measures it. <words> go on its command line as well (a test that
@@ -581,7 +581,7 @@ build_desktop_image() {
 }
 
 # core_text <image> <out file>: the code a machine started from the server
-# <image> holds resident before any device is found (spec/INVARIANTS.md
+# <image> holds resident before any device is found (spec/SPEC.md
 # section 2, "kernel + core servers resident text"): the executable
 # segments of the kernel, of init and of every program a service that
 # starts at boot runs (its own, and the programs it is given as files,

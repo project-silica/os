@@ -418,8 +418,7 @@ run_system() {
 }
 
 # run_unconfined <arch> <suite>: the same image on a machine without an
-# IOMMU (spec/MILESTONES.md M3: "the same image booting on a machine without
-# an IOMMU and saying that it is unconfined"). The device manager must say
+# IOMMU (spec/SPEC.md section 7, M3). The device manager must say
 # that every driver it starts is trusted with all of memory, the drivers
 # must still work (blkcheck's five checks on the disk), the system must come
 # up, and nothing may say ERROR.
@@ -441,7 +440,7 @@ run_unconfined() {
 }
 
 # nvme_machine <config> <image>: an NVMe controller the NVMe driver is
-# tested on (spec/ARCHITECTURE.md section 7), its namespaces snapshots of
+# tested on (spec/SPEC.md section 5.3), its namespaces snapshots of
 # <image> (a system image: a GPT disk). Sets NVME_MACHINE (qemu.sh
 # arguments), NVME_SAYS (extended expressions the serial log must match:
 # what the driver found, so a configuration QEMU ignored fails the test),
@@ -479,7 +478,7 @@ nvme_machine() {
 }
 
 # run_nvme <arch> <suite> [config]: the second block driver, written from
-# the class protocol's documentation alone (spec/MILESTONES.md M3). The
+# the class protocol's documentation alone (spec/SPEC.md section 7, M3). The
 # system image boots with an NVMe controller beside the virtio disk (one of
 # nvme_machine's configurations), and blkcheck runs the same checks on each
 # disk: every one of NVMe's must pass, the driver must say it found the
@@ -557,7 +556,7 @@ run_nvme_4k() { run_nvme "$1" "$2" 4k; }
 run_nvme_namespaces() { run_nvme "$1" "$2" namespaces; }
 
 # run_net <arch> <suite>: the network interface's driver and data path
-# (spec/MILESTONES.md M3). The system image boots with a virtio network
+# (spec/SPEC.md section 7, M3). The system image boots with a virtio network
 # device on QEMU's user-mode network (behind the IOMMU) and netcheck runs:
 # an ARP request for the gateway must be answered, then 200 pings, with
 # frames built by hand and sent from, and received into, the program's own
@@ -672,7 +671,7 @@ run_net_unplug_e1000e() {
 }
 
 # run_net_recovery <arch> <suite>: the network interface's driver
-# restarted under load (spec/MILESTONES.md M3). netload pings the user-mode
+# restarted under load (spec/SPEC.md section 7, M3). netload pings the user-mode
 # gateway with eight requests in flight while the device manager restarts
 # virtio-net every 200 ms for 3 s: no transmit may fail, no recovery may
 # take over 250 ms, and once the restarts stop every ping must be answered.
@@ -692,7 +691,7 @@ run_net_recovery() {
 }
 
 # run_hotplug <arch> <suite> [nvme[_config]]: a disk put in while the
-# system runs, used, and taken out (spec/MILESTONES.md M3). The machine has
+# system runs, used, and taken out (spec/SPEC.md section 7, M3). The machine has
 # an empty PCI Express root port with native hot-plug (qemu.sh --hotplug)
 # and a keyboard; once the device manager has armed the port the host adds
 # a disk there (a virtio disk, or one of nvme_machine's NVMe controllers;
@@ -790,7 +789,7 @@ run_hotplug_cycle() {
 run_hotplug_nvme_4k() { run_hotplug "$1" "$2" nvme_4k; }
 run_hotplug_nvme_namespaces() { run_hotplug "$1" "$2" nvme_namespaces; }
 
-# run_partitions <arch> <suite>: the block server (spec/MILESTONES.md M3).
+# run_partitions <arch> <suite>: the block server (spec/SPEC.md section 7, M3).
 # partcheck opens the boot disk's first partition through it, as a disk of
 # its own (a capability the driver narrowed to the partition), and checks
 # its size, that its block 0 is the disk's block where it starts, that
@@ -922,7 +921,7 @@ run_partitions_backup_gpt() {
 }
 
 # run_fs <arch> <suite>: the filesystem service on a data partition
-# (spec/MILESTONES.md M5), over boots of one image with one data disk
+# (spec/SPEC.md section 7, M5), over boots of one image with one data disk
 # (host-tools' gptdisk: one empty partition of the Silica data type).
 # 1. fscheck finds a new volume: files, frames, a long listing, renames;
 #    then what an attacker tries (names that lead out, scopes widened,
@@ -993,7 +992,7 @@ run_fs() {
 }
 
 # run_hosted <arch> <suite>: programs built as programs are built for other
-# systems (spec/MILESTONES.md M5-06): hosted-std, a Rust program that
+# systems (spec/SPEC.md section 7, M5): hosted-std, a Rust program that
 # depends on nothing but Rust's own std, and hosted-c, a C program written
 # against silica.h, each linked with the hosted runtime (system/hosted)
 # alone. hostedcheck starts each in a sandbox of two directories on the
@@ -1390,7 +1389,7 @@ EOF
 }
 
 # run_wasi <arch> <suite>: WebAssembly programs on the WASI host
-# (spec/MILESTONES.md M5-07): wasicheck starts system/wasi with each module
+# (spec/SPEC.md section 7, M5): wasicheck starts system/wasi with each module
 # and nothing but what it grants. wasi-files, in a sandbox of two
 # directories on the data volume (one read-only), checks what it reaches
 # through WASI 0.2's interfaces (files, directories, streams, time,
@@ -1791,7 +1790,7 @@ run_partitions_small_transfer() {
   fi
 }
 
-# run_faults <arch> <suite>: a device that misbehaves (spec/MILESTONES.md
+# run_faults <arch> <suite>: a device that misbehaves (spec/SPEC.md section 7
 # M3, fault injection). One boot per fault and block driver, the driver
 # committing the fault at its 50th request (devmgr.inject=<driver>:<fault>@50,
 # silica_driver::inject): for virtio-blk in the middle of blkcheck's 128
@@ -1893,7 +1892,7 @@ run_faults() {
 }
 
 # run_recovery <arch> <suite> [nvme]: a driver killed under load
-# (spec/MILESTONES.md M3). blkload writes every block of a scratch disk (a
+# (spec/SPEC.md section 7, M3). blkload writes every block of a scratch disk (a
 # virtio disk, or with nvme namespace 1 of an NVMe controller) while the device manager
 # restarts the disk's driver every 200 ms; it fails if a recovery took over
 # 250 ms or a request was lost or failed. Then the host reads the scratch
@@ -1934,7 +1933,7 @@ run_recovery() {
 run_recovery_nvme() { run_recovery "$1" "$2" nvme; }
 
 # run_svcload <arch> <suite>: services killed under their clients' load
-# (spec/MILESTONES.md M3). svcload restarts partitions, logd, console and
+# (spec/SPEC.md section 7, M3). svcload restarts partitions, logd, console and
 # shell ten times each, 200 ms apart, while it and the shell use them, and
 # fails if a recovery took over 250 ms, a read of a partition failed, a
 # service failed, or the service manager has less memory to give out after
@@ -2520,8 +2519,7 @@ run_remote() {
 }
 
 # run_interop <arch> <suite>: TCP between the host's own Linux stack and
-# netd's (M4: "interop suite green against the host Linux stack";
-# spec/TESTING.md: "interop against the host Linux stack over TAP"). The
+# netd's (spec/SPEC.md sections 6.2 and 7, M4). The
 # guest has a static address on a tap interface of this run's own, the host
 # the other end of it, and httpd runs as the check; host-tools' tcpinterop
 # drives every case three times: on a plain path; with the host's route
@@ -3146,7 +3144,7 @@ run_server_image() {
 # run_server_unconfined <arch> <suite>: the server image on a machine without
 # an IOMMU starts no driver that does DMA: one would be trusted with all of
 # memory, and a machine's image refuses a promise of confinement it cannot
-# keep by name (spec/ARCHITECTURE.md, invariant 7; the 2026-11-26 review,
+# keep by name (spec/SPEC.md section 1, invariant 7; the 2026-11-26 review,
 # N5: it said so and started them). Whether a device is confined is the
 # kernel's to say, device by device (the device manager attaches it to no
 # address space: `Unsupported` where no IOMMU unit it drives covers it). The

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Coverage-guided fuzzing of any repository (spec/TESTING.md section 3;
+# Coverage-guided fuzzing of any repository (spec/SPEC.md section 6.3;
 # test.sh --deep calls this).
 #   fuzz.sh [--repo <repo>]... [--target <id|name>]... [--shard <k>/<n>]
 #           [--time <seconds>] [--unit-timeout <seconds>] [--save] [--list | --report]
@@ -20,7 +20,7 @@
 #              an ERROR; one that no longer fails moves into corpus/ as a
 #              regression input.
 #   run.log    the full libFuzzer output (build.log for the build)
-# Coverage floor (spec/TESTING.md section 4.4): <crate dir>/fuzz/coverage-floor.tsv
+# Coverage floor (spec/SPEC.md section 6.3): <crate dir>/fuzz/coverage-floor.tsv
 # names each target and the edges its committed seed corpus (fuzz/corpus/<name>)
 # reaches when libFuzzer loads it. That number does not depend on time or luck,
 # so every run checks it before fuzzing: fewer edges than the floor, or a

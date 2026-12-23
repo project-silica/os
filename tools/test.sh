@@ -4,7 +4,7 @@
 #           [--only <axis>]... [--fresh] [--plan]
 #   test.sh --guest NAME [--guest NAME]...
 # A tier says what must hold; what runs is the part of it whose inputs
-# changed since it last passed (lib/evidence.sh, spec/VERIFICATION.md).
+# changed since it last passed (lib/evidence.sh, spec/SPEC.md section 6.1).
 # Each check names what it is a function of (the sources it builds, the
 # harness that runs it, the emulator), and one that passed on exactly these
 # inputs is read back instead of run: a second run of an unchanged tree
@@ -517,7 +517,7 @@ no_clmul|max,-pclmulqdq|Features(1)
 EOF
 }
 
-suite_matrix() { # the boot matrix of spec/MILESTONES.md, and the panic path; [name]: that one alone
+suite_matrix() { # the boot matrix of spec/SPEC.md section 7, and the panic path; [name]: that one alone
   local only=${1:-} c m phase
   gin amd64
   # unit, unless a name was given and this is not it.
@@ -1241,7 +1241,7 @@ if [ "$F" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ]; then
   find "$RUN" -type f \( -name '*.img' -o -name '*.vars' -o -name '*.fd' -o -name '*.disk' -o -name '*.bin' \) -delete 2>/dev/null || true
 fi
 if [ -n "${SILICA_MILESTONE:-}" ] && [ "$K" != 0 ]; then
-  echo "ERROR: test::milestone: cannot declare M$ms with $K skipped check(s) (spec/MILESTONES.md)"
+  echo "ERROR: test::milestone: cannot declare M$ms with $K skipped check(s) (spec/SPEC.md section 7)"
 fi
 echo "RESULT: pass=$P fail=$F skipped=$K time=$(($(date +%s) - start))"
 [ "$F" = 0 ] && { [ -z "${SILICA_MILESTONE:-}" ] || [ "$K" = 0 ]; }

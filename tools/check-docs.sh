@@ -3,6 +3,7 @@
 #   check-docs.sh
 # Validates spec/UNSAFE_MODULES.md table syntax (parsed by test.sh and CI) and
 # verifies every ```rust file=<path> block in docs/ matches its compiled file.
+# Every document of spec/ or docs/ that a repository's files name must exist.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-docs.sh"; die "unknown argument: $1"; }
 
@@ -55,6 +56,15 @@ if [ -d "$WS/docs" ]; then
     ' "$doc")
   done < <(find "$WS/docs" -name '*.md' -print0 | sort -z)
 fi
+
+# A document that is moved or merged into another leaves no reference behind.
+# Vendored crates name their own; the check's own test names made-up ones.
+for repo in idl kernel system os .github; do
+  [ -e "$WS/$repo/.git" ] || continue
+  while IFS=: read -r file line doc; do
+    [ -e "$WS/$doc" ] || [ -e "$WS/$repo/$doc" ] || bad "$repo/$file:$line: names $doc, which does not exist"
+  done < <(git -C "$WS/$repo" grep -noE '\b(spec|docs)/[A-Za-z0-9_-]+\.(md|toml)\b' -- ':!vendor/*/*' ':!tools/tests/check_docs.sh')
+done
 
 if [ $fail = 0 ]; then echo "CHECK-DOCS: OK"; fi
 exit $fail

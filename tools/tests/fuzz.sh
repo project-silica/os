@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Test for tools/fuzz.sh (component A07; spec/TESTING.md
-# section 3): target discovery, time-boxed runs, reproducers kept under
+# Test for tools/fuzz.sh (component A07; spec/SPEC.md
+# section 6.2): target discovery, time-boxed runs, reproducers kept under
 # target/fuzz/, replay of stored reproducers, coverage report, the hard time
 # limit, build failures, usage errors, and `test.sh --deep` calling it.
 #

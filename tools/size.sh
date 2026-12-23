@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Size budgets and bloat ceilings (spec/INVARIANTS.md section 2).
+# Size budgets and bloat ceilings (spec/SPEC.md section 2).
 #   size.sh
 # Measures the artifacts test.sh builds and boots (the kernel checkout's
 # artifact cache). A missing artifact is one SKIP: line before its

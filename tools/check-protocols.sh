@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Check the published protocols against the revision a fresh workshop boots
 # and the integration pin (which can be ahead before the workshop is pinned).
-# Until a `stable` release can exist (before M9, spec/CI_RELEASE.md section
-# 9) protocols are provisional and a removal is allowed in stages
-# (spec/ARCHITECTURE.md section 4): each file is checked with
+# Until a `stable` release can exist (before M9, spec/SPEC.md section
+# 6.4) protocols are provisional and a removal is allowed in stages
+# (spec/SPEC.md section 3): each file is checked with
 # `check-compat --retire`, which accepts a method retired into `reserved` at
 # its ordinal and nothing else that is not additive. From M9 every file is
 # checked additive only. A published file must always still be there: a

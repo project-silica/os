@@ -41,6 +41,13 @@ reset; printf '| kernel | no-backticks | why |\n' >>"$WS/spec/UNSAFE_MODULES.md"
 reset; printf 'fn main() { let _ = 1; }\n' >"$WS/examples/demo.rs"; run
 [ "$RC" = 1 ] && grep -q 'differs from examples/demo.rs' <<<"$OUT" || bad "stale file= example must fail: exit $RC: $OUT"
 
+# A source file that names a document that is gone fails, by file and line
+reset; git init -q "$WS/kernel"; printf 'fn a() {}\n// See `spec/GONE.md`.\n// And spec/UNSAFE_MODULES.md.\n' >"$WS/kernel/a.rs"
+git -C "$WS/kernel" add a.rs; run
+[ "$RC" = 1 ] && [ "$(grep -c '^ERROR' <<<"$OUT")" = 1 ] && grep -q 'kernel/a.rs:2: names spec/GONE.md' <<<"$OUT" ||
+  bad "a reference to a missing document must fail: exit $RC: $OUT"
+rm -rf "$WS/kernel"
+
 # Real workshop must pass
 OUT=$(SILICA_WS=$(cd "$SRC/../.." && pwd -P) bash "$SRC/check-docs.sh" 2>&1); RC=$?
 [ "$RC" = 0 ] && grep -qx 'CHECK-DOCS: OK' <<<"$OUT" || bad "real workshop docs must pass: exit $RC: $OUT"
