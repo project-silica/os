@@ -251,6 +251,16 @@ EOF
   "$STAGE1/bin/rustc" -vV
   "$STAGE1/bin/clippy-driver" --version
 
+  # Cargo tells compilers apart by what `rustc -vV` prints, which a change not
+  # yet committed leaves as it was. What another compiler built is no use to
+  # this one, so it goes when the compiler itself is another.
+  built_by=$RUST_BUILD/built-by
+  this=$(cat "$STAGE1"/lib/librustc_driver-*.so | sha256sum)
+  if [ "$this" != "$(cat "$built_by" 2>/dev/null)" ]; then
+    rm -rf "$RUST_BUILD"/freestanding-{static,pic} "$WS"/target/mlibc-build-*/rust-target
+    echo "$this" >"$built_by"
+  fi
+
   # The SDK's no_std binaries provide their own entry and heap. Keep their
   # aborting core, alloc and memory intrinsics separate from hosted std.
   for a in "${ARCHES[@]}"; do
