@@ -69,6 +69,9 @@ flock 8
 
 if [ "$SKIP_LLVM" = 0 ]; then
   echo "[toolchain] 1/4 building project-silica/llvm-project -> $LLVM_PREFIX"
+  # Left to itself, LLVM links whatever optional libraries this machine has,
+  # and then runs only where the same versions of them are. zlib and zstd are
+  # required; the others stay out.
   cmake -G Ninja \
     -S "$LLVM_SRC/llvm" \
     -B "$LLVM_BUILD" \
@@ -78,6 +81,12 @@ if [ "$SKIP_LLVM" = 0 ]; then
     -DLLVM_TARGETS_TO_BUILD="X86;AArch64;RISCV;WebAssembly" \
     -DLLVM_BUILD_LLVM_DYLIB=ON \
     -DLLVM_LINK_LLVM_DYLIB=ON \
+    -DLLVM_ENABLE_ZLIB=FORCE_ON \
+    -DLLVM_ENABLE_ZSTD=FORCE_ON \
+    -DLLVM_ENABLE_LIBXML2=OFF \
+    -DLLVM_ENABLE_LIBEDIT=OFF \
+    -DLLVM_ENABLE_LIBPFM=OFF \
+    -DLLVM_ENABLE_Z3_SOLVER=OFF \
     -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DLLVM_INCLUDE_BENCHMARKS=OFF \
     -DLLVM_INCLUDE_TESTS=ON \
