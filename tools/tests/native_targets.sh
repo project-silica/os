@@ -62,4 +62,23 @@ for file in "${files[@]}"; do
   test "$after" != "$before" || bad "reused evidence across changes to $file"
   before=$after
 done
+
+# C in a program is compiled for Silica by Silica's compiler, and what a build
+# script compiles for itself is not. Another compiler starts over.
+mkdir -p "$WS/bin" "$WS/system" "$WS/compiler/lib/rustlib/$triple/lib/self-contained" "$WS/target/llvm-silica/bin"
+echo 'channel = "1.0.0"' >"$WS/system/rust-toolchain.toml"
+printf '#!/bin/sh\necho %q\n' "$WS/compiler" >"$WS/bin/rustc"
+printf '#!/bin/sh\nenv\n' >"$WS/bin/cargo"
+printf 'one\n' >"$WS/target/llvm-silica/bin/clang-23"
+chmod +x "$WS/bin/rustc" "$WS/bin/cargo"
+build() { PATH=$WS/bin:$PATH CARGO_TARGET_DIR="$WS/built" "$tools/silica-cargo.sh" build --target "$triple" >"$WS/results" 2>&1; }
+build || { cat "$WS/results"; bad 'a program did not build'; }
+grep -qx "CC_amd64_projectsilica_silica=$WS/target/llvm-silica/bin/clang" "$WS/results" || bad "C is not Silica's Clang's"
+grep -q "^CFLAGS_amd64_projectsilica_silica=.*--target=$triple .*--sysroot=$WS/target/sysroot-$triple " "$WS/results" ||
+  bad "C is not compiled for Silica"
+if grep -q '^CC=\|^CFLAGS=\|^HOST_CC=' "$WS/results"; then bad 'the C compiler of the host was replaced'; fi
+touch "$WS/built/$triple/kept"
+build && [ -e "$WS/built/$triple/kept" ] || bad 'the same compiler started over'
+printf 'two\n' >"$WS/target/llvm-silica/bin/clang-23"
+build && [ ! -e "$WS/built/$triple/kept" ] || bad 'objects of another C compiler were kept'
 echo 'native targets: ok'
