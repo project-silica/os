@@ -190,7 +190,7 @@ crate_hash() {
   printf '%s' "$out" | sha256sum | cut -c1-40
 }
 host_hash() {
-  local a f s
+  local a f s llvm
   case "$1" in
     qemu-*)
       a=${1#qemu-}; f=$(firmware_of "$a" code)
@@ -199,10 +199,21 @@ host_hash() {
         [ "$a" = amd64 ] && have_kvm && echo kvm
       } | sha256sum | cut -c1-40 ;;
     silica-*)
-      a=${1#silica-}; s=$(rustc +silica-native --print sysroot 2>/dev/null)
-      { for f in "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang" "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}"/lib/lib*.so "$s"/lib/*.so; do plain_hash "$f"; done
+      a=${1#silica-}; llvm=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}
+      s=$(rustc +silica-native --print sysroot 2>/dev/null) || { echo missing-compiler; return; }
+      # A rebuild can replace the compiler, linter, linker or just one of
+      # their dynamic libraries without changing the reported version.
+      { for f in "$s"/bin/{rustc,clippy-driver,cargo-clippy,rust-lld} "$s"/lib/*.so* \
+                 "$s"/lib/rustlib/*/bin/rust-lld "$llvm"/bin/{clang,clang++,ld.lld,llvm-objcopy,llvm-readelf,llvm-strip} "$llvm"/lib/lib*.so*; do
+          printf '%s\n' "$f"
+          plain_hash "$f"
+        done
+        if [ -n "${SILICA_CC:-}" ]; then plain_hash "$(command -v "$SILICA_CC")"; fi
+        if [ -n "${SILICA_CXX:-}" ]; then plain_hash "$(command -v "$SILICA_CXX")"; fi
         plain_hash "$WS/target/sysroot-$a-projectsilica-silica"
+        if [ -n "${SILICA_SYSROOT:-}" ]; then plain_hash "$SILICA_SYSROOT"; fi
         plain_hash "$s/lib/rustlib/$a-projectsilica-silica/lib"
+        plain_hash "$s/freestanding/lib/rustlib/$a-projectsilica-silica/lib"
       } | sha256sum | cut -c1-40 ;;
     kani) { cargo kani --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;
     actionlint) { actionlint --version 2>/dev/null || echo none; } | sha256sum | cut -c1-40 ;;

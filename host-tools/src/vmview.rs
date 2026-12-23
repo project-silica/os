@@ -22,16 +22,15 @@
 //! `vmview <ready file> <vnc socket> <title>`: the ready file is the one
 //! `qemu.sh --ready` writes (QEMU's pid and monitor). Closing the window quits
 //! QEMU, as closing QEMU's own window does. Exits 0 when QEMU ends.
-#![feature(unix_socket_ancillary_data)]
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, IoSlice, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::FileExt;
-use std::os::unix::net::{SocketAncillary, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -84,14 +83,7 @@ impl Wire {
         if self.out.is_empty() {
             return Ok(());
         }
-        let mut space = [0u8; 128];
-        let mut anc = SocketAncillary::new(&mut space);
-        if !self.fds.is_empty() && !anc.add_fds(&self.fds) {
-            return Err(io::Error::other("too many descriptors in one message"));
-        }
-        let n = self
-            .sock
-            .send_vectored_with_ancillary(&[IoSlice::new(&self.out)], &mut anc)?;
+        let n = silica_fdpass::send(&self.sock, &self.out, &self.fds)?;
         self.sock.write_all(&self.out[n..])?;
         self.out.clear();
         self.fds.clear();
@@ -110,7 +102,7 @@ fn encode(out: &mut Vec<u8>, fds: &mut Vec<RawFd>, obj: u32, op: u16, args: &[Ar
                 out.extend_from_slice(&(s.len() as u32 + 1).to_ne_bytes());
                 out.extend_from_slice(s.as_bytes());
                 out.push(0);
-                while out.len() % 4 != 0 {
+                while !out.len().is_multiple_of(4) {
                     out.push(0);
                 }
             }

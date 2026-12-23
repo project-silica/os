@@ -166,12 +166,14 @@ unit() {
 
 # What every unit that builds or boots is a function of, beside its sources.
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
+NATIVE=(path:os:tools/silica-cargo.sh env:SILICA_CC env:SILICA_SYSROOT)
 # gin <arch> [system]: sets GIN, the inputs of a guest test on that
 # architecture: the kernel (and the system's programs), the image tool, the
 # emulator with its firmware, and the tools that boot it and read its log.
 gin() {
   GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1"
        env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
+  if has_userspace "$1"; then GIN+=("${NATIVE[@]}" "host:silica-$1"); fi
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
 }
 
@@ -179,7 +181,7 @@ gin() {
 # system's init where there is a checkout of it (run_panic_reset), so what
 # it reads is the system's too.
 panic_reset_unit() {
-  if [ -f "$(checkout_of system)/Cargo.toml" ] && [ -f "$(checkout_of kernel)/targets/$1-silica-user.json" ]; then gin "$1" system; fi
+  if [ -f "$(checkout_of system)/Cargo.toml" ] && has_userspace "$1"; then gin "$1" system; fi
   unit any "inos.$1/panic_reset" "${GIN[@]}" -- run_panic_reset "$1" "inos.$1"
   gin "$1"
 }
@@ -206,20 +208,18 @@ suite_clippy() {
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The documentation is the interface (a driver or an application is
   # written from it alone): it builds with no broken links or warnings.
-  # On system's pinned nightly, merge all current crate indices once.
-  # Updating one at a time retains stale crates in restored CI caches.
-  # Smaller workspaces also run with stable Cargo in host fixtures.
+  # Written afresh: into an old index each crate adds itself in turn, and
+  # one restored from a cache keeps the crates that are gone (it made a
+  # 4-processor host spend 218 s on the system's, 2026-12-20).
   log=$(logfile "$s" docs)
-  local -a docs=(--no-deps)
-  [ "$r" != system ] || docs+=(-Zrustdoc-mergeable-info)
-  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc "${docs[@]}"; then record pass "$s" docs
+  rm -rf "$(cache_of "$r")/target/doc"
+  if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps; then record pass "$s" docs
   else record fail "$s" docs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   # The system repository's programs only build for Silica: lint them there.
-  if [ "$r" = system ] && [ -f "$(checkout_of kernel)/targets/amd64-silica-user.json" ]; then
-    local vend; log=$(logfile "$s" programs)
-    if vend=$(merged_vendor system) && cargo_run system "$log" clippy --workspace --bins \
-        --target "$(checkout_of kernel)/targets/amd64-silica-user.json" -Zjson-target-spec "${BUILD_STD_USER[@]}" \
-        --config "source.vendored-sources.directory=\"$vend\"" -- -D warnings; then record pass "$s" programs
+  if [ "$r" = system ]; then
+    log=$(logfile "$s" programs)
+    if cargo_run system "$log" --freestanding clippy --locked --workspace --bins \
+        --target amd64-projectsilica-silica -- -D warnings; then record pass "$s" programs
     else record fail "$s" programs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   fi
 }
@@ -319,7 +319,7 @@ suite_arch_boundary() {
 # `extern "C"` symbol in system/hosted/src/ (and declarations in
 # system/hosted/include/silica.h). Fails if any banned POSIX symbol appears or
 # if any exported `extern "C"` function falls outside the explicit allowlist
-# (Rust std Hermit PAL `sys_*` symbols, capability-scoped `silica_*` C SDK,
+# (Rust std Silica PAL `sys_*` symbols, capability-scoped `silica_*` C SDK,
 # and `strlen`).
 suite_hosted_non_posix() {
   local s=hosted_non_posix dir hdr sym banned="" unlisted="" count=0
@@ -402,23 +402,32 @@ suite_hosted_non_posix() {
   fi
 }
 
+host_tests() { # host_tests <repo> <package> <name of its results>
+  local r=$1 n=$2 d=$3 s="$1.host" log rc got
+  log=$(logfile "$s" "$d")
+  cargo_run "$r" "$log" test -p "$n" --no-fail-fast; rc=$?
+  got=$(parse_cargo_tests "$d" "$log")
+  if [ -n "$got" ]; then
+    while IFS=$'\t' read -r st id why; do
+      case "$st" in ignored) st=skip ;; esac
+      record "$st" "$s" "$id" "$why"
+    done <<<"$got"
+  fi
+  if [ $rc != 0 ] && ! grep -q $'^fail\t' <<<"$got"; then
+    record fail "$s" "$d" "cargo test failed: $(first_error "$log")"
+  fi
+}
 suite_host() { # every host test of the repo's default members
-  local r=$1 s="$1.host" n d def log
+  local r=$1 n d def
   while IFS=$'\t' read -r n d def; do
     [ "$def" = 1 ] || continue
-    log=$(logfile "$s" "$d")
-    cargo_run "$r" "$log" test -p "$n" --no-fail-fast
-    local rc=$? got
-    got=$(parse_cargo_tests "$d" "$log")
-    if [ -n "$got" ]; then
-      while IFS=$'\t' read -r st id why; do
-        case "$st" in ignored) st=skip ;; esac
-        record "$st" "$s" "$id" "$why"
-      done <<<"$got"
-    fi
-    if [ $rc != 0 ] && ! grep -q $'^fail\t' <<<"$got"; then
-      record fail "$s" "$d" "cargo test failed: $(first_error "$log")"
-    fi
+    host_tests "$r" "$n" "$d"
+    [ "$n" = silica-accel ] && [ "$(uname -m)" = x86_64 ] || continue
+    # The host's build is for any processor. What ships is for one with AVX2,
+    # and has instructions of its own in it.
+    if grep -qw avx2 /proc/cpuinfo; then
+      CARGO_ENV=(RUSTFLAGS=-Ctarget-cpu=x86-64-v3); host_tests "$r" "$n" "$d.shipped"; CARGO_ENV=()
+    else record skip "$r.host" "$d.shipped" "this processor has no AVX2"; fi
   done < <(packages "$r")
 }
 
@@ -642,7 +651,7 @@ suite_required_arch() { # an architecture required by milestone that cannot boot
     *) return 0 ;;
   esac
   # aarch64 with a target spec has run above.
-  if [ "$a" = aarch64 ] && [ -f "$(checkout_of kernel)/targets/aarch64-silica.json" ]; then return 0; fi
+  if [ "$a" = aarch64 ] && [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ]; then return 0; fi
   suite_inos "$a"
 }
 
@@ -729,14 +738,14 @@ suite_miri() {
   log=$(logfile "$s" setup); vend=$(merged_vendor kernel); c=$(cache_of kernel)
   mkdir -p "$c/cargo-home" "$c/xdg" "$c/miri-setup"
   printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "%s"\n' "$vend" >"$c/cargo-home/config.toml"
-  tc=$(sed -n 's/^channel *= *"\(.*\)".*/\1/p' "$(checkout_of kernel)/rust-toolchain.toml" 2>/dev/null | head -n 1)
+  tc=$(nightly)
   sys=$(cd "$c/miri-setup" && env CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" \
     ${tc:+RUSTUP_TOOLCHAIN="$tc"} cargo miri setup --print-sysroot 2>"$log" | tail -n 1)
   if [ "${sys#/}" = "$sys" ]; then
     record fail "$s" setup "miri sysroot setup failed: $(first_error "$log")"; return
   fi
   log=$(logfile "$s" kernel-core)
-  CARGO_ENV=(CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys")
+  CARGO_ENV=(CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"})
   # Built once; then every test runs in a Miri process of its own, many at
   # a time (Miri interprets a test binary's tests one after another, and
   # the slowest few decide the run): the same tests, an hour shorter.
@@ -1007,8 +1016,7 @@ system_test() {
   case "$t" in faults.*) ;; *) uses_host_tools "run_$t" && host=(crate:os:silica-host) ;; esac
   # What is built outside the checkouts and put in the image.
   case "$t" in
-    hosted) host+=("host:silica-$a") ;;
-    toolchain) host+=("host:silica-$a" "file:$WS/mlibc/tests/silica" repo+:idl path:os:tools/silica-cargo.sh
+    toolchain) host+=("file:$WS/mlibc/tests/silica" "file:$WS/llvm-project/silica/cmake" env:SILICA_CXX repo+:idl
                      path:os:host-tools/src/pkgmake.rs path:os:host-tools/src/sdk.rs) ;;
     gpu_e2e|gpu_software) host+=("file:$WS/target/gpu-dist") ;;
   esac
@@ -1022,13 +1030,15 @@ FAULT_DRIVERS=(virtio-blk nvme nvme_one_vector nvme_4k nvme_namespaces virtio-ne
 # build directory); the repositories' run at once.
 repo_units() {
   local r=$1
+  local -a lint=()
+  if [ "$r" = system ]; then lint=("${NATIVE[@]}" host:silica-amd64); fi
   held "$r.fmt" "repo:$r" "${LIB[@]}" -- suite_fmt "$r"
-  held "$r.clippy" "repo+:$r" "${LIB[@]}" -- suite_clippy "$r"
+  held "$r.clippy" "repo+:$r" "${LIB[@]}" "${lint[@]}" -- suite_clippy "$r"
   held "$r.host" "repo+:$r" "${LIB[@]}" -- suite_host "$r"
 }
-have_kernel=""; [ -f "$(checkout_of kernel)/targets/amd64-silica.json" ] && have_kernel=1
+have_kernel=""; [ -d "$(checkout_of kernel)/kernel/arch/amd64" ] && have_kernel=1
 have_system=""; [ -f "$(checkout_of system)/Cargo.toml" ] && have_system=1
-have_aarch64=""; [ -f "$(checkout_of kernel)/targets/aarch64-silica.json" ] && have_aarch64=1
+have_aarch64=""; [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ] && have_aarch64=1
 # guests: every guest test of the tier, for the phase that is on.
 guests() {
   local t
@@ -1062,7 +1072,7 @@ guests() {
     fi
   fi
   if want_axis aarch64 && [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; }; then
-    if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ] && [ -f "$(checkout_of kernel)/targets/aarch64-silica-user.json" ]; then
+    if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ] && has_userspace aarch64; then
       gin aarch64 system
       unit any system.aarch64/system "${GIN[@]}" -- run_system aarch64 system.aarch64
       unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
@@ -1244,7 +1254,7 @@ else
       done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
     fi
   fi
   if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
@@ -1255,7 +1265,7 @@ else
     suite_tools alone
   fi
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ] || explicit_only; then
     want_axis fuzz && schedule_fuzz

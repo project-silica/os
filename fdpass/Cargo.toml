@@ -1,0 +1,13 @@
+[package]
+name = "silica-fdpass"
+description = "Sends open files over a Unix socket, for the host's window onto a guest. Rust's own way (`SocketAncillary`) is not stable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

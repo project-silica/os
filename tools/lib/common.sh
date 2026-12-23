@@ -31,6 +31,11 @@ kernel_target() {
     *) die "unsupported Silica architecture: $1" ;;
   esac
 }
+# The hosted runtime and the freestanding program libraries exist on
+# these two ports. The RISC-V kernel currently has a core-only toolchain.
+has_userspace() {
+  case "$1" in amd64|aarch64) return 0 ;; *) return 1 ;; esac
+}
 # External tools use the backend ISA spelling for UEFI, cfg and QEMU.
 backend_arch() {
   case "$1" in
@@ -72,8 +77,8 @@ if [ -z "${SILICA_CONTAINED:-}" ] && command -v systemd-run >/dev/null && system
 fi
 
 # Builds use the pinned toolchain and nothing from the developer's Cargo
-# configuration: a rustc wrapper found in ~/.cargo/config.toml (sccache hangs
-# on -Zbuild-std's core; a wrapper's link arguments change the artifacts) is off.
+# configuration: a rustc wrapper found in ~/.cargo/config.toml (its link
+# arguments change the artifacts) is off.
 export RUSTC_WRAPPER=
 
 # ---- manifest -------------------------------------------------------------
@@ -86,6 +91,9 @@ manifest_get() { # manifest_get <repo> <key>
     cur == r && $1 == k { v = $0; sub(/^[^=]*= *"?/, "", v); sub(/"? *(#.*)?$/, "", v); print v; exit }' "$MANIFEST"
 }
 all_repos() { manifest_repos; echo os; }
+# The nightly compiler of the two checks that exist in no other: Miri, and the
+# sanitizers of fuzzing. Everything else, and all that ships, is stable Rust.
+nightly() { sed -n 's/^nightly *= *"\([^"]*\)".*/\1/p' "$MANIFEST"; }
 # The milestone whose requirements apply: SILICA_MILESTONE overrides the MILESTONE file, so the
 # next milestone's gates can be checked (SILICA_MILESTONE=2 tools/test.sh --full) before it is declared.
 milestone() { if [ -n "${SILICA_MILESTONE:-}" ]; then echo "$SILICA_MILESTONE"; elif [ -f "$WS/MILESTONE" ]; then cat "$WS/MILESTONE"; else echo 0; fi; }
@@ -146,9 +154,11 @@ host_3d() {
 }
 
 # ---- cargo ----------------------------------------------------------------
-SYSROOT_VENDOR() { echo "$(cd "$1" && rustc --print sysroot)/lib/rustlib/src/rust/library/vendor"; }
-# A Cargo invocation keeps one immutable directory of links for its entire
-# build. The checkout wins if it vendors the same crate as the sysroot.
+# What Miri and cargo-fuzz build the standard library from: its own crates
+# (the nightly compiler's rust-src) and the checkout's, which wins if it
+# vendors the same one. A Cargo invocation keeps one immutable directory of
+# links for its entire build.
+SYSROOT_VENDOR() { local tc; tc=$(nightly); echo "$(cd "$1" && env ${tc:+RUSTUP_TOOLCHAIN="$tc"} rustc --print sysroot)/lib/rustlib/src/rust/library/vendor"; }
 merged_vendor() (
   local dir cache sysroot crate name key out stage
   dir=$(checkout_of "$1"); cache=$(cache_of "$1")
@@ -209,11 +219,15 @@ write_cargo_patch() {
 }
 cargo_run() {
   local repo=$1 log=$2; shift 2
+  local -a driver=(cargo)
+  case "${1:-}" in
+    --freestanding|--kernel) driver=("$TOOLS/silica-cargo.sh" "$1" "$2"); shift 2 ;;
+  esac
   local dir cache; dir=$(checkout_of "$repo"); cache=$(cache_of "$repo")
   mkdir -p "$cache" "$(dirname "$log")"
   write_cargo_patch "$repo" >/dev/null
   (cd "$dir" && env CARGO_TARGET_DIR="$cache/target" CARGO_TERM_COLOR=never CARGO_NET_OFFLINE=true \
-    "${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" cargo --config "$cache/cargo-patch.toml" "$@") >"$log" 2>&1
+    "${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "${driver[@]}" --config "$cache/cargo-patch.toml" "$@") >"$log" 2>&1
 }
 
 firmware_of() { # firmware_of <arch> <code|vars>: the UEFI firmware qemu.sh boots

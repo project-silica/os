@@ -1,6 +1,6 @@
 # Build helpers shared by test.sh, size.sh and qemu.sh. Sourced after common.sh.
 #
-# build_kernel <arch> <log>   kernel ELF for targets/<arch>-silica.json
+# build_kernel <arch> <log>   kernel ELF
 # build_loader <log> [arch]   the UEFI loader (BOOTX64.EFI, BOOTAA64.EFI)
 # build_root <arch> <log>     the root task (root.elf), packed into the ramdisk as "root"
 # build_image <arch> <log> [cmdline]
@@ -18,10 +18,6 @@
 # directory and an artifact directory of its own, so no hook is in any file
 # of it and neither build rebuilds the other's. A package gains a hook by
 # defining a feature named exactly `harness`; nothing here names packages.
-
-BUILD_STD=(-Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem)
-# Programs have a heap (silica_rt::heap), so they also get Rust's alloc.
-BUILD_STD_USER=(-Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem)
 
 # strip_debug <in> <out> <log>: the copy that goes into the image. The file
 # with debug information stays beside it for symbolize.sh.
@@ -67,21 +63,26 @@ harness_features() {
 cargo_piece() {
   local repo=$1 log=$2 pkg=$3 feat; shift 3
   feat=$(harness_features "$repo" ${pkg:+"$pkg"}) || { echo "cargo metadata failed in $(checkout_of "$repo")" >"$log"; return 1; }
-  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "CARGO_TARGET_DIR=$(target_of "$repo")")
+  local -a CARGO_ENV=("${CARGO_ENV[@]+"${CARGO_ENV[@]}"}" "CARGO_TARGET_DIR=$(target_of "$repo")"
+    "RUSTC_WRAPPER=$TOOLS/lib/rustc.sh" "SILICA_PATHS=$(image_paths)")
   cargo_run "$repo" "$log" "$@" ${feat:+"$feat"}
+}
+# image_paths: the directories an image is built from, for lib/rustc.sh.
+image_paths() {
+  local r
+  for r in $(all_repos); do printf '%s=/silica/%s\n' "$(checkout_of "$r")" "$r"; done
+  for r in $(all_repos); do printf '%s=/silica/cache/%s\n' "$(cache_of "$r")" "$r"; done
 }
 # put <from> <to>: copy an artifact into place whole (see strip_debug).
 put() { cp "$1" "$2.new.$BASHPID" && mv "$2.new.$BASHPID" "$2"; }
 
 build_kernel() {
-  local arch=$1 log=$2 dir vend out
-  dir=$(checkout_of kernel); vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
-  [ -f "$dir/targets/$arch-silica.json" ] || { echo "no target spec targets/$arch-silica.json" >"$log"; return 1; }
-  cargo_piece kernel "$log" kernel build --release -p kernel --target "$dir/targets/$arch-silica.json" \
-    -Zjson-target-spec "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
+  local arch=$1 log=$2 target out
+  target=$(kernel_target "$arch") || return 1; out=$(art_dir "$arch")
+  cargo_piece kernel "$log" kernel --kernel build --release --locked -p kernel --target "$target" || return 1
   # A kernel cargo did not rebuild is already in place, stripped. (The copy
   # with debug information goes last: when it matches, so does the other.)
-  local built=$(target_of kernel)/$arch-silica/release/kernel
+  local built=$(target_of kernel)/$target/release/kernel
   if ! { [ -f "$out/kernel.stripped" ] && cmp -s "$built" "$out/kernel.elf"; }; then
     strip_debug "$built" "$out/kernel.stripped" "$log" || return 1
     put "$built" "$out/kernel.elf" || return 1
@@ -89,13 +90,11 @@ build_kernel() {
   echo "$out/kernel.elf"
 }
 
-build_root() { # the root task the kernel starts: the in-OS test program until the system repository exists
-  local arch=$1 log=$2 dir vend out
-  dir=$(checkout_of kernel); vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
-  [ -f "$dir/targets/$arch-silica-user.json" ] || { echo "no target spec targets/$arch-silica-user.json" >"$log"; return 1; }
-  cargo_piece kernel "$log" roottest build --release -p roottest --target "$dir/targets/$arch-silica-user.json" \
-    -Zjson-target-spec "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
-  put "$(target_of kernel)/$arch-silica-user/release/roottest" "$out/root.debug.elf" || return 1
+build_root() { # The kernel's in-OS test program runs in userspace.
+  local arch=$1 log=$2 target=$1-projectsilica-silica out
+  out=$(art_dir "$arch")
+  cargo_piece kernel "$log" roottest --freestanding build --release --locked -p roottest --target "$target" || return 1
+  put "$(target_of kernel)/$target/release/roottest" "$out/root.debug.elf" || return 1
   strip_debug "$out/root.debug.elf" "$out/root.elf" "$log" || return 1
   echo "$out/root.elf"
 }
@@ -130,9 +129,8 @@ build_wasi_programs() {
 
 # build_hosted <arch> <log> <out>: the hosted runtime (system/hosted) and the
 # programs built on it. The runtime is one object, $out/silica.o, with
-# silica.h beside it: what a Rust program built against Rust's own std
-# (the <arch>-silica-hosted target, std's Hermit PAL) or a C program links
-# with, and nothing else. It is the staticlib linked into one relocatable
+# silica.h beside it. Rust's Silica platform layer and the C application
+# interface both use it. It is the staticlib linked into one relocatable
 # object whose only global symbols are the ABI (sys_*, silica_*, _start and
 # the C library functions compilers call): the runtime's own copy of core
 # and alloc stays inside it, so it never meets the program's std. Then the
@@ -141,19 +139,17 @@ build_wasi_programs() {
 # program, built with clang, which targets every architecture). Neither
 # is a boot service's file, so neither is in a server image.
 build_hosted() {
-  local arch=$1 log=$2 out=$3 k s vend bin lib sysroot host cc=${SILICA_CC:-clang} t
+  local arch=$1 log=$2 out=$3 s bin lib t target=$1-projectsilica-silica
   local -a march=()
-  k=$(checkout_of kernel); s=$(checkout_of system)
+  s=$(checkout_of system)
   [ -d "$s/hosted" ] || return 0
-  vend=$(merged_vendor system) || return 1
-  cargo_piece system "$log.hosted" silica-hosted build --release -p silica-hosted --lib --target "$k/targets/$arch-silica-user.json" \
-    -Zjson-target-spec "${BUILD_STD_USER[@]}" --config "source.vendored-sources.directory=\"$vend\"" || { cat "$log.hosted" >>"$log"; return 1; }
-  sysroot=$(cd "$s" && rustc --print sysroot) && host=$(cd "$s" && rustc -vV | sed -n 's/^host: //p') || return 1
-  bin=$sysroot/lib/rustlib/$host/bin
-  lib=$(target_of system)/$arch-silica-user/release/libsilica_hosted.a
+  cargo_piece system "$log.hosted" silica-hosted --freestanding build --release --locked -p silica-hosted --lib --target "$target" ||
+    { cat "$log.hosted" >>"$log"; return 1; }
+  bin=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin
+  lib=$(target_of system)/$target/release/libsilica_hosted.a
   t=$out/.hosted.$BASHPID; mkdir -p "$t" || return 1
-  "$bin/rust-lld" -flavor gnu -r --whole-archive "$lib" -o "$t/whole.o" >>"$log" 2>&1 || return 1
-  LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bin/rust-objcopy" -w \
+  "$bin/ld.lld" -r --whole-archive "$lib" -o "$t/whole.o" >>"$log" 2>&1 || return 1
+  "$bin/llvm-objcopy" -w \
     --keep-global-symbol='sys_*' --keep-global-symbol='silica_*' --keep-global-symbol=_start \
     --keep-global-symbol=memcpy --keep-global-symbol=memmove --keep-global-symbol=memset \
     --keep-global-symbol=memcmp --keep-global-symbol=bcmp --keep-global-symbol=strlen \
@@ -162,23 +158,15 @@ build_hosted() {
   put "$s/hosted/include/silica.h" "$out/silica.h" || return 1
   local -a link=(-static --image-base=0x400000 -zmax-page-size=4096 -zseparate-loadable-segments --gc-sections -e _start)
   case $arch in
-    amd64) march=(-march=x86-64-v3) ;;
     aarch64) march=(-march=armv8-a -mno-outline-atomics); link+=(--fix-cortex-a53-843419) ;;
   esac
-  local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
-  if [ ! -x "$silica_cc" ] || ! rustup toolchain list 2>/dev/null | grep -q '^silica-native'; then
-    echo "note: native Silica C/C++/Rust toolchain not installed; skipping hosted-c.elf and hosted-std.elf (run ./tools/toolchain.sh)" >>"$log"
-    rm -rf "$t"
-    return 0
-  fi
-  "$silica_cc" --target="$arch-projectsilica-silica" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+  "${SILICA_CC:-$bin/clang}" --target="$target" "${march[@]}" -ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
     -O2 -Wall -Wextra -Werror -I "$s/hosted/include" -c "$s/hosted/programs/hosted-c/main.c" -o "$t/hosted-c.o" >>"$log" 2>&1 || return 1
-  "$bin/rust-lld" -flavor gnu "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
-  # Build hosted-std natively on the first-class <arch>-projectsilica-silica Rust + mlibc toolchain (zero hermit shim).
-  local std_target="$arch-projectsilica-silica"
-  local built; built=$(target_of system)-hosted/$std_target/release/hosted-std
-  CARGO_TARGET_DIR="$(target_of system)-hosted" "$TOOLS/silica-cargo.sh" build --offline --release \
-    --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$std_target" >>"$log" 2>&1 || return 1
+  "$bin/ld.lld" "${link[@]}" "$t/hosted-c.o" "$out/silica.o" -o "$t/hosted-c.elf" >>"$log" 2>&1 || return 1
+  # Hosted std and freestanding programs use distinct library sets.
+  local built; built=$(target_of system)-hosted/$target/release/hosted-std
+  CARGO_TARGET_DIR="$(target_of system)-hosted" "$TOOLS/silica-cargo.sh" build --offline --locked --release \
+    --manifest-path "$s/hosted/programs/hosted-std/Cargo.toml" --target "$target" >>"$log" 2>&1 || return 1
   strip_debug "$t/hosted-c.elf" "$out/hosted-c.elf" "$log" && put "$t/hosted-c.elf" "$out/hosted-c.debug.elf" || return 1
   strip_debug "$built" "$out/hosted-std.elf" "$log" && put "$built" "$out/hosted-std.debug.elf" || return 1
   rm -rf "$t"
@@ -188,16 +176,15 @@ build_hosted() {
 # target. Prints the directory holding one <name>.elf (stripped) per program,
 # with <name>.debug.elf beside it. The root task is init.elf.
 build_system() {
-  local arch=$1 log=$2 k s vend out n
-  k=$(checkout_of kernel); s=$(checkout_of system); out=$(art_dir "$arch")/system
+  local arch=$1 log=$2 s out n target=$1-projectsilica-silica
+  s=$(checkout_of system); out=$(art_dir "$arch")/system
   [ -f "$s/Cargo.toml" ] || { echo "no checkout of the system repository" >"$log"; return 1; }
-  mkdir -p "$out"; vend=$(merged_vendor system) || return 1
-  cargo_piece system "$log" "" build --release --workspace --bins --target "$k/targets/$arch-silica-user.json" \
-    -Zjson-target-spec "${BUILD_STD_USER[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
+  mkdir -p "$out"
+  cargo_piece system "$log" "" --freestanding build --release --locked --workspace --bins --target "$target" || return 1
   local meta; meta=$(cd "$s" && cargo metadata --no-deps --format-version 1 --offline 2>/dev/null) || { echo "cargo metadata failed in $s" >>"$log"; return 1; }
   local built
   for n in $(jq -r '.packages[].targets[] | select(.kind[] == "bin") | .name' <<<"$meta"); do
-    built=$(target_of system)/$arch-silica-user/release/$n
+    built=$(target_of system)/$target/release/$n
     # A program cargo did not rebuild is already in place, stripped. (The
     # copy with debug information goes last: when it matches, so does the
     # other.)
@@ -297,7 +284,7 @@ boot_keys() {
   echo "$keys"
 }
 build_loader() {
-  local log=$1 arch=${2:-amd64} vend out e name keys
+  local log=$1 arch=${2:-amd64} out e name keys
   case $arch in amd64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
   # lld-link stamps the PE header with the build time and, with debug info, a GUID
   # that differs between builds even for identical code: no debug directory, fixed
@@ -308,10 +295,9 @@ build_loader() {
   done
   keys=$(boot_keys "$log") || return 1
   local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1" "SILICA_BOOT_KEYS=$keys")
-  vend=$(merged_vendor kernel) || return 1; out=$(art_dir "$arch")
+  out=$(art_dir "$arch")
   local uefi; uefi=$(backend_arch "$arch")-unknown-uefi || return 1
-  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$uefi" \
-    "${BUILD_STD[@]}" --config "source.vendored-sources.directory=\"$vend\"" || return 1
+  cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$uefi" || return 1
   put "$(target_of kernel)/$uefi/release/boot-uefi.efi" "$out/$name" || return 1
   echo "$out/$name"
 }
@@ -361,8 +347,7 @@ run_pieces() {
       mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$sys"/services.desktop.list "$sys"/desktop.programs "$d/system/" || failed "$log"
       for f in "$sys"/*.elf; do case "$f" in *.debug.elf) ;; *) cp "$f" "$d/system/" || failed "$log" ;; esac; done
       for f in "$sys"/*.wasm; do [ ! -f "$f" ] || cp "$f" "$d/system/" || failed "$log"; done
-    elif [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
-      # A kernel checkout with a user target spec has a root task to pack.
+    elif has_userspace "$arch"; then
       r=$(build_root "$arch" "$log.root") || failed "$log.root"
       cp "$r" "$d/root.elf" || failed "$log"
     fi
@@ -655,8 +640,7 @@ build_image() {
   else
     k=$(build_kernel "$arch" "$log.kernel") || { cat "$log.kernel" >"$log"; return 1; }
     l=$(build_loader "$log.loader" "$arch") || { cat "$log.loader" >"$log"; return 1; }
-    # A kernel checkout with a user target spec has a root task to pack.
-    if [ -f "$(checkout_of kernel)/targets/$arch-silica-user.json" ]; then
+    if has_userspace "$arch"; then
       r=$(build_root "$arch" "$log.root") || { cat "$log.root" >"$log"; return 1; }
       root=(--ramdisk-entry "root=$r")
     fi

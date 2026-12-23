@@ -54,6 +54,12 @@ done
 { [ -f "$W/os/tools/repro.sh" ] && [ -f "$W/os/image-builder/src/lib.rs" ] && [ -f "$W/kernel/Cargo.toml" ]; } ||
   { echo "ERROR: repro-real: cannot create the disposable workshop"; exit 2; }
 
+# The compiler, C library and linker are installed, not built here.
+mkdir -p "$W/target"
+for d in llvm-silica sysroot-amd64-projectsilica-silica; do
+  ln -s "$REAL_WS/target/$d" "$W/target/$d" || exit 2
+done
+
 # The planted nondeterminism: the disk GUID from the clock.
 LIB=$W/os/image-builder/src/lib.rs
 CLOCK='\&std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().to_le_bytes()'
