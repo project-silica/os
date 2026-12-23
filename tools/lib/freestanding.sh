@@ -26,7 +26,10 @@ unset CARGO_ENCODED_RUSTFLAGS
 # The standard library is part of the compiler: it is built, as Rust's own
 # build does it, with what a stable compiler refuses to everything else.
 export RUSTC_BOOTSTRAP=1
-export RUSTFLAGS="-Cpanic=abort -Crelocation-model=$model -Cforce-frame-pointers=yes -Zforce-unstable-if-unmarked"
+# Under the names the compiler's own libraries have (remap-debuginfo).
+src=$prefix/lib/rustlib/src/rust commit=$("$RUSTC" -vV | sed -n 's/^commit-hash: //p')
+named="--remap-path-prefix=$src=/rustc/$commit --remap-path-prefix=$(readlink -f "$src")=/rustc/$commit"
+export RUSTFLAGS="$named -Cpanic=abort -Crelocation-model=$model -Cforce-frame-pointers=yes -Zforce-unstable-if-unmarked"
 dest=$root/lib/rustlib/$target
 mkdir -p "$dest"
 tmp=$(mktemp -d "$dest/build.XXXXXX")

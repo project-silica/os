@@ -149,8 +149,8 @@ for a in "${ARCHES[@]}"; do
     -DCMAKE_RANLIB="$LLVM_PREFIX/bin/llvm-ranlib" \
     -DCMAKE_NM="$LLVM_PREFIX/bin/llvm-nm" \
     -DCMAKE_SYSROOT="$WS/target/sysroot-$triple" \
-    -DCMAKE_C_FLAGS="$march -O2 -fPIC" \
-    -DCMAKE_ASM_FLAGS="$march -O2 -fPIC" \
+    -DCMAKE_C_FLAGS="$march -O2 -fPIC -ffile-prefix-map=$WS=/silica" \
+    -DCMAKE_ASM_FLAGS="$march -O2 -fPIC -ffile-prefix-map=$WS=/silica" \
     -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
     -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
     -DCMAKE_INSTALL_PREFIX="$CLANG_RES"
@@ -194,6 +194,9 @@ lld = false
 optimize = true
 debug = false
 debuginfo-level = 0
+# Its libraries name no directory of the machine that built them: the same
+# sources give the same bytes wherever they are.
+remap-debuginfo = true
 incremental = true
 backtrace = false
 rpath = true
