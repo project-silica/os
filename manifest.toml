@@ -2,8 +2,8 @@
 nightly = "nightly-2026-11-11"
 # The compiler, C library and linker the hosted checks install: a release of
 # project-silica/toolchain, and its content.
-toolchain = "bootstrap-0d0cc328b1608666686bedc739f822685a36bc72"
-toolchain_sha256 = "be6d762bf289dafbcbb57c6e7e0386efe6747f9cc0c3d6e34c028a95c7526bba"
+toolchain = "bootstrap-1c7f14d1183f2e01e8bda10fc482e0f574950c87"
+toolchain_sha256 = "7fe38fdea5055148f2f61cae33ddbc3eadb59b94d521bff8d9fa592821c502b7"
 
 # Pinned component revisions for the system image.
 
