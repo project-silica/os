@@ -3341,6 +3341,22 @@ run_rogue_tcg() {
   rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0' --cpu max
 }
 
+# run_rogue_amd <arch> <suite>: the hostile disk driver on the machine with
+# AMD's IOMMU. run_rogue_amd_msi: with one that has no x2APIC support (as in
+# processors before Zen 2), which reports what it refused by a message
+# interrupt set in its own PCI function.
+run_rogue_amd() {
+  rogue_on "$1" "$2" _amd 1af4:1042 '00:01\.0' --cpu max --iommu amd --trace amdvi_page_fault --trace amdvi_ir_target_abort
+}
+run_rogue_amd_msi() {
+  rogue_on "$1" "$2" _amd_msi 1af4:1042 '00:01\.0' --cpu max --iommu amd,xtsup=off --trace amdvi_page_fault --trace amdvi_ir_target_abort
+}
+
+# run_rogue_smmuv3 <arch> <suite>: the same on the Arm machine with an SMMU.
+run_rogue_smmuv3() {
+  rogue_on "$1" "$2" _smmuv3 1af4:1042 '00:01\.0' --iommu smmuv3 --trace gicv3_its_ite_read
+}
+
 # run_installed <arch> <suite>: an installed disk (`silica-image
 # --installed`: the loader alone on its ESP, the system in slot 0 of two, a
 # boot state, an empty data partition) boots alone, without its files on
@@ -3576,6 +3592,21 @@ run_rogue_net() {
   rogue_on "$1" "$2" _net 1af4:1041 '00:02\.0' --net user
 }
 
+# rogue_refused <suffix> <address regex> write|read <address>: whether
+# rogue_on's `text` has the kernel's line refusing the device that access.
+# AMD's IOMMU does not say which of the two it was where nothing was mapped,
+# and QEMU's model of it leaves the address out of the event (a shift by 64 in
+# amdvi_setevent_bits): there the address is taken from its trace, and the
+# kernel must have reported a refusal since the driver's last attempt.
+rogue_refused() {
+  if [[ $1 != _amd* ]]; then grep -qE "^kernel: device $2 was refused a $3 at $4 " <<<"$text"; return; fi
+  grep -aqE "^amdvi_page_fault .* $4\$" "$serial.trace" &&
+    KERNEL="^kernel: device $2 was refused (an access|a $3) at " SAID="told the device to $3 .*at $4: " awk '
+      $0 ~ ENVIRON["KERNEL"] { refused = 1 }
+      /^virtio-rogue: .*told the device to / { if ($0 ~ ENVIRON["SAID"]) { found = refused; exit } refused = 0 }
+      END { exit !found }' <<<"$text"
+}
+
 # rogue_on <arch> <suite> <suffix> <vendor:device> <address regex> [qemu.sh arguments]
 rogue_on() {
   local arch=$1 suite=$2 sfx=$3 id=$4 at=$5 log img serial rc name text want
@@ -3593,8 +3624,7 @@ rogue_on() {
   # refused (without it the request may have failed for any other reason).
   local ro
   ro=$(sed -n 's/^virtio-rogue: told the device to write its read-only page at \(0x[0-9a-f]*\):.*/\1/p' <<<"$text" | head -1)
-  if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" \
-    && grep -qE "^kernel: device $at was refused a write at $ro " <<<"$text"; then record pass "$suite" "rogue_write_read_only$sfx"
+  if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" && rogue_refused "$sfx" "$at" write "$ro"; then record pass "$suite" "rogue_write_read_only$sfx"
   else record fail "$suite" "rogue_write_read_only$sfx" "no PASS, or no kernel line refusing the device's write at its read-only page ${ro:-(address not said)} (serial: $serial)"; fi
   for name in rogue_other_device rogue_other_interrupt rogue_physical_address rogue_address_above_the_top \
               rogue_recovers rogue_faults_reported rogue_restart; do
@@ -3602,19 +3632,35 @@ rogue_on() {
     else record fail "$suite" "$name$sfx" "$(grep -m1 -a "^ERROR: virtio-rogue: $name" <<<"$text" | cut -c1-160) (no PASS line; serial: $serial)"; fi
   done
   while IFS='|' read -r name want; do
-    # The forged remapped interrupt is sent under TCG only (run_rogue_tcg).
-    [ "$name" = rogue_interrupt_other_entry_refused ] && [ "$sfx" != _tcg ] && continue
     want=${want//%/$at}
     if grep -qE "$want" <<<"$text"; then record pass "$suite" "$name$sfx"
     else record fail "$suite" "$name$sfx" "the serial log has no line matching: $want (serial: $serial)"; fi
   done <<'CHECKS'
-rogue_write_unmapped|^kernel: device % was refused a write at 0x100000 
-rogue_read_unmapped|^kernel: device % was refused a read at 0x200000 
-rogue_late_fault_reported|^kernel: device % was refused a write at 0x3f0000 
 rogue_log_ring|^logd: the log ring of devmgr/virtio-rogue@% made no sense; what it held is skipped$
 rogue_config_space|^devmgr: virtio-rogue for % touched memory it may not \(page fault\)
-rogue_interrupt_other_entry_refused|^kernel: device % was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$
 CHECKS
+  while read -r name how at_address; do
+    if rogue_refused "$sfx" "$at" "$how" "$at_address"; then record pass "$suite" "$name$sfx"
+    else record fail "$suite" "$name$sfx" "nothing says the device was refused a $how at $at_address (serial: $serial)"; fi
+  done <<'CHECKS'
+rogue_write_unmapped write 0x100000
+rogue_read_unmapped read 0x200000
+rogue_late_fault_reported write 0x3f0000
+CHECKS
+  # The message naming another's interrupt, by who refused it. (Under KVM, the
+  # first run and the network's, it is not sent.)
+  case "$sfx" in
+    _tcg) want="^kernel: device $at was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$" ;;
+    # QEMU's AMD IOMMU writes no event for it.
+    _amd*) want='^amdvi_ir_target_abort ' ;;
+    _smmuv3) want='^gicv3_its_ite_read .* EventID 0x9: valid 0 ' ;;
+    *) want="" ;;
+  esac
+  name=rogue_interrupt_other_entry_refused
+  if [ -n "$want" ]; then
+    if grep -aqE "$want" <<<"$text" || { [ -e "$serial.trace" ] && grep -aqE "$want" "$serial.trace"; }; then record pass "$suite" "$name$sfx"
+    else record fail "$suite" "$name$sfx" "neither the serial log nor the emulator's trace has a line matching: $want (serial: $serial)"; fi
+  fi
   if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" "rogue_system_survives$sfx"; return 0; fi
   record fail "$suite" "rogue_system_survives$sfx" "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"
   return 1
