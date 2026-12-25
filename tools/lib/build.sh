@@ -9,7 +9,7 @@ strip_debug() {
     done
     [ -n "$STRIP_TOOL" ] || { echo "error: no objcopy that reads every target: install the toolchain's llvm-tools component (rustup component add llvm-tools) or llvm-objcopy" >>"$3"; return 1; }
   fi
-  LD_LIBRARY_PATH="$STRIP_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$STRIP_TOOL" --strip-debug "$1" "$2.new.$BASHPID" >>"$3" 2>&1 && mv "$2.new.$BASHPID" "$2"
+  LD_LIBRARY_PATH="$STRIP_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$STRIP_TOOL" --strip-debug --discard-locals "$1" "$2.new.$BASHPID" >>"$3" 2>&1 && mv "$2.new.$BASHPID" "$2"
 }
 
 production() { [ "${IMAGE_PROFILE:-}" = server ] || [ "${IMAGE_PROFILE:-}" = desktop ]; }
@@ -85,6 +85,7 @@ build_hosted() {
   local -a march=()
   s=$(checkout_of system)
   [ -d "$s/hosted" ] || return 0
+  if [ "$arch" = riscv64 ]; then return 0; fi
   cargo_piece system "$log.hosted" silica-hosted --freestanding build --release --locked -p silica-hosted --lib --target "$target" ||
     { cat "$log.hosted" >>"$log"; return 1; }
   bin=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin
@@ -189,18 +190,28 @@ boot_keys() {
   echo "$keys"
 }
 build_loader() {
-  local log=$1 arch=${2:-amd64} out e name keys
-  case $arch in amd64) name=BOOTX64.EFI ;; aarch64) name=BOOTAA64.EFI ;; *) echo "error: no UEFI loader for $arch" >>"$log"; return 1 ;; esac
+  local log=$1 arch=${2:-amd64} out e name keys uefi t
+  name=$(loader_path "$arch") || { echo "error: no UEFI loader for $arch" >>"$log"; return 1; }
+  name=${name##*/}
   local rf=""; local -a keep=()
   for e in "${CARGO_ENV[@]+"${CARGO_ENV[@]}"}"; do
     case $e in RUSTFLAGS=*) rf=${e#RUSTFLAGS=} ;; *) keep+=("$e") ;; esac
   done
   keys=$(boot_keys "$log") || return 1
-  local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1" "SILICA_BOOT_KEYS=$keys")
   out=$(art_dir "$arch")
-  local uefi; uefi=$(backend_arch "$arch")-unknown-uefi || return 1
+  if [ "$arch" = riscv64 ]; then
+    uefi=$(kernel_target riscv64) rf="${rf:+$rf }-C relocation-model=pie"
+  else
+    uefi=$(backend_arch "$arch")-unknown-uefi rf="${rf:+$rf }-C link-arg=/debug:none -C link-arg=/timestamp:1"
+  fi
+  local -a CARGO_ENV=("${keep[@]+"${keep[@]}"}" "RUSTFLAGS=$rf" "SILICA_BOOT_KEYS=$keys")
   cargo_piece kernel "$log" boot-uefi build --release -p boot-uefi --target "$uefi" || return 1
-  put "$(target_of kernel)/$uefi/release/boot-uefi.efi" "$out/$name" || return 1
+  if [ "$arch" = riscv64 ]; then
+    t=$(build_image_tool "$log.tool") || { cat "$log.tool" >>"$log"; return 1; }
+    "$t" --efi "$(target_of kernel)/$uefi/release/boot-uefi" "$out/$name" >>"$log" 2>&1 || return 1
+  else
+    put "$(target_of kernel)/$uefi/release/boot-uefi.efi" "$out/$name" || return 1
+  fi
   echo "$out/$name"
 }
 
@@ -233,7 +244,7 @@ run_pieces() {
       mkdir -p "$d/system" && cp "$sys"/drivers.list "$sys"/services.list "$sys"/services.server.list "$sys"/server.programs "$sys"/services.desktop.list "$sys"/desktop.programs "$d/system/" || failed "$log"
       for f in "$sys"/*.elf; do case "$f" in *.debug.elf) ;; *) cp "$f" "$d/system/" || failed "$log" ;; esac; done
       for f in "$sys"/*.wasm; do [ ! -f "$f" ] || cp "$f" "$d/system/" || failed "$log"; done
-    elif has_userspace "$arch"; then
+    elif has_root "$arch"; then
       r=$(build_root "$arch" "$log.root") || failed "$log.root"
       cp "$r" "$d/root.elf" || failed "$log"
     fi
@@ -259,7 +270,7 @@ build_system_image_locked() {
   local LC_ALL=C GLOBSORT=name
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
   production && local UNATTENDED=1
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" != amd64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   if [ -n "${PIECES_ONCE:-}" ]; then
@@ -448,13 +459,13 @@ system_program() {
 }
 
 loader_path() {
-  case $1 in amd64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; *) return 1 ;; esac
+  case $1 in amd64) echo EFI/BOOT/BOOTX64.EFI ;; aarch64) echo EFI/BOOT/BOOTAA64.EFI ;; riscv64) echo EFI/BOOT/BOOTRISCV64.EFI ;; *) return 1 ;; esac
 }
 
 build_image() {
   local arch=$1 log=$2 cmdline=${3:-} k l t r out lp p
   lp=$(loader_path "$arch") || { echo "no image layout for $arch (no UEFI loader)" >"$log"; return 1; }
-  [ -z "${UNATTENDED:-}" ] && [ "$arch" = aarch64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
+  [ -z "${UNATTENDED:-}" ] && [ "$arch" != amd64 ] && cmdline="exit=semihosting${cmdline:+ $cmdline}"
   [ -z "${UNATTENDED:-}" ] && [ "$arch" = amd64 ] && cmdline="exit=port${cmdline:+ $cmdline}"
   out=$(art_dir "$arch")
   local -a root=() extra=()
@@ -465,7 +476,7 @@ build_image() {
   else
     k=$(build_kernel "$arch" "$log.kernel") || { cat "$log.kernel" >"$log"; return 1; }
     l=$(build_loader "$log.loader" "$arch") || { cat "$log.loader" >"$log"; return 1; }
-    if has_userspace "$arch"; then
+    if has_root "$arch"; then
       r=$(build_root "$arch" "$log.root") || { cat "$log.root" >"$log"; return 1; }
       root=(--ramdisk-entry "root=$r")
     fi

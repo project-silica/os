@@ -14,7 +14,7 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=() qmp=""
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=default memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" no_rng="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" plic="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=default memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready|--iommu)
@@ -31,6 +31,7 @@ while [ $# -gt 0 ]; do
     --ready) ready=$2; shift 2 ;;
     --qmp) qmp=qmp.sock; shift ;;
     --el2) el2=1; shift ;;
+    --plic) plic=1; shift ;;
     --cpu) cpu_model=$2; shift 2 ;;
     --maxcpus) maxcpus=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
@@ -59,6 +60,7 @@ while [ $# -gt 0 ]; do
     --hotplug) hotplug=$2; shift 2 ;;
     --console-port) cport=$2; shift 2 ;;
     --vars) varsfile=$2; shift 2 ;;
+    --no-rng) no_rng=1; shift ;;
     --tpm) tpm=$2; shift 2 ;;
     --port-type) port_typing+=("$2"); shift 2 ;;
     --emulator) emulator=$2; shift 2 ;;
@@ -110,9 +112,9 @@ esac
 nicdev=$nicdev$nicprops
 case "$arch:$iommu" in
   amd64:default) iommu=vtd ;;
-  aarch64:default) iommu="" ;;
-  *: | amd64:vtd | amd64:amd | amd64:amd,* | aarch64:smmuv3) ;;
-  *) die "--iommu: vtd or amd on amd64, smmuv3 on aarch64, not $iommu on $arch" ;;
+  aarch64:default | riscv64:default) iommu="" ;;
+  *: | amd64:vtd | amd64:amd | amd64:amd,* | aarch64:smmuv3 | riscv64:riscv | riscv64:riscv,*) ;;
+  *) die "--iommu: vtd or amd on amd64, smmuv3 on aarch64, riscv on riscv64, not $iommu on $arch" ;;
 esac
 case "$arch" in
   amd64)
@@ -166,6 +168,15 @@ case "$arch" in
       *) die "--net: an aarch64 machine has the user network only, not $net" ;;
     esac
     disk=(-device "virtio-blk-pci,drive=boot${iommu:+,disable-legacy=on,iommu_platform=on}") ;;
+  riscv64)
+    bin=qemu-system-riscv64
+    aia=aplic-imsic; [ -z "$plic" ] || aia=none
+    accel=(-machine "virt,acpi=on,aia=$aia${iommu:+,iommu-sys=on}" -cpu "${cpu_model:-max}")
+    extra=(-semihosting-config enable=on,target=native,userspace=on,chardev=con)
+    for d in ${iommu:+off=off} $(tr , " " <<<"${iommu#riscv}"); do extra+=(-global "riscv-iommu-device.$d"); done
+    [ -n "$no_rng" ] || extra+=(-device virtio-rng-pci)
+    [ -z "$net$disk2" ] || die "a riscv64 machine has its boot disk only"
+    disk=(-device "virtio-blk-pci,drive=boot${iommu:+,disable-legacy=on,iommu_platform=on}") ;;
   *) die "unsupported architecture $arch" ;;
 esac
 command -v "$bin" >/dev/null || die "$bin is not installed (run tools/init.sh)"
@@ -212,7 +223,7 @@ if [ -n "$pin" ]; then
   run=(taskset -c "$initial")
 fi
 serial_arg="file:$serial" stamper=""
-[ -z "$stamp" ] || serial_arg=stdio
+[ -z "$stamp" ] && [ "$arch" != riscv64 ] || serial_arg=stdio
 drain_serial() {
   [ -n "$stamper" ] || return 0
   wait "$stamper" || die "cannot record $serial and $stamp"
@@ -223,12 +234,13 @@ keep_trace() {
   for t in "${traced[@]+"${traced[@]}"}"; do grep -a "^$t" "$RUN/qemu-reset.log" 2>/dev/null; done >"$serial.trace"
 }
 serial_dev=(-serial "$serial_arg")
-if [ "$arch" = aarch64 ]; then
+if [ "$arch" != amd64 ]; then
   case "$serial_arg" in
     file:*) backend="file,path=${serial_arg#file:}" ;;
     *) backend="stdio,signal=off" ;;
   esac
-  serial_dev=(-chardev "$backend,id=con,mux=on" -serial chardev:con -serial null)
+  serial_dev=(-chardev "$backend,id=con,mux=on" -serial chardev:con)
+  [ "$arch" != aarch64 ] || serial_dev+=(-serial null)
 fi
 cport_copy=""
 if [ -n "$cport" ] && [ ${#port_typing[@]} -gt 0 ]; then
@@ -252,7 +264,8 @@ if [ -n "$stamp" ]; then
   stamper=$!
   exec {serial_fd}>"$RUN/serial.fifo" || die "cannot open the serial pipe"
 fi
-( if [ -n "$stamp" ]; then exec >&"$serial_fd"; exec {serial_fd}>&-; fi
+( if [ -n "$stamp" ]; then exec >&"$serial_fd"; exec {serial_fd}>&-
+  elif [ "$serial_arg" = stdio ]; then exec >>"$serial"; fi
   cd "$RUN" && TMPDIR=$RUN exec setpriv --pdeathsig KILL "${run[@]+"${run[@]}"}" "$bin" -nodefaults ${noreboot} -display "$display_arg" -d cpu_reset -D "$RUN/qemu-reset.log" "${why_stopped[@]}" "${accel[@]}" -smp "$smp${maxcpus:+,maxcpus=$maxcpus}" -m "$mem" \
   "${serial_dev[@]}" -monitor "unix:$mon,server,nowait" \
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$RUN/vars.fd" \
@@ -326,7 +339,7 @@ while kill -0 "$pid" 2>/dev/null; do
       done
       command -v eu-stack >/dev/null && timeout 20 eu-stack -p "$pid" 2>&1; } >"$serial.stacks"
     if [ -S "$RUN/$mon" ] && command -v socat >/dev/null; then
-      sample='p/x $pc'; [ "$arch" = aarch64 ] && sample='info registers'
+      sample='p/x $pc'; [ "$arch" != amd64 ] && sample='info registers'
       (cd "$RUN" && {
         for _ in 1 2 3 4 5 6 7 8; do printf '%s\n' "$sample"; sleep 0.125; done
         printf '%s\n' 'stop' 'info registers -a' 'x/24i $pc-0x40' 'info pic'

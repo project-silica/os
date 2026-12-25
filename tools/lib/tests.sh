@@ -284,7 +284,8 @@ run_boot_rollback() {
 }
 
 run_cpu() {
-  local arch=$1 suite=$2 label=$3 model=$4 want=${5:-} log img serial rc
+  local arch=$1 suite=$2 label=$3 model=$4 want=${5:-} log img serial rc says=""
+  case "$want" in fpu:*) says=$want want="" ;; esac
   log=$(logfile "$suite" "build.$label")
   img=$(build_image "$arch" "$log" "$([ -n "$want" ] || echo test=fpu entropy=accept)") || { record fail "$suite" "$label" "image build failed (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$label")
@@ -297,6 +298,8 @@ run_cpu() {
     grep -aqF -- "$want" "$serial" || { record fail "$suite" "$label" "the serial log does not say: $want (serial: $serial)"; return 1; }
   elif [ $rc != 0 ] || ! grep -aqx 'TEST fpu PASS' <(tr -d '\r' <"$serial"); then
     record fail "$suite" "$label" "the fpu test did not pass on $model (exit status $rc; serial: $serial)"; return 1
+  elif [ -n "$says" ] && ! serial_has "$serial" -xF "$says"; then
+    record fail "$suite" "$label" "the fpu test on $model does not say: $says (serial: $serial)"; return 1
   fi
   record pass "$suite" "$label"
 }
@@ -313,6 +316,7 @@ run_system() {
   wall=$(tr -d '\r' <"$serial" | sed -n "s/^init: the wall clock is \([0-9T:-]*Z\) (the firmware's)$/\1/p" | head -1)
   at=$( [ -n "$wall" ] && date -u -d "$wall" +%s 2>/dev/null)
   if [ -n "$at" ] && [ "$at" -ge $((t0 - 2)) ] && [ "$at" -le $((t1 + 2)) ]; then record pass "$suite" wall_clock
+  elif [ "$arch" = riscv64 ] && [ -n "$at" ] && [ "$at" -lt "$t0" ]; then record skip "$suite" wall_clock "the firmware of QEMU's RISC-V machine reads no clock: it starts at the time it was built ($wall)"
   else record fail "$suite" wall_clock "the wall clock at boot was '${wall:-not said}', the host's between $(date -u -d @$t0 +%H:%M:%S) and $(date -u -d @$t1 +%H:%M:%S) (serial: $serial)"; fi
   if [ $rc = 0 ] && serial_has "$serial" -x 'BOOT OK'; then
     if [ "$arch" = amd64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then
@@ -2511,6 +2515,13 @@ run_rogue_smmuv3() {
   rogue_on "$1" "$2" _smmuv3 1af4:1042 '00:01\.0' --iommu smmuv3 --trace gicv3_its_ite_read
 }
 
+run_rogue_riscv() {
+  rogue_on "$1" "$2" _riscv 1af4:1042 '00:01\.0' --iommu riscv
+}
+run_rogue_riscv_msi() {
+  rogue_on "$1" "$2" _riscv_msi 1af4:1042 '00:01\.0' --iommu riscv,intremap=off
+}
+
 run_installed() {
   local arch=$1 suite=$2 log img serial text bad="" name=installed
   log=$(logfile "$suite" "build.$name")
@@ -2717,7 +2728,7 @@ rogue_on() {
   if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" && rogue_refused "$sfx" "$at" write "$ro"; then record pass "$suite" "rogue_write_read_only$sfx"
   else record fail "$suite" "rogue_write_read_only$sfx" "no PASS, or no kernel line refusing the device's write at its read-only page ${ro:-(address not said)} (serial: $serial)"; fi
   for name in rogue_other_device rogue_other_interrupt rogue_physical_address rogue_address_above_the_top \
-              rogue_recovers rogue_faults_reported rogue_restart; do
+              rogue_write_withdrawn rogue_recovers rogue_faults_reported rogue_restart; do
     if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name$sfx"
     else record fail "$suite" "$name$sfx" "$(grep -m1 -a "^ERROR: virtio-rogue: $name" <<<"$text" | cut -c1-160) (no PASS line; serial: $serial)"; fi
   done
@@ -2741,6 +2752,7 @@ CHECKS
     _tcg) want="^kernel: device $at was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$" ;;
     _amd*) want='^amdvi_ir_target_abort ' ;;
     _smmuv3) want='^gicv3_its_ite_read .* EventID 0x9: valid 0 ' ;;
+    _riscv) want="^kernel: device $at was refused a write at 0x[0-9a-f]+ \\(IOMMU cause 262\\)$" ;;
     *) want="" ;;
   esac
   name=rogue_interrupt_other_entry_refused

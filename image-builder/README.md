@@ -35,6 +35,13 @@ another) and builds the loader with its keys. A release's seed is the one
 secret a release has: whoever holds it decides what every machine built for
 it boots.
 
+    silica-image --efi <riscv64 ELF> <EFI program>
+
+makes the EFI program of a loader LLVM links as ELF: it has no RISC-V PE
+linker. The segments become sections, the relative relocations become the
+base relocations the firmware applies, and a program with a fixed address or a
+segment that is both writable and executable is refused.
+
     silica-image --read <image> <ESP/PATH> <out file>
 
 copies a file out of an image's ESP.

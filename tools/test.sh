@@ -16,10 +16,10 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --repo) repo=$2; shift 2 ;;
     --only)
-      [ $# -ge 2 ] || die "--only needs an axis (guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools)"
+      [ $# -ge 2 ] || die "--only needs an axis (guests|aarch64|riscv64|formal|miri|loom|kani|fuzz|bench|tools)"
       case "$2" in
-        guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools) only+=("$2") ;;
-        *) die "unknown --only $2 (expected guests|aarch64|formal|miri|loom|kani|fuzz|bench|tools)" ;;
+        guests|aarch64|riscv64|formal|miri|loom|kani|fuzz|bench|tools) only+=("$2") ;;
+        *) die "unknown --only $2 (expected guests|aarch64|riscv64|formal|miri|loom|kani|fuzz|bench|tools)" ;;
       esac
       shift 2 ;;
     --fresh) FRESH=1; shift ;;
@@ -41,7 +41,7 @@ want_axis() {
 }
 explicit_only() { [ "${#only[@]}" -gt 0 ]; }
 if [ -z "$arch_scope" ]; then
-  if explicit_only && want_axis aarch64; then arch_scope=all
+  if explicit_only && { want_axis aarch64 || want_axis riscv64; }; then arch_scope=all
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
@@ -118,7 +118,7 @@ NATIVE=(path:os:tools/silica-cargo.sh env:SILICA_CC env:SILICA_SYSROOT)
 gin() {
   GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/dev path:os:host-tools/src/dev "host:qemu-$1"
        env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
-  if has_userspace "$1"; then GIN+=("${NATIVE[@]}" "host:silica-$1"); fi
+  if has_root "$1"; then GIN+=("${NATIVE[@]}" "host:silica-$1"); fi
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
 }
 
@@ -283,7 +283,7 @@ suite_builds() {
   local arches=(amd64) loader_arches=(amd64)
   if [ "$scope" = all ]; then
     arches=(amd64 aarch64 riscv64)
-    loader_arches=(amd64 ${p:+aarch64})
+    loader_arches=("${arches[@]}")
   fi
   for a in "${arches[@]}"; do
     log=$(logfile "$s" "$a")
@@ -291,9 +291,9 @@ suite_builds() {
     else record fail "$s" "$a" "build failed: $(first_error "$log")"; fi
   done
   for a in "${loader_arches[@]}"; do
-    log=$(logfile "$s" "loader${p:+.$a}")
-    if IMAGE_PROFILE=$p build_loader "$log" "$a" >/dev/null; then record pass "$s" "loader${p:+.$a}"
-    else record fail "$s" "loader${p:+.$a}" "build failed: $(first_error "$log")"; fi
+    log=$(logfile "$s" "loader.$a")
+    if IMAGE_PROFILE=$p build_loader "$log" "$a" >/dev/null; then record pass "$s" "loader.$a"
+    else record fail "$s" "loader.$a" "build failed: $(first_error "$log")"; fi
   done
 }
 
@@ -354,12 +354,19 @@ suite_cpu_models() {
   local only=${1:-} base=EPYC,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 intel=Haswell-noTSX,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 label a model want
   while IFS='|' read -r label a model want; do
     [ -z "$only" ] || [ "$only" = "$label" ] || continue
-    [ "$a" = amd64 ] || { [ "$arch_scope" = all ] && command -v qemu-system-aarch64 >/dev/null; } || continue
+    case "$a" in
+      aarch64) [ "$arch_scope" = all ] && command -v qemu-system-aarch64 >/dev/null || continue ;;
+      riscv64) [ "$arch_scope" = all ] && [ -n "$have_riscv64" ] || continue ;;
+    esac
     gin "$a"
     unit any "inos.$a/$label" "${GIN[@]}" -- run_cpu "$a" "inos.$a" "$label" "$model" "$want"
   done <<EOF
 cpu.baseline|amd64|$base|
 cpu.armv8_0|aarch64|cortex-a72|
+cpu.no_sstc|riscv64|rv64,sstc=off,svpbmt=off|
+cpu.no_sv48|riscv64|max,sv48=off|ERROR: loader: this processor has no Sv48 page tables, which Silica requires
+cpu.vectors|riscv64|max,vlen=512|fpu: with vectors of 512 bits
+cpu.vectors_too_long|riscv64|max,vlen=1024|fpu: without vectors
 cpu.no_avx|amd64|$base,-avx,-avx2,-fma,-f16c|ERROR: loader: this processor lacks AVX (AMD64 v3), which Silica requires
 cpu.no_nx|amd64|$base,-nx|ERROR: loader: this processor lacks NX (no-execute pages), which Silica requires
 cpu.meltdown|amd64|$intel|ERROR: kernel: this processor is affected by Meltdown
@@ -368,6 +375,17 @@ EOF
   if [ -z "$only" ] || [ "$only" = cpu.hotplug_slots ]; then
     gin amd64
     unit any inos.amd64/cpu.hotplug_slots "${GIN[@]}" -- inos_on amd64 inos.amd64 smp_run cpu.hotplug_slots --smp 4 --maxcpus 8
+  fi
+  if [ "$arch_scope" = all ] && [ -n "$have_riscv64" ]; then
+    gin riscv64
+    while read -r label model want; do
+      [ -z "$only" ] || [ "$only" = "$label" ] || continue
+      unit any "inos.riscv64/$label" "${GIN[@]}" -- inos_on riscv64 inos.riscv64 "$model" "$label" --smp 2 $want
+    done <<EOF
+cpu.messages irq
+cpu.plic irq --plic
+cpu.plic_follow irq_follow --plic
+EOF
   fi
 }
 
@@ -441,7 +459,6 @@ suite_required_arch() {
   local a=$1
   case "$a" in
     aarch64) [ "$ms" -ge 2 ] || return 0 ;;
-    riscv64) [ "$ms" -ge 8 ] || return 0 ;;
     *) return 0 ;;
   esac
   if [ "$a" = aarch64 ] && [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ]; then return 0; fi
@@ -770,6 +787,7 @@ repo_units() {
 have_kernel=""; [ -d "$(checkout_of kernel)/kernel/arch/amd64" ] && have_kernel=1
 have_system=""; [ -f "$(checkout_of system)/Cargo.toml" ] && have_system=1
 have_aarch64=""; [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ] && have_aarch64=1
+have_riscv64=""; [ -d "$(checkout_of kernel)/kernel/arch/riscv64" ] && { command -v qemu-system-riscv64 >/dev/null || [ "$ms" -ge 8 ]; } && have_riscv64=1
 guests() {
   local t
   if want_axis guests; then
@@ -815,7 +833,18 @@ guests() {
       suite_inos aarch64
     fi
     suite_required_arch aarch64
-    suite_required_arch riscv64
+  fi
+  if want_axis riscv64 && [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; } && { in_scope kernel || in_scope system || in_scope os; }; then
+    if [ -n "$have_riscv64" ]; then
+      gin riscv64
+      unit any system.riscv64/system "${GIN[@]}" -- run_system riscv64 system.riscv64
+      system_test rogue_riscv riscv64
+      system_test rogue_riscv_msi riscv64
+      unit any inos.riscv64/panic_backtrace "${GIN[@]}" -- run_panic riscv64 inos.riscv64
+      unit any inos.riscv64/panic_backtrace_secondary "${GIN[@]}" -- run_panic riscv64 inos.riscv64 secondary
+      unit any inos.riscv64/null_object_faults "${GIN[@]}" -- run_panic riscv64 inos.riscv64 null
+      suite_inos riscv64
+    elif [ "$PHASE" = rest ]; then record skip inos.riscv64 boot_ok "qemu-system-riscv64 is not installed"; fi
   fi
 }
 
@@ -823,6 +852,7 @@ fn_hashes
 if [ "${#guests[@]}" -gt 0 ]; then
   guest_arches=(amd64)
   if [ "$arch_scope" = all ] && [ -n "$have_aarch64" ]; then guest_arches+=(aarch64); fi
+  if [ "$arch_scope" = all ] && [ -n "$have_riscv64" ]; then guest_arches+=(riscv64); fi
   for PHASE in quiet rest; do
     for guest in "${guests[@]}"; do
       if [[ $guest == fault_* ]]; then
@@ -837,7 +867,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [[ $guest == systest* ]]; then
@@ -850,6 +880,8 @@ if [ "${#guests[@]}" -gt 0 ]; then
             fi
           elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
             system_test "${guest%_aarch64}" aarch64
+          elif [ "$guest" = rogue_smmuv3 ]; then system_test "$guest" aarch64
+          elif [[ $guest == rogue_riscv* ]]; then system_test "$guest" riscv64
           else
             system_test "$guest"
             if [ "$arch_scope" = all ]; then
