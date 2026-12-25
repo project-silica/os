@@ -1,6 +1,8 @@
 use crate::workshop::Workshop;
 use std::env;
+use std::fs;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 const CONTAIN: &str = ". \"$SILICA_TOOLS/lib/common.sh\"; SILICA_CONTAINED=1 exec \"$0\" \"$@\"";
@@ -24,4 +26,12 @@ pub fn contain(workshop: &Workshop, tool: &str, args: &[String]) -> Result<(), S
 
 pub fn call(workshop: &Workshop, tool: &str, first: &str) -> Command {
     bash(workshop, tool, &format!("{LIB}; {first} \"$@\""))
+}
+
+pub fn first_error(log: &Path, longest: usize) -> String {
+    let text = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let named = |l: &&str| l.starts_with("error") || l.starts_with("ERROR");
+    let line = text.lines().find(named).or_else(|| text.lines().last());
+    line.unwrap_or_default().chars().take(longest).collect()
 }

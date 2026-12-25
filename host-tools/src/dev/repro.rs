@@ -79,7 +79,7 @@ impl Repro<'_> {
             let built = build.stderr(Stdio::inherit()).output();
             let built = built.map_err(|e| format!("build {n}: cannot run bash: {e}"))?;
             if !built.status.success() {
-                return Err(format!("build {n}: {}: {}", stage.name, first_error(&log)));
+                return Err(format!("build {n}: {}: {}", stage.name, shell::first_error(&log, 160)));
             }
             let file = String::from_utf8_lossy(&built.stdout);
             let file = Path::new(file.trim_end_matches('\n'));
@@ -155,14 +155,6 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         Ok(points) => symlink(points, to),
         Err(_) => fs::copy(from, to).map(|_| ()),
     }
-}
-
-fn first_error(log: &Path) -> String {
-    let text = fs::read(log).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
-    let named = |l: &&str| l.starts_with("error") || l.starts_with("ERROR");
-    let line = text.lines().find(named).or_else(|| text.lines().last());
-    line.unwrap_or_default().chars().take(160).collect()
 }
 
 fn other_locale() -> String {

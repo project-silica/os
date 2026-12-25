@@ -4,6 +4,7 @@ mod check_docs;
 mod check_protocols;
 mod ci;
 mod gc;
+mod golden;
 mod init;
 mod landed;
 mod launcher;

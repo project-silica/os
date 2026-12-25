@@ -8,6 +8,7 @@ mod elf;
 mod files;
 mod gc;
 mod git;
+mod golden;
 mod init;
 mod json;
 mod landed;
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
         "check-target-purity" => check_target_purity::run(&args),
         "ci" => ci::run(&args),
         "gc" => gc::run(&args),
+        "golden" => golden::run(&args),
         "init" => init::run(&args),
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
