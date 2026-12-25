@@ -242,6 +242,13 @@ run_pieces() {
   echo "$d"
 }
 
+trusted_roots() {
+  local from=$1/vendor/mozilla-roots
+  grep -Eqx '[0-9a-f]{64}  cacert\.pem' "$from/SHA256SUMS" && (cd "$from" && sha256sum -c --quiet --strict SHA256SUMS) ||
+    { echo "ERROR: $from/cacert.pem is not the published list of trusted roots"; return 1; }
+  mkdir -p "$2" && cp "$from/cacert.pem" "$2/ca-certificates.pem"
+}
+
 build_system_image() {
   if [ -n "${PIECES_ONCE:-}" ]; then build_system_image_locked "$@"
   else ( flock 9; build_system_image_locked "$@" ) 9>"$OUTBASE/build.lock"; fi
@@ -321,11 +328,8 @@ build_system_image_locked() {
       cp "$m" "$stage/$app_id/silica-app.toml" && cp "$sys/$app_id.elf" "$stage/$app_id/bin/$app_id" || { rm -rf "$stage"; return 1; }
       sys_specs+=("$app_id=$stage/$app_id")
     done
-    local certs_src="$(checkout_of os)/assets/certs/ca-certificates.pem"
-    if [ -f "$certs_src" ]; then
-      mkdir -p "$stage/silica-certs" && cp "$certs_src" "$stage/silica-certs/ca-certificates.pem" || { rm -rf "$stage"; return 1; }
-      sys_specs+=("silica-certs=$stage/silica-certs")
-    fi
+    trusted_roots "$(checkout_of os)" "$stage/silica-certs" >"$log" 2>&1 || { rm -rf "$stage"; return 1; }
+    sys_specs+=("silica-certs=$stage/silica-certs")
     mkdir -p "$stage/silica-fonts" || { rm -rf "$stage"; return 1; }
     cp "$(checkout_of system)"/desktop/ui/fonts/*.ttf "$(checkout_of os)"/assets/fonts/*.ttf "$stage/silica-fonts/" ||
       { rm -rf "$stage"; return 1; }
