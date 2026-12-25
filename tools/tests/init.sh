@@ -15,9 +15,9 @@ REAL_UTILS="bash env dirname basename readlink sed awk cat mkdir grep git head t
 stub() { printf '#!/bin/bash\nexit 0\n' >"$1"; chmod +x "$1"; }
 mkenv() {
   local e=$FX/$1 t r
-  mkdir -p "$e/bin" "$e/ws/kernel" "$e/fw/usr/share/OVMF" "$e/fw/usr/share/AAVMF"
+  mkdir -p "$e/bin" "$e/ws/kernel" "$e/fw/usr/share/OVMF" "$e/fw/usr/share/AAVMF" "$e/fw/usr/share/qemu-efi-riscv64"
   for t in $REAL_UTILS; do p=$(command -v "$t" 2>/dev/null) && ln -sf "$p" "$e/bin/$t"; done
-  for t in cargo size nm socat setpriv swtpm openssl perl mkfs.fat fsck.fat mcopy mkfs.exfat fsck.exfat mke2fs xorriso qemu-system-aarch64; do stub "$e/bin/$t"; done
+  for t in cargo size nm socat setpriv swtpm openssl perl mkfs.fat fsck.fat mcopy mkfs.exfat fsck.exfat mke2fs xorriso qemu-system-aarch64 qemu-system-riscv64; do stub "$e/bin/$t"; done
   cat >"$e/bin/qemu-system-x86_64" <<'EOF'
 #!/bin/bash
 [ "$1" = "-device" ] && [ "$2" = "help" ] && [ ! -f "$FAKE_TC_DIR/no-virtio-gpu" ] && echo 'name "virtio-gpu-pci", bus PCI'
@@ -39,6 +39,7 @@ EOF
   echo "${2:-0}" >"$e/ws/MILESTONE"
   : >"$e/fw/usr/share/OVMF/OVMF_CODE_4M.fd"
   : >"$e/fw/usr/share/AAVMF/AAVMF_CODE.fd"
+  : >"$e/fw/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd"
   cp "$REAL_WS/bootstrap.pins" "$e/ws/" 2>/dev/null || echo x >"$e/ws/bootstrap.pins"
 
   for r in $(sed -n 's/^\[repos\.\("\{0,1\}\)\([^]"]*\)\1\]$/\2/p' "$SRC/../manifest.toml") os; do
@@ -91,6 +92,8 @@ expect_one_error m2 aarch64 'aarch64'
 grep -q '^SKIP:' <<<"$OUT" && bad "m2: aarch64 is needed at M2, must not SKIP: $OUT"
 mkenv m2q 2; rm -f "$FX/m2q/bin/qemu-system-aarch64"
 expect_one_error m2q aarch64 'aarch64'
+mkenv m8q 8; rm -f "$FX/m8q/bin/qemu-system-riscv64"
+expect_one_error m8q riscv64 'riscv64'
 mkenv m5gpu 5; touch "$FX/m5gpu/no-virtio-gpu"
 run m5gpu
 [ "$RC" = 0 ] && [ "$(errs)" = 0 ] && grep '^SKIP:' <<<"$OUT" | grep 'qemu-system-gui' >/dev/null || bad "m5gpu: M5 without virtio-gpu-pci must SKIP cleanly: $OUT"

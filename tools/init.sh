@@ -53,6 +53,14 @@ if ! command -v qemu-system-aarch64 >/dev/null || [ $aa = 0 ]; then
   if [ "$ms" -ge 2 ]; then need "qemu-system-aarch64 or its UEFI firmware is missing" "install QEMU aarch64 and edk2-aarch64"
   else later "qemu-system-aarch64 and edk2-aarch64 firmware" 2 "install QEMU aarch64 and edk2-aarch64"; fi
 fi
+rv=0
+for f in /usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd /usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd; do
+  [ -f "$FW$f" ] && rv=1
+done
+if ! command -v qemu-system-riscv64 >/dev/null || [ $rv = 0 ]; then
+  if [ "$ms" -ge 8 ]; then need "qemu-system-riscv64 or its UEFI firmware is missing" "install QEMU riscv64 and edk2-riscv64"
+  else later "qemu-system-riscv64 and edk2-riscv64 firmware" 8 "install QEMU riscv64 and edk2-riscv64"; fi
+fi
 if ! have_kvm; then
   if [ -n "${SILICA_REQUIRE_KVM:-}" ]; then
     need "KVM is required" "grant read and write access to /dev/kvm and unset SILICA_NO_KVM"

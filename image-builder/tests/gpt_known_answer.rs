@@ -37,6 +37,8 @@ fn contents(seed: usize, len: usize) -> Vec<u8> {
 fn files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("EFI/BOOT/BOOTX64.EFI", contents(1, 1)),
+        ("EFI/BOOT/BOOTRISCV64.EFI", contents(7, 900)),
+        ("THIRTEENTHREE", contents(8, 3)),
         ("SILICA/KERNEL.ELF", contents(2, 70_000)),
         ("SILICA/RAMDISK.IMG", contents(3, 512)),
         ("SILICA/CMDLINE.TXT", contents(4, 511)),
@@ -148,11 +150,29 @@ impl<'a> Fat<'a> {
             let mut want = format!("{base:<8}{ext:<3}").into_bytes();
             want.truncate(11);
             let mut found = None;
+            let mut long: Vec<u16> = Vec::new();
+            let mut sum = 0;
             for e in dir.chunks(32) {
                 if e[0] == 0 {
                     break;
                 }
-                if e[0] != 0xE5 && e[11] != 0x0F && e[..11] == want[..] {
+                if e[11] == 0x0F {
+                    if e[0] & 0x40 != 0 {
+                        long.clear();
+                        sum = e[13];
+                    }
+                    assert_eq!(e[13], sum, "one checksum for the whole name");
+                    let part = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].map(|at| le16(e, at) as u16);
+                    long.splice(0..0, part);
+                    continue;
+                }
+                let name = String::from_utf16(long.split(|u| *u == 0).next().unwrap()).unwrap();
+                if !long.is_empty() {
+                    let of_short = e[..11].iter().fold(0u8, |s, c| s.rotate_right(1).wrapping_add(*c));
+                    assert_eq!(of_short, sum, "the long name belongs to this entry");
+                }
+                long.clear();
+                if e[0] != 0xE5 && (name == *part || name.is_empty() && e[..11] == want[..]) {
                     found = Some(e);
                     break;
                 }

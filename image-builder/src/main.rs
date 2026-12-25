@@ -5,6 +5,7 @@ const ARCHIVE: &str = "SILICA/RAMDISK.IMG";
 const CMDLINE: &str = "SILICA/CMDLINE.TXT";
 const SIGNATURE: &str = "SILICA/BOOT.SIG";
 const READ: &str = "--read needs <disk image> <ESP/PATH> <host file>";
+const EFI: &str = "--efi needs <riscv64 ELF> <EFI program>";
 
 fn seed(path: &str) -> Result<[u8; 32], String> {
     std::fs::read(path)
@@ -102,6 +103,13 @@ fn run() -> Result<(), String> {
                 let image = std::fs::read(&disk).map_err(|e| format!("{disk}: {e}"))?;
                 let data = silica_image::read_file(&image, &path).ok_or_else(|| format!("{disk} has no {path}"))?;
                 return std::fs::write(&to, data).map_err(|e| format!("{to}: {e}"));
+            }
+            "--efi" => {
+                let (elf, to) = (args.next(), args.next());
+                let (elf, to) = (elf.ok_or(EFI)?, to.ok_or(EFI)?);
+                let file = std::fs::read(&elf).map_err(|e| format!("{elf}: {e}"))?;
+                let program = silica_image::pe::from_elf(&file).map_err(|e| format!("{elf}: {e}"))?;
+                return std::fs::write(&to, program).map_err(|e| format!("{to}: {e}"));
             }
             "--boot-keys" => {
                 let (seed, keys) = (args.next(), args.next());
