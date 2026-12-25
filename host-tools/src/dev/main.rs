@@ -3,6 +3,7 @@ mod check_deps;
 mod check_docs;
 mod check_protocols;
 mod check_target_purity;
+mod ci;
 mod elf;
 mod files;
 mod gc;
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         "check-docs" => check_docs::run(&args),
         "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
+        "ci" => ci::run(&args),
         "gc" => gc::run(&args),
         "init" => init::run(&args),
         "landed" => landed::run(&args),

@@ -2,6 +2,7 @@ mod bench;
 mod check_deps;
 mod check_docs;
 mod check_protocols;
+mod ci;
 mod gc;
 mod init;
 mod landed;
