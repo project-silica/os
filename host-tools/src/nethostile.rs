@@ -301,7 +301,9 @@ fn main() {
             }
         }
         "returning" => {
-            let port = 45_000 + (std::process::id() % 5_000) as u16;
+            // Below the ports the host gives its own connections (32768 on): one
+            // of those, just closed, still holds its port.
+            let port = 20_000 + (std::process::id() % 5_000) as u16;
             if let Err(e) = answer_from(host, port, guest) {
                 fail(format!("the first connection from port {port} was not answered: {e}"));
             }

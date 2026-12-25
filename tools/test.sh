@@ -662,7 +662,7 @@ suite_tools() { # tool self-tests (os/tools/tests/*.sh), each a unit: they take 
 tool_test() { (unset SILICA_MILESTONE SILICA_EVIDENCE SILICA_FRESH; run_named os "tools/tests/$1" os.tools >/dev/null); }
 
 miri_error() { # the line that says why Miri failed, else the first error
-  local l; l=$(grep -m1 -E "Undefined Behavior|memory leaked|unsupported operation|panicked" "$1" | cut -c1-160)
+  local l; l=$(grep -m1 -E "Undefined Behavior|memory leaked|unsupported operation|panicked|^miri: ended" "$1" | cut -c1-160)
   if [ -n "$l" ]; then echo "$l"; else first_error "$1"; fi
 }
 
@@ -741,7 +741,11 @@ suite_miri() {
         bash -c '
           IFS=$(printf "\t") read -r bid bkey kind exe rest <<<"$1"
           IFS=$(printf "\t") read -r -a names <<<"$rest"
-          "$2" runner "$exe" --exact "${names[@]}" >"$3/b.$bid.out" 2>&1
+          "$2" runner "$exe" --exact "${names[@]}" >"$3/b.$bid.out" 2>&1; rc=$?
+          case $rc in
+            0|101) ;; # 101: a test failed, and says why
+            *) printf "\nmiri: ended with exit %s in: %s\n" "$rc" "$(grep "^test " "$3/b.$bid.out" | tail -n 1)" >>"$3/b.$bid.out" ;;
+          esac
           printf "%s\t%s\n" "$bkey" "$SECONDS" >"$3/b.$bid.time"
         ' _ {} "$runner" "$dir"
     cat "$dir"/b.*.time >"$times.new" 2>/dev/null && mv "$times.new" "$times"

@@ -56,6 +56,7 @@ cat >"$FX/bin/fake-cargo-miri" <<'EOF'
 #!/bin/bash
 [ "$1" = runner ] || exit 2
 if [ -e "$FAKE_FX/miri_fail" ] && [ "${3:-}" != --list ]; then echo "error: Undefined Behavior: fake"; exit 1; fi
+if [ -e "$FAKE_FX/miri_killed" ] && [ "${3:-}" != --list ]; then printf 'test %s ... ' "$4"; kill -KILL $$; fi
 exec "$2" "${@:3}"
 EOF
 chmod +x "$FX/bin/fake-cargo-miri"
@@ -190,6 +191,11 @@ has '^kernel\.miri: pass=0 fail=1 skipped=0$' || bad "miri failure: summary wron
 has '^kernel\.loom\.queue_model: pass=1 ' || bad "miri failure: loom models must still run: $OUT"
 shape miri-failure
 grep -Rq 'Undefined Behavior' "$WS/target/logs/kernel.miri" 2>/dev/null || bad "miri failure: Miri's output is not kept under target/logs/kernel.miri/"
+# One that is ended says in which test, not what the tests before it did.
+: >"$FX/miri_killed"
+run --full --repo kernel
+rm -f "$FX/miri_killed"
+has '^ERROR: kernel\.miri::[^ ]+: miri: ended with exit 137 in: test ' || bad "miri killed: ERROR must name the test it was in: $OUT"
 
 # ---- 4. no models: nothing to report before M2, an error from M2 on ----------
 write_lib; rm -f "$K/kernel-core/tests/loom_models.rs"
