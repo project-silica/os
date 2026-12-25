@@ -1,7 +1,13 @@
 mod bench;
 mod check_deps;
 mod check_docs;
+mod check_protocols;
 mod gc;
+mod init;
 mod landed;
 mod launcher;
+mod patched_crates;
+mod pin;
+mod source_pins;
 mod symbolize;
+mod sync;

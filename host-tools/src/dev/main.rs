@@ -1,12 +1,20 @@
+mod cargo;
 mod check_deps;
 mod check_docs;
+mod check_protocols;
 mod check_target_purity;
 mod files;
 mod gc;
+mod git;
+mod init;
 mod json;
 mod landed;
+mod patched_crates;
+mod pin;
+mod pins;
 mod sha256;
 mod symbolize;
+mod sync;
 mod workshop;
 
 use std::process::ExitCode;
@@ -35,10 +43,15 @@ fn main() -> ExitCode {
     let done = match name.as_str() {
         "check-deps" => check_deps::run(&args),
         "check-docs" => check_docs::run(&args),
+        "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "gc" => gc::run(&args),
+        "init" => init::run(&args),
         "landed" => landed::run(&args),
+        "patched-crates" => patched_crates::run(&args),
+        "pin" => pin::run(&args),
         "symbolize" => symbolize::run(&args),
+        "sync" => sync::run(&args),
         _ => {
             println!("ERROR: dev: no tool is named {name:?}");
             return ExitCode::from(2);

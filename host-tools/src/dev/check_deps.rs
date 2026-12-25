@@ -1,3 +1,4 @@
+use crate::cargo::metadata;
 use crate::files::{under, walk};
 use crate::json::Json;
 use crate::sha256;
@@ -6,7 +7,6 @@ use crate::{Done, Stop, stop};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 
 const LAW: &str = "(not allowed: spec/SPEC.md section 4, Dependencies)";
@@ -156,27 +156,6 @@ impl Repos {
         };
         (!allowed(repo, &to, name)).then(|| format!("{repo}/{package} depends on {to}/{name} {LAW}"))
     }
-}
-
-fn metadata(dir: &Path, manifest: &Path) -> Option<Json> {
-    let args = [
-        "metadata",
-        "--no-deps",
-        "--format-version",
-        "1",
-        "--offline",
-        "--manifest-path",
-    ];
-    let out = Command::new("cargo")
-        .args(args)
-        .arg(manifest)
-        .current_dir(dir)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| Json::parse(&String::from_utf8_lossy(&out.stdout)))
-        .flatten()
 }
 
 fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {

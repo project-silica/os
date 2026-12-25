@@ -14,9 +14,8 @@ printf '#!/bin/sh\necho "ran $*"\n' >"$out"
 chmod 700 "$out"
 "#;
 
-#[test]
-fn tools_started_together_each_compile_apart() {
-    let b = Bench::new("launcher");
+fn launcher(name: &str) -> Bench {
+    let b = Bench::new(name);
     b.write("ws/os/host-tools/src/dev/main.rs", "fn main() {}");
     b.write("bin/rustc", COMPILER);
     let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/dev");
@@ -25,6 +24,12 @@ fn tools_started_together_each_compile_apart() {
         fs::set_permissions(b.at(f), fs::Permissions::from_mode(0o700)).unwrap();
     }
     symlink("dev", b.at("ws/os/tools/gc.sh")).unwrap();
+    b
+}
+
+#[test]
+fn tools_started_together_each_compile_apart() {
+    let b = launcher("launcher");
     let path = format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap());
     let start = || {
         let mut tool = Command::new(b.at("ws/os/tools/gc.sh"));
@@ -34,7 +39,7 @@ fn tools_started_together_each_compile_apart() {
             .stderr(Stdio::piped());
         tool.spawn().unwrap()
     };
-    let started: Vec<_> = (0..4).map(|_| start()).collect();
+    let started: Vec<_> = (0..16).map(|_| start()).collect();
     for tool in started {
         let ran = tool.wait_with_output().unwrap();
         assert_eq!(
@@ -46,4 +51,23 @@ fn tools_started_together_each_compile_apart() {
     }
     let left = fs::read_dir(b.at("ws/os/target/dev")).unwrap().count();
     assert_eq!(left, 1, "only the finished program stays");
+}
+
+#[test]
+fn a_machine_without_a_compiler_is_told_to_get_one() {
+    let b = launcher("launcher-bare");
+    for tool in ["sh", "basename", "cat", "cut", "dirname", "readlink", "sha256sum"] {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(tool))
+            .find(|f| f.is_file());
+        fs::create_dir_all(b.at("bare")).unwrap();
+        symlink(found.unwrap(), b.at("bare").join(tool)).unwrap();
+    }
+    let ran = Command::new(b.at("ws/os/tools/gc.sh"))
+        .env("PATH", b.at("bare"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let want = "ERROR: gc: rustc is not installed (fix: install rustup)\n";
+    assert_eq!((ran.status.code(), said.as_str()), (Some(2), want));
 }

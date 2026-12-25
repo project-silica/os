@@ -1,8 +1,8 @@
+use crate::git::{ask, quiet as git};
 use crate::workshop::Workshop;
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 
 pub fn run(args: &[String]) -> Done {
@@ -42,17 +42,6 @@ pub fn run(args: &[String]) -> Done {
     }
     println!("LANDED: every repository is on main, pushed, with no other branch or worktree");
     Ok(())
-}
-
-fn ask(dir: &Path, program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).current_dir(dir).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
-}
-
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    ask(dir, "git", args)
 }
 
 fn look(dir: &Path, remote: bool) -> Vec<String> {

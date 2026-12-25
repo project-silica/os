@@ -30,4 +30,8 @@ for i in 2 3 4; do
   [ -s "$fx/$i" ] && ! grep -qv '^system\.amd64/' "$fx/$i" ||
     { echo "ERROR: expected guest checks alone on shard $i"; exit 1; }
 done
+mkdir "$ws/idl"
+echo "[repos.idl]" >>"$ws/os/manifest.toml"
+"$ws/os/tools/test.sh" --repo idl --fast --plan --fresh >"$fx/idl" || { cat "$fx/idl"; exit 1; }
+grep -q "^plan: idl.compat:" "$fx/idl" || { echo "ERROR: the fast tier of idl leaves out its compatibility check"; exit 1; }
 echo "SYSTEM SHARDS: OK"
