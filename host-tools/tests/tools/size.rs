@@ -1,9 +1,7 @@
 use crate::bench::{Bench, Ran, sum};
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::process::Command;
 
-const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/lib");
 const ELF: &str = "kernel.elf";
 const SYSCALLS: &str = "ws/kernel/kernel-core/src/syscall.rs";
 const OBJECTS: &str = "ws/kernel/kernel-core/src/object.rs";
@@ -392,10 +390,7 @@ fn it_changes_nothing_and_takes_no_arguments() {
 
 fn with_a_build(name: &str, build: &str) -> Shop {
     let shop = Shop::good(name, 1);
-    let lib = shop.b.at("ws/os/tools/lib");
-    fs::create_dir_all(&lib).unwrap();
-    symlink(format!("{LIB}/common.sh"), lib.join("common.sh")).unwrap();
-    shop.b.write("ws/os/tools/lib/build.sh", build);
+    shop.b.build_lib(build);
     shop.b.write("ws/system/Cargo.toml", "");
     shop
 }

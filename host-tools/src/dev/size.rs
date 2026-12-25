@@ -192,8 +192,12 @@ pub fn run(args: &[String]) -> Done {
     let out = workshop.out()?;
     if builds {
         let log = out.dir.join("size.server-image.log");
-        let mut build = shell::call(&workshop, "size", "build_server_image");
-        let built = build.arg("amd64").arg(&log).stdout(Stdio::null()).status();
+        let mut build = shell::call(&workshop, "size", "");
+        let built = build
+            .args(["build_server_image", "amd64"])
+            .arg(&log)
+            .stdout(Stdio::null())
+            .status();
         if !built.is_ok_and(|s| s.success()) {
             look.bad(&format!(
                 "minimal server image: the build failed (log: {})",

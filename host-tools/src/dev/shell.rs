@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 const CONTAIN: &str = ". \"$SILICA_TOOLS/lib/common.sh\"; SILICA_CONTAINED=1 exec \"$0\" \"$@\"";
-const CALL: &str = ". \"$SILICA_TOOLS/lib/common.sh\"; . \"$SILICA_TOOLS/lib/build.sh\"; \"$@\"";
+const LIB: &str = ". \"$SILICA_TOOLS/lib/common.sh\"; . \"$SILICA_TOOLS/lib/build.sh\"";
 
 fn bash(workshop: &Workshop, tool: &str, script: &str) -> Command {
     let mut bash = Command::new("bash");
@@ -22,8 +22,6 @@ pub fn contain(workshop: &Workshop, tool: &str, args: &[String]) -> Result<(), S
     Err(format!("cannot run bash: {failed}"))
 }
 
-pub fn call(workshop: &Workshop, tool: &str, function: &str) -> Command {
-    let mut call = bash(workshop, tool, CALL);
-    call.arg(function);
-    call
+pub fn call(workshop: &Workshop, tool: &str, first: &str) -> Command {
+    bash(workshop, tool, &format!("{LIB}; {first} \"$@\""))
 }

@@ -13,6 +13,7 @@ mod landed;
 mod patched_crates;
 mod pin;
 mod pins;
+mod repro;
 mod sha256;
 mod shell;
 mod size;
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
+        "repro" => repro::run(&args),
         "size" => size::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),

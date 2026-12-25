@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -45,6 +45,13 @@ impl Bench {
     pub fn script(&self, path: &str, text: &str) {
         self.write(path, &format!("#!/bin/sh\n{text}"));
         fs::set_permissions(self.at(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub fn build_lib(&self, text: &str) {
+        let common = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/lib/common.sh");
+        fs::create_dir_all(self.at("ws/os/tools/lib")).unwrap();
+        symlink(common, self.at("ws/os/tools/lib/common.sh")).unwrap();
+        self.write("ws/os/tools/lib/build.sh", text);
     }
 
     pub fn run(&self, args: &[&str]) -> Ran {
