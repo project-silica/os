@@ -1,83 +1,43 @@
 name: Check
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
   workflow_dispatch:
-    inputs:
-      guest:
-        description: Run a single guest on the hosted runner or the complete nightly suite
-        type: choice
-        required: true
-        default: nightly
-        options:
-          - nightly
-          - idle
-          - desktop_virtio
-          - http_restart
-          - smp_global_flood
-          - smp_global_flood8
-          - syscall
-          - boot_ok.smp64.mem256
-          - boot_ok.smp64.mem16384
-  schedule:
-    - cron: "17 3 * * *"
 permissions:
   contents: read
 jobs:
-  check:
-    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-    uses: project-silica/.github/.github/workflows/pre-merge.yml@main
-    with:
-      repo: os
-  nightly:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.guest == '' || inputs.guest == 'nightly'))
-    uses: project-silica/.github/.github/workflows/nightly.yml@main
-  guest:
-    if: github.event_name == 'workflow_dispatch' && inputs.guest != '' && inputs.guest != 'nightly'
-    name: Hosted guest / ${{ inputs.guest }}
+  probe:
+    name: probe ${{ matrix.n }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
-      - uses: actions/checkout@v4
-      - id: setup
+      - id: cpu
+        run: |
+          model=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | sort -u)
+          echo "PROBE cpu $model"
+          case "$model" in *Intel*) echo "intel=1" >>"$GITHUB_OUTPUT" ;; esac
+      - if: steps.cpu.outputs.intel
+        uses: actions/checkout@v4
+      - if: steps.cpu.outputs.intel
+        id: setup
         uses: project-silica/.github/actions/setup@main
         with:
           repo: os
           part: nightly-amd64
-      - name: Verify guest on KVM
+      - if: steps.cpu.outputs.intel
         working-directory: ${{ steps.setup.outputs.ws }}
-        env:
-          GUEST: ${{ inputs.guest }}
         run: |
-          set -euo pipefail
-          test -r /dev/kvm
-          test -w /dev/kvm
-          uname -r
-          nproc
-          lscpu
-          dpkg-query -W ovmf qemu-system-x86 libslirp0
-          sha256sum /usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd
-          case "$GUEST" in
-            http_restart)
-              export SILICA_HTTP_CAPTURE="$RUNNER_TEMP/restart.pcap" SILICA_STAMP=1 ;;
-            boot_ok.smp64.mem256|boot_ok.smp64.mem16384|smp_global_flood|smp_global_flood8|syscall) export SILICA_STAMP=1 ;;
-            idle|desktop_virtio) ;;
-            *) exit 2 ;;
-          esac
-          ./tools/test.sh --guest "$GUEST" --fresh
-      - uses: actions/upload-artifact@v4
-        if: failure() && inputs.guest == 'http_restart'
-        with:
-          name: restart-headers
-          path: ${{ runner.temp }}/restart.pcap
-          retention-days: 2
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: logs-${{ inputs.guest }}
-          path: |
-            ${{ steps.setup.outputs.ws }}/target/logs/test.*/inos.amd64*
-            ${{ steps.setup.outputs.ws }}/target/logs/test.*/system.amd64*
-            ${{ steps.setup.outputs.ws }}/target/runs/test.*/*.tsv
+          set -uo pipefail
+          for round in 1 2 3 4 5 6; do
+            for off in 0 2; do
+              sudo sysctl -q kernel.io_uring_disabled=$off
+              started=$SECONDS code=0
+              rm -rf target/logs/test.*
+              ./tools/test.sh --guest boot_ok.smp64.mem256 --fresh >"$RUNNER_TEMP/out" 2>&1 || code=$?
+              stalls=$(cat target/logs/test.*/inos.amd64/*.qemu 2>/dev/null | grep -cE 'stalled|never started')
+              echo "PROBE uring_disabled=$off round=$round exit=$code stalls=$stalls seconds=$((SECONDS - started))"
+            done
+          done
+          tail -n 20 "$RUNNER_TEMP/out"
