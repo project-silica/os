@@ -47,36 +47,45 @@ impl Picture {
 }
 
 fn font(path: &str) -> Result<Vec<(char, [u8; 16])>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    glyphs(&source).map_err(|e| format!("{path}: {e}"))
+}
+
+fn glyphs(source: &str) -> Result<Vec<(char, [u8; 16])>, String> {
+    let mut rows = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('[')?.strip_suffix("],"));
     let mut glyphs = Vec::new();
-    for line in text.lines() {
-        let Some((rows, comment)) = line.trim().strip_prefix('[').and_then(|l| l.split_once("], // ")) else {
-            continue;
-        };
-        let quoted = comment.trim_end();
-        let inner = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
-        let c = match inner {
-            "\\\\" => '\\',
-            s if s.chars().count() == 1 => s.chars().next().unwrap_or_default(),
-            _ => continue,
-        };
-        let mut g = [0u8; 16];
-        let mut n = 0;
-        for (i, v) in rows.split(',').enumerate() {
-            let v = v.trim();
-            let byte = v.strip_prefix("0x").and_then(|h| u8::from_str_radix(h, 16).ok());
-            match (g.get_mut(i), byte) {
-                (Some(slot), Some(b)) => *slot = b,
-                _ => return Err(format!("{path}: a glyph row that is not 16 bytes: {line}")),
-            }
-            n += 1;
-        }
-        if n != 16 {
-            return Err(format!("{path}: a glyph of {n} rows: {line}"));
-        }
-        glyphs.push((c, g));
+    for c in ' '..='~' {
+        let row = rows
+            .next()
+            .ok_or_else(|| format!("the font ends before its glyph for {c:?}"))?;
+        let bytes: Option<Vec<u8>> = row
+            .split(',')
+            .map(|v| u8::from_str_radix(v.trim().strip_prefix("0x")?, 16).ok())
+            .collect();
+        let glyph = bytes
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| format!("the glyph for {c:?} is not 16 bytes: {row}"))?;
+        glyphs.push((c, glyph));
     }
-    Ok(glyphs)
+    match rows.next() {
+        Some(row) => Err(format!("the font has a glyph after '~': {row}")),
+        None => Ok(glyphs),
+    }
+}
+
+#[test]
+fn a_font_is_printable_ascii_in_order() {
+    let row = |n: usize| format!("    [{}],\n", vec![format!("0x{n:02x}"); 16].join(", "));
+    let font = |n: usize| (0..n).map(row).collect::<String>();
+    let read = glyphs(&font(95)).unwrap();
+    assert_eq!(read[0], (' ', [0; 16]));
+    assert_eq!(read['P' as usize - 32], ('P', [48; 16]));
+    assert_eq!(read[94], ('~', [94; 16]));
+    assert!(glyphs(&font(94)).unwrap_err().contains("'~'"));
+    assert!(glyphs(&font(96)).is_err());
+    assert!(glyphs(&font(95).replacen("0x05, ", "", 1)).unwrap_err().contains("'%'"));
 }
 
 fn text(shot: &Picture, glyphs: &[(char, [u8; 16])], row: usize, text: &str) -> Result<(), String> {
