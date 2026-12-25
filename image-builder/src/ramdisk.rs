@@ -1,36 +1,18 @@
-//! The initial ramdisk archive (component A03): the server images the loader
-//! hands to the kernel. The format is documented in `image-builder/README.md`.
-//!
-//! Little-endian, deterministic, and strict: a reader accepts exactly the
-//! bytes a writer produces, so any corruption is rejected. The reader is
-//! the kernel's own (`silica_formats::ramdisk`), so the parser tested here
-//! is the one that decides what boots.
-
 use silica_formats::ramdisk::{self as format, Malformed};
 use std::fmt;
 
 pub use format::{ALIGN, ENTRY, HEADER, MAGIC, MAX_ENTRIES, NAME_MAX, VERSION};
 
-/// Why an archive or an entry was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RamdiskError {
-    /// The archive is shorter than its header or table claims, or longer than its length field.
     Truncated,
-    /// The magic bytes are wrong.
     BadMagic,
-    /// The version is not [`VERSION`].
     BadVersion(u32),
-    /// The checksum does not match.
     BadChecksum,
-    /// A reserved field or padding byte is not zero.
     NotZero,
-    /// More than [`MAX_ENTRIES`] entries.
     TooMany,
-    /// A name is empty, too long, or has a character outside `A-Z a-z 0-9 . _ -`.
     BadName(String),
-    /// Two entries share a name.
     Duplicate(String),
-    /// Entry `n` has an offset or size that is not the canonical placement.
     BadEntry(usize),
 }
 
@@ -60,19 +42,16 @@ const fn align(n: usize) -> usize {
     n.div_ceil(ALIGN) * ALIGN
 }
 
-/// Builds an archive.
 #[derive(Default)]
 pub struct Ramdisk {
     entries: Vec<(String, Vec<u8>)>,
 }
 
 impl Ramdisk {
-    /// An empty archive.
     pub fn new() -> Ramdisk {
         Ramdisk::default()
     }
 
-    /// Append an entry. Order is kept.
     pub fn add(&mut self, name: &str, data: Vec<u8>) -> Result<(), RamdiskError> {
         if !name_ok(name) {
             return Err(RamdiskError::BadName(name.to_owned()));
@@ -87,7 +66,6 @@ impl Ramdisk {
         Ok(())
     }
 
-    /// The archive bytes.
     pub fn build(&self) -> Vec<u8> {
         let mut offset = align(HEADER + ENTRY * self.entries.len());
         let mut table = Vec::new();
@@ -108,7 +86,7 @@ impl Ramdisk {
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         out.extend_from_slice(&(offset as u64).to_le_bytes());
-        out.extend_from_slice(&[0u8; 8]); // checksum and reserved, filled below
+        out.extend_from_slice(&[0u8; 8]);
         out.extend_from_slice(&table);
         out.extend_from_slice(&body);
         let crc = format::crc32c(&out);
@@ -117,50 +95,39 @@ impl Ramdisk {
     }
 }
 
-/// One entry of a parsed archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry<'a> {
-    /// The entry name.
     pub name: &'a str,
-    /// The entry contents.
     pub data: &'a [u8],
 }
 
-/// A validated archive, borrowing the bytes it was parsed from.
 #[derive(Debug, Clone)]
 pub struct Parsed<'a> {
     entries: Vec<Entry<'a>>,
 }
 
 impl<'a> Parsed<'a> {
-    /// Number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// True when there are no entries.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Entry `i` in archive order.
     pub fn entry(&self, i: usize) -> Option<Entry<'a>> {
         self.entries.get(i).copied()
     }
 
-    /// The contents of the entry called `name`.
     pub fn get(&self, name: &str) -> Option<&'a [u8]> {
         self.entries.iter().find(|e| e.name == name).map(|e| e.data)
     }
 
-    /// All entries in archive order.
     pub fn iter(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
         self.entries.iter().copied()
     }
 }
 
-/// Validate `archive` completely (`silica_formats::ramdisk::check`, the
-/// kernel's own) and return its entries.
 pub fn parse(archive: &[u8]) -> Result<Parsed<'_>, RamdiskError> {
     let name = |i: usize| {
         format::entries(archive)

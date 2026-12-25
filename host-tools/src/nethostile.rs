@@ -1,49 +1,8 @@
-//! A hostile host on the guest's link, for the interop test:
-//! `nethostile <relay> <guest address> <host address> <arp|synflood|returning|timewait|shutwindow|crosslisten>`.
-//!
-//! The host is the guest's router on a tap interface of the test's own.
-//! This program forges frames for that link and hands each to `<relay>`, a
-//! UDP address where the test runs `socat -u UDP-RECV:<port> INTERFACE:<tap>`
-//! as root (one datagram, one frame on the tap: no raw socket here). Then it
-//! asks the guest's httpd for an answer the ordinary way, from the host's
-//! own stack: the guest must still answer the host.
-//!
-//! - `arp`: an unsolicited ARP reply, a request and a gratuitous ARP, each
-//!   saying the host's address (the guest's router) is at another hardware
-//!   address. A guest that believed one sends its answers to that address,
-//!   where nobody takes them: the host's connection times out.
-//! - `synflood`: 300 SYNs to port 80 from addresses on the link that do not
-//!   exist (they never answer the SYN-ACK; addresses off the link would be
-//!   forwarded by the host). A guest that keeps every unfinished handshake
-//!   until its backlog is full refuses the host's connection; one that
-//!   evicts an unfinished handshake for the host's SYN must give the SYN
-//!   that place at once, as the first connection is asked for only once.
-//!
-//! - `returning`: the host connects, the guest answers and closes first, and
-//!   after the same flood the host comes back from the port it had. A guest
-//!   that gives new peers the place of an unfinished handshake, and none to
-//!   one whose last connection is still in TIME-WAIT, lets a flood shut out
-//!   whoever was there in the last minute.
-//! - `timewait`: 400 short connections in a row, each answered and closed
-//!   by the guest first, so each stays in TIME-WAIT there for a minute. A
-//!   guest whose TIME-WAIT holds places in its table of live connections
-//!   refuses the host once they are full.
-//! - `shutwindow`: 140 connections that each ask for an answer httpd writes
-//!   whole and closes after, and never read it (the test clamps the host's
-//!   window on this route, so it shuts with most of the answer unsent) while
-//!   the host's stack answers every probe. A guest that keeps each closed
-//!   connection for as long as its peer answers refuses the host once its
-//!   program's places are full.
-//!
-//! Prints `nethostile: <case>: ok` or `ERROR: nethostile: <case>: <why>`
-//! and exits 0 or 1.
-
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::process::{Command, Stdio, exit};
 use std::time::{Duration, Instant};
 
-/// Frames go to the relay, which puts each on the link.
 struct Link(UdpSocket, SocketAddr);
 
 impl Link {
@@ -59,14 +18,12 @@ impl Link {
         if let Err(e) = self.0.send_to(frame, self.1) {
             eprintln!("nethostile: a frame was not sent: {e}");
         }
-        // The relay reads one datagram at a time.
         std::thread::sleep(Duration::from_micros(200));
     }
 }
 
 type Mac = [u8; 6];
 
-/// The hardware address of `ip` in the host's neighbour table.
 fn neighbour(ip: Ipv4Addr) -> Option<Mac> {
     let table = std::fs::read_to_string("/proc/net/arp").ok()?;
     let line = table
@@ -118,17 +75,16 @@ fn fold(mut acc: u32) -> u16 {
     !(acc as u16)
 }
 
-/// An IPv4 packet carrying a TCP SYN from `src`:`sport` to `dst`:`dport`.
 fn syn(src: Ipv4Addr, sport: u16, dst: Ipv4Addr, dport: u16, seq: u32) -> Vec<u8> {
     let mut t = Vec::new();
     t.extend_from_slice(&sport.to_be_bytes());
     t.extend_from_slice(&dport.to_be_bytes());
     t.extend_from_slice(&seq.to_be_bytes());
     t.extend_from_slice(&0u32.to_be_bytes());
-    t.extend_from_slice(&[6 << 4, 0x02]); // 24-byte header, SYN
+    t.extend_from_slice(&[6 << 4, 0x02]);
     t.extend_from_slice(&65535u16.to_be_bytes());
-    t.extend_from_slice(&[0, 0, 0, 0]); // checksum, urgent
-    t.extend_from_slice(&[2, 4, 0x05, 0xB4]); // MSS 1460
+    t.extend_from_slice(&[0, 0, 0, 0]);
+    t.extend_from_slice(&[2, 4, 0x05, 0xB4]);
     let mut pseudo = Vec::new();
     pseudo.extend_from_slice(&src.octets());
     pseudo.extend_from_slice(&dst.octets());
@@ -147,7 +103,6 @@ fn syn(src: Ipv4Addr, sport: u16, dst: Ipv4Addr, dport: u16, seq: u32) -> Vec<u8
     ip
 }
 
-/// One HTTP answer from the guest, asked the ordinary way within `within`.
 fn answer(guest: Ipv4Addr, within: Duration) -> Result<(), String> {
     let deadline = Instant::now() + within;
     let mut last = String::new();
@@ -176,7 +131,6 @@ fn answer(guest: Ipv4Addr, within: Duration) -> Result<(), String> {
     Err(last)
 }
 
-/// One HTTP answer from the guest, from one connection: no retry.
 fn answer_once(guest: Ipv4Addr) -> Result<(), String> {
     let mut s = TcpStream::connect_timeout(&SocketAddr::from((guest, 80)), Duration::from_secs(3))
         .map_err(|e| format!("connect: {e}"))?;
@@ -195,8 +149,6 @@ fn answer_once(guest: Ipv4Addr) -> Result<(), String> {
     }
 }
 
-/// 300 SYNs to port 80 from addresses on the link that do not exist, each
-/// `round` from ports and hardware addresses of its own.
 fn flood(link: &Link, guest_mac: Mac, host: Ipv4Addr, guest: Ipv4Addr, round: u8) {
     let [a0, a1, a2, _] = host.octets();
     for i in 0..300u32 {
@@ -208,9 +160,6 @@ fn flood(link: &Link, guest_mac: Mac, host: Ipv4Addr, guest: Ipv4Addr, round: u8
     }
 }
 
-/// One answer from the guest over a connection from the host's port `port`,
-/// closed by the guest first. (socat, which the test has already: the
-/// standard library's sockets cannot be given a port to connect from.)
 fn answer_from(host: Ipv4Addr, port: u16, guest: Ipv4Addr) -> Result<(), String> {
     let mut child = Command::new("socat")
         .args(["-t0.1", "-"])
@@ -222,7 +171,6 @@ fn answer_from(host: Ipv4Addr, port: u16, guest: Ipv4Addr) -> Result<(), String>
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("socat did not start: {e}"))?;
-    // (Its input stays open until it ends: it would close this side first.)
     let mut to = child.stdin.take();
     if let Some(to) = to.as_mut() {
         let _ = to.write_all(b"GET /1000 HTTP/1.1\r\nHost: guest\r\nConnection: close\r\n\r\n");
@@ -262,8 +210,6 @@ fn main() {
     match case.as_str() {
         "arp" => {
             for _ in 0..3 {
-                // An unsolicited reply to the guest, a request to it, and a
-                // gratuitous ARP, each with the host's address at `forged`.
                 link.send(&ether(
                     guest_mac,
                     forged,
@@ -283,12 +229,6 @@ fn main() {
         "synflood" => {
             flood(&link, guest_mac, host, guest, 0);
             std::thread::sleep(Duration::from_millis(100));
-            // The host's first connection is taken, not refused: the flood
-            // has every place httpd paid for, so a guest that resets the
-            // SYN that evicts an unfinished handshake (the evicted one
-            // holding its place until its own reset is sent) refuses the
-            // host until a retry. A client that does not retry (the
-            // interop test's `quit`) was refused for good.
             if let Err(e) = answer_once(guest) {
                 fail(format!(
                     "after 300 SYNs from addresses that never answer, the guest refuses the host's first connection: {e}"
@@ -301,8 +241,6 @@ fn main() {
             }
         }
         "returning" => {
-            // Below the ports the host gives its own connections (32768 on): one
-            // of those, just closed, still holds its port.
             let port = 20_000 + (std::process::id() % 5_000) as u16;
             if let Err(e) = answer_from(host, port, guest) {
                 fail(format!("the first connection from port {port} was not answered: {e}"));
@@ -316,9 +254,6 @@ fn main() {
             }
         }
         "timewait" => {
-            // Short connections the guest closes first (its answer says
-            // `Connection: close`), one after another: each leaves one in
-            // TIME-WAIT on the guest for a minute.
             for i in 0..400 {
                 if let Err(e) = answer(guest, Duration::from_secs(3)) {
                     fail(format!(
@@ -328,17 +263,6 @@ fn main() {
             }
         }
         "shutwindow" => {
-            // Connections that ask for an answer httpd writes whole and
-            // finishes, and never read it: the host's window (the test
-            // clamps it to 4 KiB on this route) shuts with most of the
-            // answer still the guest's to send, and the host answers
-            // every probe of it for as long as it likes. First answers
-            // the stack takes whole from httpd (30,000 bytes: the
-            // connection is let go of, and the stack's to finish), then
-            // answers it cannot (50,000: httpd's block still holds the
-            // rest). Each time more of them than httpd may have
-            // connections: each must cost its place only until httpd
-            // needs it, so the host is answered all the same.
             for bytes in [30_000, 50_000] {
                 let mut held = Vec::new();
                 for _ in 0..140 {
@@ -364,13 +288,6 @@ fn main() {
             }
         }
         "crosslisten" => {
-            // A connection to another listener (port 22, the remote
-            // service's) whose handshake is under way while 300 SYNs that
-            // never finish arrive for port 80: the test delays the
-            // host's frames 200 ms, so the SYN for 22 arrives, then the
-            // flood, then the host's ACK. A guest that keeps unfinished
-            // handshakes in one pool for every listener gives the place
-            // of 22's to the flood, and answers the ACK with a reset.
             let other = std::thread::spawn(move || -> Result<(), String> {
                 let mut s = TcpStream::connect_timeout(&SocketAddr::from((guest, 22)), Duration::from_secs(5))
                     .map_err(|e| format!("connect: {e}"))?;

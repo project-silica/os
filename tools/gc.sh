@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Reclaim stale build/run/log/cache artifacts under target/.
-#   gc.sh [--dry-run] [--runs-mins M] [--logs-days D] [--caches] [--all] [--json]
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
 dry=0 runs_mins=60 logs_days=7 caches=0 all=0 json=0
@@ -29,7 +27,6 @@ rm_entry() {
 
 freed_kb=0 removed=0
 
-# 1. Stale run directories
 if [ -d "$OUTBASE/runs" ]; then
   if [ "$all" = 1 ]; then
     while IFS= read -r p; do [ -n "$p" ] && rm_entry "$p"; done < <(find "$OUTBASE/runs" -mindepth 1 -maxdepth 1)
@@ -38,7 +35,6 @@ if [ -d "$OUTBASE/runs" ]; then
   fi
 fi
 
-# 2. Old logs (keep active bench/results.json and recent logs)
 if [ -d "$OUTBASE/logs" ] && [ "$logs_days" -gt 0 ]; then
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -47,7 +43,6 @@ if [ -d "$OUTBASE/logs" ] && [ "$logs_days" -gt 0 ]; then
   done < <(find "$OUTBASE/logs" -mindepth 1 -maxdepth 1 -mtime +"$logs_days")
 fi
 
-# 3. Orphaned repo caches (not matching any active workshop repo checkout hash)
 if [ "$caches" = 1 ] && [ -d "$OUTBASE/cache" ]; then
   keep=" "
   for r in $(all_repos); do
@@ -62,7 +57,6 @@ if [ "$caches" = 1 ] && [ -d "$OUTBASE/cache" ]; then
   done
 fi
 
-# 4. Leaked cargo patch temp files
 if [ -d "$TMPDIR" ]; then
   while IFS= read -r p; do [ -n "$p" ] && rm_entry "$p"; done < <(find "$TMPDIR" -maxdepth 1 -name 'silica-patch.*.toml' -mmin +60 2>/dev/null)
 fi

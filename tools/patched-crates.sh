@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
-# The crates a port changes, made from the published ones:
-#
-#   tools/patched-crates.sh <directory of patches> <output directory>
-#   cargo --config <output directory>/config.toml ...
-#
-# A patch's first line names what it changes:
-#
-#   crate <name> <version> <sha256 of the published .crate>
-#
-# So a port keeps its changes and no copy of anybody's source. The crate comes
-# from Cargo's own cache or from crates.io, and only that very file is taken.
-# A patch applies exactly or not at all.
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=lib/common.sh
 source "$TOOLS/lib/common.sh"
 
 [ $# = 2 ] || die "usage: tools/patched-crates.sh <directory of patches> <output directory>"
@@ -22,7 +9,6 @@ patches=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 
-# named <patch>: the crate's name, version and checksum.
 named() {
   sed -n '1s/^crate \([A-Za-z0-9_-]* [0-9A-Za-z.+-]* [0-9a-f]\{64\}\)$/\1/p' "$1" | grep . ||
     die "$1: its first line does not name a crate" >&2
@@ -65,6 +51,5 @@ for job in "${jobs[@]}"; do wait "$job" || failed=1; done
     printf '"%s" = { package = "%s", path = "%s" }\n' "$key" "${names%% *}" "$out/$key"
   done
 } >"$out/config.toml.new"
-# Unchanged, it keeps its time, and Cargo its work.
 if cmp -s "$out/config.toml.new" "$out/config.toml"; then rm "$out/config.toml.new"
 else mv "$out/config.toml.new" "$out/config.toml"; fi

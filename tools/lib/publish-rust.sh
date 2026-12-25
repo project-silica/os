@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Keep rustup off bootstrap's mutable stage1. Each rustc resolves to one
-# complete generation, even as the next build replaces its input trees.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -25,8 +23,6 @@ for arch in "$@"; do
   fi
 done
 
-# Bootstrap symlinks rust-lld into the mutable LLVM build. Both lld and
-# the compiler driver load LLVM through $ORIGIN/../lib.
 linker=lib/rustlib/$host/bin/rust-lld
 cp -L --reflink=auto "$linker" bin/rust-lld
 ln -sfnT ../../../../bin/rust-lld "$linker"
@@ -34,9 +30,6 @@ for file in "$llvm"/lib/libLLVM.so.*; do
   [ -f "$file" ] || continue
   cp -L --reflink=auto "$file" lib/
 done
-# Bootstrap links these directories to its mutable source checkout. Keep
-# the standard library sources that belong to this SDK and leave the
-# compiler sources in the pinned compiler checkout.
 sources=lib/rustlib/src/rust
 if [ -L "$sources" ]; then
   src=$(readlink -e "$sources")
@@ -53,8 +46,6 @@ while IFS= read -r -d '' file; do
     exit 1
   fi
 done <"$work/links"
-# The same sources give the same bytes from every directory: a file that
-# names this one was built without the mapping (toolchain.sh).
 ws=$(cd "$(dirname "$self")/../../.." && pwd)
 status=0
 hits=$(grep -rlaF -e "$ws/" .) || status=$?
@@ -78,14 +69,10 @@ if [ -d "$release" ]; then
 else
   mv -T "$candidate" "$release"
 fi
-# Re-enumerate instead of only checking listed files. An extra stale
-# library can change compiler lookup without changing any listed bytes.
 (cd "$release" && manifest | cmp - SHA256SUMS &&
   find . -type l -printf '%P\t%l\n' | sort | cmp - SYMLINKS)
 ln -s "$release" "$work/current"
 mv -Tf "$work/current" "$root/current"
-# rustup retains the link to current. Subsequent publishes only need the
-# atomic exchange above, leaving the registered toolchain in place.
 if [ ! "$(rustup which --toolchain silica-native rustc 2>/dev/null || :)" -ef "$release/bin/rustc" ]; then
   rustup toolchain link silica-native "$root/current"
 fi

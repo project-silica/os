@@ -1,9 +1,3 @@
-# shellcheck shell=bash
-# Install Silica's published compiler, C library and linker instead of
-# building them (`toolchain.sh --prebuilt`; see it). os/manifest.toml names
-# the release and its content; project-silica/toolchain's workflow built it
-# from the sources that release names.
-
 pin() { sed -n "s/^$1 *= *\"\([^\"]*\)\".*/\1/p" "$MANIFEST"; }
 release=$(pin toolchain) sum=$(pin toolchain_sha256)
 [[ $release =~ ^[A-Za-z0-9.-]+$ && $sum =~ ^[0-9a-f]{64}$ ]] || die "os/manifest.toml names no published toolchain"
@@ -28,8 +22,6 @@ if [ ! -d "$dir" ]; then
   echo "$sum  $stage/archive" | sha256sum -c --quiet || die "$release is not what os/manifest.toml names"
   mkdir "$stage/image"
   tar --zstd --no-same-owner --same-permissions -C "$stage/image" -xf "$stage/archive" || die "cannot unpack $release"
-  # One that needs a library this machine lacks says so here, not in every
-  # build after it.
   for tool in native-rust/current/bin/rustc llvm-silica/bin/clang; do
     said=$("$stage/image/sdk/$tool" --version 2>&1) || die "$release does not run on this machine: ${said:-$tool failed}"
   done

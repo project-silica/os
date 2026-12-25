@@ -1,10 +1,3 @@
-# Physical hardware-limit roofline targets paired with os/bench/ratchet.tsv.
-# Prevents self-ratchet complacency: ratchet.tsv blocks regressions against
-# yesterday's Silica; this file states the physical ceiling we optimize toward
-# using `tools/profile.sh --roofline` (PMU IPC, cache/branch/dTLB MPKI).
-#
-# Columns (tab-separated):
-#   metric  unit  hw_floor  primary_limit
 null_syscall	ns	45	syscall+sysret silicon latency (~40 ns on 5 GHz AMD64) + register save
 ipc_roundtrip	ns	180	2x syscall+sysret + 2x cap lookup + register switch
 ctx_switch	ns	120	register switch + FPU/XSAVE state + scheduler charge

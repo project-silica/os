@@ -1,6 +1,0 @@
-# Open gaps (tools/bench.sh): a known regression against Silica's own best
-# (bench/ratchet.tsv) or a hardware-limit gate not yet closed. One line per gap:
-#   metric   ratchet|limit   bound   host   why
-# host is "-" for host-independent metrics (instruction counts, scaling ratios).
-# While a metric is no worse than its bound a run reports it OPEN and passes;
-# past it, ERROR. No milestone is declared over a line of a metric it requires.

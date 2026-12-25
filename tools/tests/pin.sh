@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Component manifest pinning and clean-checkout checks.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -18,15 +17,15 @@ cp -r "$SRC/lib" "$SRC/pin.sh" "$OS/tools/"
 ln -s os/tools "$WS/tools"
 ZERO40=$(printf 'a%.0s' $(seq 40))
 
-commit() { # commit <dir> <file> <text>: a commit changing one file
+commit() {
   echo "$3" >"$1/$2"; G -C "$1" add "$2"; G -C "$1" commit -qm "$3"
 }
 head_of() { G -C "$WS/$1" rev-parse refs/heads/main; }
-mkrepo() { # mkrepo <name>: a repository with two commits on main
+mkrepo() {
   mkdir -p "$WS/$1"; G -C "$WS/$1" init -q -b main .
   commit "$WS/$1" f "$1 one"; commit "$WS/$1" f "$1 two"
 }
-setup() { # a fresh workshop: spec, idl, .github cloned; kernel (milestone 1) not cloned; os
+setup() {
   local r
   for r in spec idl .github kernel; do rm -rf "${WS:?}/${r:?}"; done
   rm -rf "${OS:?}/.git" "${ST:?}"; mkdir -p "$ST"
@@ -43,27 +42,27 @@ setup() { # a fresh workshop: spec, idl, .github cloned; kernel (milestone 1) no
   chmod 644 "$MF"
   echo tools >"$OS/README"
   G -C "$OS" add -A; G -C "$OS" commit -qm base
-  for r in spec idl .github; do commit "$WS/$r" f three; done   # main is now one ahead of every pin
+  for r in spec idl .github; do commit "$WS/$r" f three; done
 }
 RENV=()
-run() { # run <script> <args...>: OUT and RC; the tools are reached through the workshop link
+run() {
   local s=$1; shift
   OUT=$(cd "$ST" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid SILICA_WS="$WS" "${RENV[@]+"${RENV[@]}"}" bash "$WS/tools/$s" "$@" 2>&1)
   RC=$?
 }
-snap() { # everything that must not change on an error or a read-only run
+snap() {
   (for d in "$WS"/*/ "$WS"/.github/; do [ -e "$d/.git" ] || continue
      echo "$d"; G -C "$d" rev-parse HEAD refs/heads/main 2>&1; G -C "$d" for-each-ref 2>&1; G -C "$d" status --porcelain --untracked-files=all 2>&1
      (cd "$d" && find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum 2>/dev/null); done
    ls -A "$ST") | sha256sum
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-want_err() { # want_err <label> <regex>: nonzero, an ERROR: line matches, nothing changed ($S)
+want_err() {
   [ "$RC" != 0 ] || bad "$1: exit 0, want an error: $OUT"
   grep -E '^ERROR:' <<<"$OUT" | grep -E -- "$2" >/dev/null || bad "$1: no ERROR line matching '$2': $(printf '%s' "$OUT" | head -n 3 | tr '\n' '|')"
   [ "$(snap)" = "$S" ] || bad "$1: something changed on an error"
 }
-want_ok() { # want_ok <label> <last-line regex>
+want_ok() {
   [ "$RC" = 0 ] || bad "$1: exit $RC, want 0: $(printf '%s' "$OUT" | tail -n 3 | tr '\n' '|')"
   tail -n 1 <<<"$OUT" | grep -E -- "$2" >/dev/null || bad "$1: last line '$(printf '%s\n' "$OUT" | tail -n 1)' does not match '$2'"
   [ "$(nerr)" = 0 ] || bad "$1: an ERROR: line on success: $OUT"
@@ -71,7 +70,6 @@ want_ok() { # want_ok <label> <last-line regex>
 nc() { G -C "$OS" rev-list --count HEAD; }
 pinned() { awk -v r="$1" '/^\[/ { s=$0; gsub(/^\[repos\.|"|\]$/, "", s); cur=s } cur==r && $1=="commit" { gsub(/"/, "", $3); print $3 }' "$MF"; }
 
-# ===== 1. pin ===============================================================
 setup
 cp "$MF" "$FX/manifest.before"
 echo dirty >>"$OS/README"; echo staged >"$OS/staged.txt"; G -C "$OS" add staged.txt
@@ -90,22 +88,18 @@ G -C "$OS" log -1 --format=%s | grep -qE '^Pin ' || bad "pin: commit subject '$(
 [ "$(G -C "$OS" diff --name-only | tr '\n' ' ')" = "README " ] || bad "pin: unrelated dirty file was committed or reset"
 [ "$(G -C "$OS" diff --cached --name-only | tr '\n' ' ')" = "staged.txt " ] || bad "pin: another staged file was committed or unstaged"
 [ "$(for r in spec idl .github; do G -C "$WS/$r" status --porcelain; done | wc -l)" = 0 ] || bad "pin: changed a pinned repository"
-# a second pin changes nothing
 N=$(nc); S=$(snap)
 run pin.sh; want_ok "pin again" '^PIN: unchanged$'
 [ "$(nc)" = "$N" ] && [ "$(snap)" = "$S" ] || bad "pin again: changed something"
-# the pin is main's head, not the clone's current HEAD or an unmerged branch
 G -C "$WS/spec" checkout -q -b side; commit "$WS/spec" f side; G -C "$WS/spec" checkout -q --detach main
 commit "$WS/idl" f four
 G -C "$OS" reset -q; rm -f "${OS:?}/staged.txt"; G -C "$OS" checkout -q -- README
 run pin.sh; want_ok "pin one" '^PIN: idl$'
 [ "$(pinned idl)" = "$(head_of idl)" ] && [ "$(pinned spec)" = "$(head_of spec)" ] || bad "pin one: wrong pins"
-# a later milestone's repository that is cloned is pinned too
 mkrepo kernel; run pin.sh; want_ok "pin kernel" '^PIN: kernel$'
 [ "$(pinned kernel)" = "$(head_of kernel)" ] || bad "pin kernel: not pinned"
 G -C "$OS" log -1 --format=%s | grep -q 'kernel' || bad "pin kernel: commit subject does not name kernel"
 
-# ===== 2. pin errors change nothing ========================================
 setup
 echo "# edit" >>"$MF"; S=$(snap)
 run pin.sh; want_err "uncommitted manifest" 'uncommitted'
@@ -120,39 +114,31 @@ run pin.sh; want_err "failed commit" 'commit'
 [ -z "$(G -C "$OS" status --porcelain -- manifest.toml)" ] || bad "failed commit: manifest.toml left modified"
 rm -f "${OS:?}/.git/index.lock"
 run pin.sh; want_ok "pin after a failed commit" '^PIN: '
-# a manifest entry without a commit value cannot be pinned
 setup; sed -i '/^\[repos.idl\]/,/^$/{/^commit/d}' "$MF"; G -C "$OS" commit -qam "no commit key"; S=$(snap)
 run pin.sh; want_err "no commit key" 'idl'
-# arguments
 setup; S=$(snap)
 run pin.sh --bogus; want_err "unknown argument" '^ERROR: pin: usage'
 run pin.sh --check extra; want_err "extra argument to --check" 'usage'
 run pin.sh pin; want_err "the word pin is not an argument" 'usage'
 run pin.sh --check --check; want_err "repeated --check" 'usage'
 
-# ===== 3. pin --check ======================================================
 setup; run pin.sh >/dev/null; S=$(snap)
 run pin.sh --check; want_ok "check ok" '^PIN: CHECK OK$'
 [ "$(snap)" = "$S" ] || bad "check ok: changed something"
-# a clone on a detached head at its pin is at its pin
 G -C "$WS/spec" checkout -q --detach "$(pinned spec)"; S=$(snap)
 run pin.sh --check; want_ok "check detached at pin" '^PIN: CHECK OK$'
-# a clone ahead of its pin
 commit "$WS/idl" f five; S=$(snap)
 run pin.sh --check; want_err "clone ahead" '^ERROR: pin: idl is at [0-9a-f]{12}, pinned [0-9a-f]{12}'
 [ "$(nerr)" = 1 ] || bad "clone ahead: want one ERROR line, got $(nerr)"
 grep -q "CHECK OK" <<<"$OUT" && bad "clone ahead: printed CHECK OK"
 G -C "$WS/idl" reset -q --hard HEAD~1
-# modified and untracked files, in two repositories and in os: one line each
 echo m >>"$WS/spec/f"; echo u >"$WS/.github/untracked"; echo u >"$OS/untracked"; S=$(snap)
 run pin.sh --check; want_err "dirty" '^ERROR: pin: spec has modified'
 [ "$(nerr)" = 3 ] || bad "dirty: want 3 ERROR lines, got $(nerr): $OUT"
 grep -q '^ERROR: pin: \.github has modified' <<<"$OUT" || bad "dirty: untracked file in .github not reported"
 grep -q '^ERROR: pin: os has modified' <<<"$OUT" || bad "dirty: untracked file in os not reported"
 G -C "$WS/spec" checkout -q -- f; rm -f "${WS:?}/.github/untracked" "${OS:?}/untracked"
-# a modified manifest in os
 echo "# x" >>"$MF"; S=$(snap); run pin.sh --check; want_err "manifest modified" '^ERROR: pin: os has modified'; G -C "$OS" checkout -q -- manifest.toml
-# a repository that is not cloned: an error when its milestone has come, none before
 echo 1 >"$WS/MILESTONE"; mkrepo kernel; run pin.sh >/dev/null
 mv "$WS/kernel" "$FX/kernel.away"; S=$(snap)
 run pin.sh --check; want_err "uncloned at its milestone" '^ERROR: pin: kernel is not cloned'
@@ -161,12 +147,10 @@ run pin.sh --check; want_ok "uncloned before its milestone" '^PIN: CHECK OK$'
 rm -f "${WS:?}/MILESTONE"
 run pin.sh --check; want_ok "uncloned, no milestone file" '^PIN: CHECK OK$'
 mv "$FX/kernel.away" "$WS/kernel"
-# a clone with no commits
 mv "$WS/idl" "$FX/idl.away"; mkdir "$WS/idl"; G -C "$WS/idl" init -q -b main .; S=$(snap)
 run pin.sh --check; want_err "empty clone" '^ERROR: pin: idl'
 rm -rf "${WS:?}/idl"; mv "$FX/idl.away" "$WS/idl"
 
-# ===== 4. bootstrap.pins follows the manifest ================================
 setup
 printf '# pins\nspec %s\nidl %s\nos %s\nother keepme\n' "$ZERO40" "$ZERO40" "$ZERO40" >"$WS/bootstrap.pins"
 bp() { awk -v r="$1" '$1 == r { print $2 }' "$WS/bootstrap.pins"; }

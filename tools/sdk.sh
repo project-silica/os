@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Silica Native Application SDK convenience wrapper (`os/host-tools/src/sdk.rs`).
-#
-# Usage:
-#   ./tools/sdk.sh new <name> <dir>
-#   ./tools/sdk.sh build <app-dir> [--arch amd64|aarch64] [--debug]
-#   ./tools/sdk.sh pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]
-#   ./tools/sdk.sh verify <bundle-dir> <keys-file>
-#   ./tools/sdk.sh docs <out-dir> [--idl-dir <path>]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
@@ -30,8 +22,6 @@ if [ "${1:-}" = "build" ]; then
       *) break ;;
     esac
   done
-  # A capability-native app has its own entry and allocator. Use the
-  # registered target's core and alloc without the hosted C startup.
   export SILICA_WS="$ROOT" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$APP_DIR/target}"
   exec "$ROOT/os/tools/silica-cargo.sh" --freestanding build --manifest-path "$APP_DIR/Cargo.toml" \
     --offline ${PROFILE_FLAG:+$PROFILE_FLAG} --target "$arch-projectsilica-silica" \

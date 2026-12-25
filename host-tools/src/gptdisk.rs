@@ -1,32 +1,12 @@
-//! A disk image whose GPT has as many partitions as asked, for tests of
-//! what reads partition tables (the block server lists every partition of
-//! every disk; a full table is 128 entries).
-//!
-//!   `gptdisk <out> <partitions>`
-//!   `gptdisk <out> data <MiB>`
-//!   `gptdisk <out> parts <name>=<file>...`
-//!
-//! Each partition is 64 blocks of 512 bytes, of the Linux data type, named
-//! `part<n>` (n from 1). With `data`, the disk has one partition of that
-//! many MiB of the Silica data type, all zeros: what the filesystem service
-//! makes its volume on. With `parts`, one partition for each file, named
-//! `<name>`, holding the file's bytes (a volume another system's tools
-//! made, for the volumes service). Both headers and both entry arrays are written,
-//! with their CRC32s, as the UEFI specification lays them out; the disk is
-//! exactly as large as they need. Exit 0, or 1 with one `ERROR:` line.
-
 use std::process::ExitCode;
 
 use silica_formats::gpt::{self, ENTRIES};
 
 const SECTOR: usize = 512;
 const PART_SECTORS: u64 = 64;
-/// The Linux filesystem data type, 0FC63DAF-8483-4772-8E79-3D69D8477DE4, in
-/// the GPT's mixed-endian byte order.
 const LINUX_DATA: [u8; 16] = [
     0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
 ];
-/// The Silica data type, 53494C49-4341-4653-8000-646174615F31.
 const SILICA_DATA: [u8; 16] = [
     0x49, 0x4C, 0x49, 0x53, 0x41, 0x43, 0x53, 0x46, 0x80, 0x00, 0x64, 0x61, 0x74, 0x61, 0x5F, 0x31,
 ];
@@ -35,25 +15,19 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
     b[at..at + v.len()].copy_from_slice(v);
 }
 
-/// The disk image: protective MBR, primary header and array, the
-/// partitions, backup array and header.
 fn disk(partitions: usize) -> Vec<u8> {
     disk_of(partitions, &LINUX_DATA, PART_SECTORS)
 }
 
-/// A disk of `partitions` partitions of type `kind`, `sectors` each.
 fn disk_of(partitions: usize, kind: &[u8; 16], sectors: u64) -> Vec<u8> {
     let parts: Vec<(String, u64)> = (0..partitions).map(|n| (format!("part{}", n + 1), sectors)).collect();
     disk_with(&parts, kind).0
 }
 
-/// A disk of the partitions `parts` (name and sectors each) of type
-/// `kind`, and the byte each partition starts at.
 fn disk_with(parts: &[(String, u64)], kind: &[u8; 16]) -> (Vec<u8>, Vec<usize>) {
     let mut start = 2 + gpt::table_blocks(SECTOR);
     let mut entries = Vec::new();
     for ((name, sectors), n) in parts.iter().zip(1u32..) {
-        // A unique partition GUID: its number in the last bytes.
         let mut id = [0x5A; 16];
         id[12..].copy_from_slice(&n.to_le_bytes());
         entries.push(gpt::Part {
@@ -70,7 +44,6 @@ fn disk_with(parts: &[(String, u64)], kind: &[u8; 16]) -> (Vec<u8>, Vec<usize>) 
     (d, entries.iter().map(|p| p.first as usize * SECTOR).collect())
 }
 
-/// A disk with one partition for each `<name>=<file>`, holding the file.
 fn disk_holding(specs: &[String]) -> Result<Vec<u8>, String> {
     let mut held = Vec::new();
     for spec in specs {
@@ -157,8 +130,6 @@ mod tests {
         assert_eq!(backup, entries);
     }
 
-    /// Partitions of different sizes follow one another, each named, and
-    /// the table still checks out.
     #[test]
     fn partitions_of_their_own_sizes() {
         let parts = [
@@ -172,7 +143,6 @@ mod tests {
         assert_eq!(e[32..40], (first as u64 + 100).to_le_bytes());
         assert_eq!(e[40..48], (first as u64 + 106).to_le_bytes());
         assert_eq!(e[56..58], [b'a', 0]);
-        // The last unit ends the name.
         assert_eq!(e[56 + 68..56 + 72], [b' ', 0, 0, 0]);
         let h = &d[SECTOR..2 * SECTOR];
         assert_eq!(h[48..56], (first as u64 + 106).to_le_bytes());

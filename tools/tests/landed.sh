@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# landed.sh names each thing that is not on main, and is silent about a
-# workshop where everything is.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -12,10 +10,8 @@ bad() { echo "ERROR: landed-test: $1"; fails=$((fails + 1)); }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
 G() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
 
-# A workshop with two repositories beside it (idl and os), each cloned from
-# a bare origin it is level with.
 WS=$FX/ws; UP=$FX/origin
-mkrepo() { # mkrepo <name> <dir>: an origin with one commit, cloned to <dir>
+mkrepo() {
   G init -q --bare -b main "$UP/$1.git"
   G clone -q "$UP/$1.git" "$2" 2>/dev/null
   G -C "$2" checkout -q -b main 2>/dev/null
@@ -35,7 +31,7 @@ ln -s os/tools "$WS/tools"; echo tools >>"$WS/.gitignore"
 G -C "$WS" add -A; G -C "$WS" commit -qm link; G -C "$WS" push -q origin main
 
 run() { OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" bash "$WS/tools/landed.sh" "$@" 2>&1); RC=$?; }
-want() { # want <what> <line pattern>: the run failed and said it, once
+want() {
   [ $RC = 1 ] || bad "$1: exit status $RC, not 1: $OUT"
   [ "$(grep -cE "$2" <<<"$OUT")" = 1 ] || bad "$1: no single line matching '$2' in: $OUT"
 }
@@ -53,14 +49,12 @@ echo more >"$WS/idl/f"; run; want "a modified file" '^UNLANDED: idl: 1 modified 
 G -C "$WS/idl" commit -qam more; run; want "an unpushed commit" '^UNLANDED: idl: main has 1 commits origin/main lacks$'
 G -C "$WS/idl" push -q origin main
 
-# An up-to-date branch name and an empty diff do not prove main is current.
 G clone -q "$UP/idl.git" "$FX/peer"
 echo next >"$FX/peer/f"; G -C "$FX/peer" commit -qam next; G -C "$FX/peer" push -q origin main
 G -C "$WS/idl" fetch -q origin
 run; want "a stale clean checkout" '^UNLANDED: idl: main is behind origin/main by 1 commit'
 G -C "$WS/idl" merge -q --ff-only origin/main
 
-# Remote checks must distinguish an unsuccessful query from zero open PRs.
 mkdir "$FX/bin"
 cat >"$FX/bin/gh" <<'GH'
 #!/usr/bin/env bash

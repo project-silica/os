@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Exercise KVM sampling without a second VM. An unavailable counter must
-# never be counted as zero, and the second sample must cover the same CPUs.
 set -eu
 source "$(dirname "$(readlink -f "$0")")/../lib/tests.sh"
 sample='

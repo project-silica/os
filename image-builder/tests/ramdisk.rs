@@ -1,5 +1,3 @@
-//! Host tests for the initial ramdisk archive: every entry reads back with its
-//! name and contents, and malformed archives are rejected.
 use silica_formats::ramdisk::crc32c as crc32;
 use silica_image::ramdisk::{self, Ramdisk, RamdiskError};
 
@@ -21,8 +19,6 @@ fn pack(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     rd.build()
 }
 
-/// Recompute the archive checksum after a deliberate corruption, so the
-/// structural check (not the checksum) is what must reject it.
 fn refresh_crc(a: &mut [u8]) {
     a[24..28].fill(0);
     let c = crc32(a);
@@ -81,27 +77,22 @@ fn malformed_archives_are_rejected() {
     let good = pack(&sample());
     assert!(ramdisk::parse(&good).is_ok());
 
-    // Empty and too short for the header.
     assert!(ramdisk::parse(&[]).is_err());
     assert!(ramdisk::parse(&good[..31]).is_err());
 
-    // Truncation at every length is rejected.
     for n in 0..good.len() {
         assert!(ramdisk::parse(&good[..n]).is_err(), "truncated to {n}");
     }
-    // Trailing bytes are rejected.
     let mut long = good.clone();
     long.push(0);
     assert!(ramdisk::parse(&long).is_err());
 
-    // Any single flipped bit is rejected (checksum or structure).
     for i in 0..good.len() {
         let mut bad = good.clone();
         bad[i] ^= 0x01;
         assert!(ramdisk::parse(&bad).is_err(), "flip at {i}");
     }
 
-    // Structural faults with a valid checksum.
     let corrupt = |f: &dyn Fn(&mut Vec<u8>)| {
         let mut a = good.clone();
         f(&mut a);
@@ -118,11 +109,9 @@ fn malformed_archives_are_rejected() {
         corrupt(&|a| a[28..32].copy_from_slice(&1u32.to_le_bytes())).is_some(),
         "reserved"
     );
-    // Entry 0: empty name, bad character, bytes after the NUL.
     assert!(matches!(corrupt(&|a| a[32] = 0), Some(RamdiskError::BadName(_))));
     assert!(matches!(corrupt(&|a| a[32] = b' '), Some(RamdiskError::BadName(_))));
     assert!(matches!(corrupt(&|a| a[40] = b'x'), Some(RamdiskError::BadName(_))));
-    // Duplicate name: entry 1 renamed to "init".
     assert!(matches!(
         corrupt(&|a| {
             a[80..112].fill(0);
@@ -130,7 +119,6 @@ fn malformed_archives_are_rejected() {
         }),
         Some(RamdiskError::Duplicate(_))
     ));
-    // Offset or size outside the archive, offset inside the table.
     assert!(matches!(
         corrupt(&|a| a[64..72].copy_from_slice(&u64::MAX.to_le_bytes())),
         Some(RamdiskError::BadEntry(_))
@@ -143,7 +131,6 @@ fn malformed_archives_are_rejected() {
         corrupt(&|a| a[64..72].copy_from_slice(&16u64.to_le_bytes())),
         Some(RamdiskError::BadEntry(_))
     ));
-    // Non-zero padding after the last entry's data.
     let mut a = pack(&[("a".to_owned(), vec![1]), ("b".to_owned(), vec![2])]);
     let pad = a.len() - 1;
     a[pad] = 9;

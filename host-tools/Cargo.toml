@@ -74,10 +74,10 @@ path = "src/vmwindow.rs"
 name = "vmview"
 path = "src/vmview.rs"
 
-# The remote session's client is written on the machine's own crates: the
-# framing and the cryptography it shares with the machine's service, and
-# the generated bindings of the protocols it calls (the workshop layout is
-# the build layout).
+[[bin]]
+name = "rules"
+path = "src/rules.rs"
+
 [dependencies]
 silica-crypto = { path = "../../system/crypto" }
 silica-remote = { path = "../../system/remote/proto" }

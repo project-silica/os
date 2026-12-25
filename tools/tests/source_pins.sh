@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Pinned compiler checkouts are optional. Test real Git object selection,
-# including a moved upstream main, a mixed LLVM and Rust pair and dirty trees.
 set -euo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 fx=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/source-pins.XXXXXX")
@@ -68,7 +66,6 @@ refuse ./tools/sync.sh --toolchain
 mv "$fx/hidden.git" "$fx/origin/backtrace.git"
 ./tools/sync.sh --toolchain
 ./tools/pin.sh --toolchain --check
-# A compiler lock must not conceal a missing or malformed image lock.
 for kind in absent invalid extra duplicate; do
   case "$kind" in
     absent) sed '/^os /d' "$fx/pins" >bootstrap.pins ;;
@@ -82,8 +79,6 @@ for kind in absent invalid extra duplicate; do
   cmp bootstrap.pins "$fx/malformed"
 done
 cp "$fx/pins" bootstrap.pins
-# A readable revision is not evidence of a clean working tree. Git can
-# read HEAD even with a damaged index.
 for r in os mlibc; do
   mv "$r/.git/index" "$fx/index"
   printf broken >"$r/.git/index"

@@ -1,28 +1,23 @@
-# Miri and the sanitizers of fuzzing exist in nightly Rust only.
 nightly = "nightly-2026-11-11"
-# The compiler, C library and linker the hosted checks install: a release of
-# project-silica/toolchain, and its content.
 toolchain = "bootstrap-1c7f14d1183f2e01e8bda10fc482e0f574950c87"
 toolchain_sha256 = "7fe38fdea5055148f2f61cae33ddbc3eadb59b94d521bff8d9fa592821c502b7"
-
-# Pinned component revisions for the system image.
 
 [repos.idl]
 url = "https://github.com/project-silica/idl"
 milestone = 0
-commit = "b3065e9ce31358dc803dd3b107e2cf34b298eb9c"
+commit = "74e06966b548fffc24194a5ce90fb2ed0eee74d9"
 
 [repos.kernel]
 url = "https://github.com/project-silica/kernel"
 milestone = 0
-commit = "cc6ebaa5a7659ed28c8a2fbd07ea564364b099c8"
+commit = "b1ed6d8c5911d8cb7308d4e6f27387801c746f2c"
 
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "b4ef5180d046df24938e510afbca7734c26f7e3c"
+commit = "44089747b1fa9f288041aef786a155e93b1c4543"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
 milestone = 0
-commit = "12b039b041c6b6fe0270835bdfc2ac940b842f16"
+commit = "3c8b63f5bf237bf1456b0e64483a1bd6e75938a6"

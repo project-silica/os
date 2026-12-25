@@ -1,7 +1,3 @@
-# Best Silica result per metric (tools/bench.sh --update-ratchet).
-# Columns (tab-separated): metric  best_value  value  host
-# host is "-" for host-independent metrics (instruction counts, scaling ratios),
-# or the tuned host model for timed hardware measurements.
 ipc_roundtrip	407	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 ctx_switch	220	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned
 boot_userspace	22.34	value	12th_Gen_Intel(R)_Core(TM)_i9-12900K+tuned

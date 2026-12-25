@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/init.sh (component A02). Runs init.sh against a
-# disposable fake environment: a private PATH holding symlinks to the real
-# basic utilities plus stubs for the checked tools, a fake workshop with fake
-# repositories, and a fake firmware tree (SILICA_FW_ROOT). Nothing is
-# installed or changed. One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -16,11 +11,9 @@ TC=1.99.0
 NIGHTLY=$(sed -n 's/^nightly *= *"\(.*\)"/\1/p' "$SRC/../manifest.toml")
 REAL_WS=${SILICA_WS:-$(cd "$SRC/../.." && pwd -P)}
 
-# ---- build a fake environment: $FX/<name>/{bin,ws,fw} ----------------------
-# Real utilities init.sh and its library need, linked into the private PATH.
 REAL_UTILS="bash env dirname basename readlink sed awk cat mkdir grep git head tr sort cut wc rm mktemp date sleep jq sha256sum find ls id uname true false test printf tee xargs"
 stub() { printf '#!/bin/bash\nexit 0\n' >"$1"; chmod +x "$1"; }
-mkenv() { # mkenv <name> [milestone]  (everything present, aarch64 included)
+mkenv() {
   local e=$FX/$1 t r
   mkdir -p "$e/bin" "$e/ws/kernel" "$e/fw/usr/share/OVMF" "$e/fw/usr/share/AAVMF"
   for t in $REAL_UTILS; do p=$(command -v "$t" 2>/dev/null) && ln -sf "$p" "$e/bin/$t"; done
@@ -52,7 +45,7 @@ EOF
     mkdir -p "$e/ws/$r/.git"
   done
 }
-run() { # run <name>: init.sh in env <name>; output in $OUT, status in $RC
+run() {
   local e=$FX/$1
   OUT=$(cd "$e" && env -i PATH="$e/bin" HOME="$e" SILICA_WS="$e/ws" SILICA_FW_ROOT="$e/fw" \
     SILICA_NO_KVM="${NO_KVM:-}" SILICA_REQUIRE_KVM="${REQUIRE_KVM:-}" \
@@ -60,7 +53,7 @@ run() { # run <name>: init.sh in env <name>; output in $OUT, status in $RC
   RC=$?
 }
 errs() { grep -c '^ERROR:' <<<"$OUT"; }
-expect_one_error() { # expect_one_error <case> <text the ERROR must contain> <fix text it must contain>
+expect_one_error() {
   run "$1"
   [ "$RC" = 1 ] || bad "$1: exit $RC, want 1"
   [ "$(errs)" = 1 ] || bad "$1: want exactly one ERROR line, got: $OUT"
@@ -69,7 +62,6 @@ expect_one_error() { # expect_one_error <case> <text the ERROR must contain> <fi
   grep -q '^INIT: OK' <<<"$OUT" && bad "$1: printed INIT: OK despite an error"
 }
 
-# ---- 1. nothing missing: OK, silent about errors, quick, idempotent ----------
 mkenv ok
 t0=$SECONDS; run ok; t1=$SECONDS
 [ "$RC" = 0 ] || bad "ok: exit $RC, want 0: $OUT"
@@ -87,7 +79,6 @@ NO_KVM=1 REQUIRE_KVM=1 expect_one_error ok 'KVM' 'SILICA_NO_KVM'
 NO_KVM=1 run ok
 [ "$RC" = 0 ] && grep -q 'TCG' <<<"$OUT" || bad "explicit emulation on a development machine: $OUT"
 
-# ---- 2. SKIP for later-milestone pieces, ERROR once the milestone needs them -
 mkenv later 0; rm -f "$FX/later/fw/usr/share/AAVMF/AAVMF_CODE.fd"
 run later
 [ "$RC" = 0 ] || bad "later: M0 without aarch64 firmware must still pass, exit $RC: $OUT"
@@ -106,10 +97,9 @@ run m5gpu
 mkenv m6gpu 6; touch "$FX/m6gpu/no-virtio-gpu"
 expect_one_error m6gpu 'virtio-gpu-pci' 'qemu-system-gui'
 
-# ---- 3. one ERROR line, with the fix, per missing piece ---------------------
 for tool in git jq cargo rustup sha256sum size nm socat; do
   mkenv "no-$tool"; rm -f "$FX/no-$tool/bin/$tool"
-  case $tool in git | jq | sha256sum) # also used by the library or the test shell; init.sh must still report it
+  case $tool in git | jq | sha256sum)
     run "no-$tool"
     [ "$RC" != 0 ] || bad "no-$tool: exit 0 with $tool missing: $OUT"
     grep '^ERROR:' <<<"$OUT" | grep "$tool" >/dev/null || bad "no-$tool: no ERROR naming $tool: $OUT" ;;
@@ -138,7 +128,6 @@ done
 mkenv no-repo; rm -rf "$FX/no-repo/ws/os/.git"
 expect_one_error no-repo 'repository os' 'sync.sh'
 
-# ---- 4. several missing pieces: one ERROR line each, exit 1 -----------------
 mkenv many
 rm -f "$FX/many/bin/socat" "$FX/many/bin/nm" "$FX/many/fw/usr/share/OVMF/OVMF_CODE_4M.fd"
 grep -v '^miri' "$FX/many/components" >"$FX/many/c2" && mv "$FX/many/c2" "$FX/many/components"
@@ -150,7 +139,6 @@ while IFS= read -r l; do
 done <<<"$OUT"
 grep -q '^INIT: OK' <<<"$OUT" && bad "many: printed INIT: OK despite errors"
 
-# ---- 5. failing run is as quick as a passing one ----------------------------
 t0=$SECONDS; run many; t1=$SECONDS
 [ $((t1 - t0)) -lt 10 ] || bad "many: took $((t1 - t0)) s, want under 10"
 

@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
-# Canonical single offline entrypoint to build and install the native Silica
-# C/C++/Rust toolchain from sibling repositories:
-#   1. project-silica/llvm-project -> target/llvm-silica (Triple::Silica)
-#   2. compiler-rt builtins -> amd64-projectsilica-silica & aarch64-projectsilica-silica
-#   3. project-silica/rust -> stage1 rustc + host and target libraries
-#   4. project-silica/mlibc -> CRT, C and C++ runtimes using stage1
-#
-# Usage: ./tools/toolchain.sh [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust]
-#        ./tools/toolchain.sh --stop-after llvm-core|llvm   the first stages of a
-#                                   build that several machines share
-#        ./tools/toolchain.sh --prebuilt   download the published one instead
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=lib/common.sh
 source "$TOOLS/lib/common.sh"
 
 ARCH=all
@@ -59,13 +47,10 @@ STAGE1="$RUST_BUILD/$HOST/stage1"
 export SILICA_RUSTC="$STAGE1/bin/rustc"
 JOBS=$(nproc 2>/dev/null || echo 8)
 
-# Bootstrap and sysroot construction share their build trees. Readers use
-# installed generations and never have to wait for the builder.
 mkdir -p "$WS/target"
 exec 8>>"$WS/target/toolchain.lock"
 flock 8
 
-# A published toolchain is never built into.
 for d in "$LLVM_PREFIX" "$WS"/target/sysroot-*-projectsilica-silica; do
   if [ -L "$d" ]; then unlink "$d"; fi
 done
@@ -76,9 +61,6 @@ done
 
 if [ "$SKIP_LLVM" = 0 ]; then
   echo "[toolchain] 1/4 building project-silica/llvm-project -> $LLVM_PREFIX"
-  # Left to itself, LLVM links whatever optional libraries this machine has,
-  # and then runs only where the same versions of them are. zlib and zstd are
-  # required; the others stay out.
   cmake -G Ninja \
     -S "$LLVM_SRC/llvm" \
     -B "$LLVM_BUILD" \
@@ -226,12 +208,7 @@ EOF
 
   (
     cd "$RUST_SRC"
-    # Bootstrap runs the new compiler before its sysroot is complete.
-    # Limit library discovery to that build, keeping absolute host paths
-    # out of the installed compiler's dynamic search path.
     export LD_LIBRARY_PATH="$LLVM_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    # Bootstrap recreates stage1 on each invocation. Preserve the core-only
-    # target while building the other targets with their full libraries.
     if [ "$ARCH" = all ]; then
       rv=riscv64-projectsilica-silica
       ./x.py --config "$RUST_CFG" build --stage 1 library/core library/compiler-builtins/compiler-builtins --target "$rv"
@@ -251,9 +228,6 @@ EOF
   "$STAGE1/bin/rustc" -vV
   "$STAGE1/bin/clippy-driver" --version
 
-  # Cargo tells compilers apart by what `rustc -vV` prints, which a change not
-  # yet committed leaves as it was. What another compiler built is no use to
-  # this one, so it goes when the compiler itself is another.
   built_by=$RUST_BUILD/built-by
   this=$(cat "$STAGE1"/lib/librustc_driver-*.so | sha256sum)
   if [ "$this" != "$(cat "$built_by" 2>/dev/null)" ]; then
@@ -261,8 +235,6 @@ EOF
     echo "$this" >"$built_by"
   fi
 
-  # The SDK's no_std binaries provide their own entry and heap. Keep their
-  # aborting core, alloc and memory intrinsics separate from hosted std.
   for a in "${ARCHES[@]}"; do
     for model in static pic; do
       "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding" "$model"
@@ -275,9 +247,6 @@ for a in "${ARCHES[@]}"; do
   build_sysroot --arch "$a" --with-cxx --check-abi "$RUST_SRC/library/std/src/sys/pal/silica/abi.rs"
 done
 
-# The C library Rust programs link is the toolchain's own copy of the
-# sysroot's: it is replaced whenever the sysroot is built, with --skip-rust
-# too, or they would go on linking the one from before.
 if [ -d "$STAGE1/lib/rustlib" ]; then
   for a in "${ARCHES[@]}"; do
     sc="$STAGE1/lib/rustlib/$a-projectsilica-silica/lib/self-contained"
@@ -289,8 +258,6 @@ if [ -d "$STAGE1/lib/rustlib" ]; then
 fi
 
 "$TOOLS/check-target-purity.sh"
-# The self-contained runtime can change on --skip-rust as well. Refresh
-# this workshop's existing installation, leaving other registrations alone.
 installed=$WS/target/native-rust
 if [ "$SKIP_RUST" = 0 ] ||
    [ "$(rustup which --toolchain silica-native rustc 2>/dev/null || :)" -ef "$installed/current/bin/rustc" ]; then

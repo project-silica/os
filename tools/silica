@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Unified agent-first Silica CLI wrapper (`os/host-tools/src/cli.rs`).
-# Builds `silica` into the workshop's host-tools target directory on demand
-# and execs it with all arguments preserved.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 export SILICA_ROOT="$ROOT"

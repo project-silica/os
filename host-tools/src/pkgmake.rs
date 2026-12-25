@@ -1,19 +1,3 @@
-//! Makes bundles for the package store, and the keys a machine checks
-//! them with.
-//!
-//!   `pkgmake keys <seed file> <out>`
-//!   `pkgmake bundle <seed file> <name> <directory> <out manifest> <out signature>`
-//!   `pkgmake verify <trusted keys> <name> <directory> <manifest> <signature>`
-//!   `pkgmake syspack <seed file> <out syspkgs> <out system.keys> <name=dir>...`
-//!
-//! The seed file is the signer's secret: 32 bytes, kept away from every
-//! machine. `keys` writes the public keys of that seed (Ed25519 and
-//! ML-DSA-87), which a machine is given as `pkg.keys` in its boot archive
-//! (several signers: their keys one after another). `bundle` writes the
-//! manifest of every file under the directory (`silica-pkg` documents it)
-//! and the signature of the manifest's BLAKE2s-256
-//! (`silica_formats::pkgsig`); the files themselves are put into the store
-//! as they are. Exit 0, or 1 with one `ERROR:` line.
 #![forbid(unsafe_code)]
 
 use std::io::Read;
@@ -43,7 +27,6 @@ fn seed(file: &str) -> Result<[u8; pkgsig::sign::SEED], String> {
     fixed(file)
 }
 
-/// Every file under `dir`, by its path from there with `/` between names.
 fn walk<T>(
     dir: &Path,
     under: &str,
@@ -82,8 +65,6 @@ fn walk<T>(
     Ok(())
 }
 
-// Keep only the metadata when producing or checking a detached manifest.
-// Compiler bundles can be larger than the tool's entire memory grant.
 fn manifest(name: &str, dir: &str) -> Result<Vec<u8>, String> {
     let mut files = Vec::new();
     walk(Path::new(dir), "", &mut files, |path| {

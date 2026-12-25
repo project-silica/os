@@ -1,9 +1,3 @@
-//! Silica disk image builder (component A03): a GPT disk whose single
-//! partition is a FAT32 EFI System Partition holding the files it is given.
-//!
-//! Deterministic output (fixed GUIDs and volume
-//! id), so the same inputs always give the same bytes (A10). Only 8.3
-//! upper-case names are accepted; that is all the boot path needs.
 #![forbid(unsafe_code)]
 
 pub mod ramdisk;
@@ -14,25 +8,16 @@ use std::fmt;
 use silica_formats::gpt;
 pub use silica_formats::gpt::{ESP as ESP_TYPE, crc32};
 
-/// Sector size used throughout.
 pub const SECTOR: usize = 512;
-/// First LBA of the ESP (1 MiB alignment).
 pub const ESP_START: u64 = 2048;
-/// Sectors taken by one partition-entry array.
 const ENTRY_SECTORS: u64 = (gpt::TABLE / SECTOR) as u64;
-/// FAT32 reserved sectors.
 const RESERVED: u64 = 32;
-/// Number of FAT copies.
 const FATS: u64 = 2;
-/// End-of-chain marker.
 const EOC: u32 = 0x0FFF_FFFF;
 
-/// Fixed disk GUID (reproducible output).
 const DISK_GUID: [u8; 16] = guid(0x5111_CA00, 0x0001, 0x4000, [0x80, 0, 0, 0, 0, 0, 0, 1]);
-/// Fixed ESP partition GUID (reproducible output).
 const PART_GUID: [u8; 16] = guid(0x5111_CA00, 0x0002, 0x4000, [0x80, 0, 0, 0, 0, 0, 0, 2]);
 
-/// Encode a GUID in the mixed-endian on-disk form.
 const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     let a = a.to_le_bytes();
     let b = b.to_le_bytes();
@@ -42,18 +27,12 @@ const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     ]
 }
 
-/// Builder errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A path component is not an upper-case 8.3 name.
     BadName(String),
-    /// A path is used both as a file and as a directory, or twice.
     Conflict(String),
-    /// The files do not fit in the partition.
     TooLarge,
-    /// The partition is too small to be FAT32.
     TooSmall,
-    /// The system does not fit in a slot.
     SlotTooSmall,
 }
 
@@ -71,14 +50,12 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// One directory of the ESP tree.
 #[derive(Default)]
 struct Dir {
     dirs: BTreeMap<String, Dir>,
     files: BTreeMap<String, Vec<u8>>,
 }
 
-/// Split and check a path such as `EFI/BOOT/BOOTX64.EFI`.
 fn components(path: &str) -> Result<Vec<String>, Error> {
     let parts: Vec<String> = path.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
     if parts.is_empty() {
@@ -90,7 +67,6 @@ fn components(path: &str) -> Result<Vec<String>, Error> {
     Ok(parts)
 }
 
-/// The 11-byte directory-entry name of an 8.3 component.
 pub fn short_name(name: &str) -> Result<[u8; 11], Error> {
     let bad = || Error::BadName(name.to_owned());
     let (base, ext) = match name.split_once('.') {
@@ -111,21 +87,15 @@ pub fn short_name(name: &str) -> Result<[u8; 11], Error> {
     Ok(out)
 }
 
-/// The image layout, computed once from the ESP size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
-    /// Sectors in the ESP.
     pub esp_sectors: u64,
-    /// Sectors per FAT.
     pub fat_sectors: u64,
-    /// Data clusters (one sector each).
     pub clusters: u64,
-    /// Total disk sectors.
     pub disk_sectors: u64,
 }
 
 impl Layout {
-    /// Lay out a disk whose ESP is `esp_mib` MiB.
     pub fn new(esp_mib: u64) -> Result<Layout, Error> {
         let esp_sectors = esp_mib * 1024 * 1024 / SECTOR as u64;
         let mut fat_sectors = 1;
@@ -135,7 +105,6 @@ impl Layout {
                 .ok_or(Error::TooSmall)?;
             let need = ((clusters + 2) * 4).div_ceil(SECTOR as u64);
             if need <= fat_sectors {
-                // FAT32 requires at least 65525 clusters.
                 if clusters < 65_525 {
                     return Err(Error::TooSmall);
                 }
@@ -151,25 +120,21 @@ impl Layout {
         }
     }
 
-    /// First sector (relative to the ESP) of data cluster `n` (n >= 2).
     pub fn cluster_sector(&self, n: u32) -> u64 {
         RESERVED + FATS * self.fat_sectors + u64::from(n) - 2
     }
 }
 
-/// The files to put on the ESP, by path.
 #[derive(Default)]
 pub struct Image {
     root: Dir,
 }
 
 impl Image {
-    /// An empty image.
     pub fn new() -> Image {
         Image::default()
     }
 
-    /// Add a file at an 8.3 path such as `EFI/BOOT/BOOTX64.EFI`.
     pub fn add(&mut self, path: &str, data: Vec<u8>) -> Result<(), Error> {
         let parts = components(path)?;
         let (leaf, dirs) = parts.split_last().ok_or_else(|| Error::BadName(path.to_owned()))?;
@@ -187,9 +152,6 @@ impl Image {
         Ok(())
     }
 
-    /// The bytes of every file on the ESP: what the system occupies on a
-    /// disk it is installed to, whatever size the partition is (FAT32 takes
-    /// at least 32 MiB for any content).
     pub fn files_bytes(&self) -> u64 {
         fn walk(d: &Dir) -> u64 {
             d.files.values().map(|f| f.len() as u64).sum::<u64>() + d.dirs.values().map(walk).sum::<u64>()
@@ -197,7 +159,6 @@ impl Image {
         walk(&self.root)
     }
 
-    /// Build the whole disk image in memory.
     pub fn build(&self, esp_mib: u64) -> Result<Vec<u8>, Error> {
         let l = Layout::new(esp_mib)?;
         let mut disk = vec![0u8; l.disk_sectors as usize * SECTOR];
@@ -209,11 +170,8 @@ impl Image {
     }
 }
 
-/// The GPT type of the data volume's partition (`fsd`'s `DATA`).
 pub const DATA_TYPE: [u8; 16] = silica_formats::slots::DATA_GUID;
 
-/// The slot image of one system: its header and pieces where
-/// `silica_formats::slots::Layout` puts them.
 pub fn slot_image(signature: &[u8], kernel: &[u8], archive: &[u8], cmdline: &[u8]) -> Option<Vec<u8>> {
     use silica_formats::slots::Layout;
     let l = Layout::new(
@@ -233,25 +191,15 @@ pub fn slot_image(signature: &[u8], kernel: &[u8], archive: &[u8], cmdline: &[u8
     Some(slot)
 }
 
-/// What an installed disk holds besides its loader.
 pub struct Installed<'a> {
-    /// The system in slot 0.
     pub slot: &'a [u8],
-    /// Each slot's bytes, in MiB.
     pub slot_mib: u64,
-    /// The data partition's bytes, in MiB (at least `slots::MIN_DATA`).
     pub data_mib: u64,
-    /// What slot 1 holds (none: nothing), and whether it is on trial.
     pub second: Option<&'a [u8]>,
     pub trial: bool,
 }
 
 impl Image {
-    /// An installed disk (`silica_formats::slots`), laid out as
-    /// `slots::Plan` lays out every one, the installer's too: this image's
-    /// files on the ESP (the loader alone), a boot state with slot 0
-    /// active (and slot 1 on trial, with `trial`), the systems in their
-    /// slots, and a data partition that never held a volume.
     pub fn build_installed(&self, esp_mib: u64, d: &Installed<'_>) -> Result<Vec<u8>, Error> {
         use silica_formats::slots;
         let l = Layout::new(esp_mib)?;
@@ -318,8 +266,6 @@ fn write_gpt(disk: &mut [u8], l: &Layout) {
     write_table(disk, &DISK_GUID, &[esp]);
 }
 
-/// The partition table of `disk`, a whole disk of 512-byte sectors:
-/// protective MBR, and both copies of the header and the entries.
 pub fn write_table(disk: &mut [u8], id: &[u8; 16], parts: &[gpt::Part]) {
     let sectors = (disk.len() / SECTOR) as u64;
     let mut entries = [0; gpt::TABLE];
@@ -336,7 +282,6 @@ pub fn write_table(disk: &mut [u8], id: &[u8; 16], parts: &[gpt::Part]) {
     gpt::write_header(backup, sectors, id, &entries, true);
 }
 
-/// Cluster allocator and FAT for one volume.
 struct Fat<'a> {
     vol: &'a mut [u8],
     l: Layout,
@@ -345,7 +290,6 @@ struct Fat<'a> {
 }
 
 impl Fat<'_> {
-    /// Allocate a chain holding `data` (at least one cluster) and return its first cluster.
     fn store(&mut self, data: &[u8]) -> Result<u32, Error> {
         let n = data.len().div_ceil(SECTOR).max(1);
         let first = self.next;
@@ -363,10 +307,8 @@ impl Fat<'_> {
         Ok(first)
     }
 
-    /// Store a directory and everything below it; returns its first cluster.
     fn dir(&mut self, d: &Dir, parent: u32, is_root: bool) -> Result<u32, Error> {
         let count = d.dirs.len() + d.files.len() + if is_root { 0 } else { 2 };
-        // Reserve this directory's clusters first, so `.` is known.
         let size = (count * 32).max(1);
         let me = self.store(&vec![0u8; size])?;
         let mut ents: Vec<[u8; 32]> = Vec::new();
@@ -384,19 +326,16 @@ impl Fat<'_> {
             ents.push(entry(short_name(name)?, 0x20, c, len));
         }
         let bytes: Vec<u8> = ents.concat();
-        // Rewrite the reserved clusters (consecutive, allocated by `store`).
         let off = self.l.cluster_sector(me) as usize * SECTOR;
         self.vol[off..off + bytes.len()].copy_from_slice(&bytes);
         Ok(me)
     }
 }
 
-/// A short directory entry.
 fn entry(name: [u8; 11], attr: u8, cluster: u32, size: u32) -> [u8; 32] {
     let mut e = [0u8; 32];
     e[..11].copy_from_slice(&name);
     e[11] = attr;
-    // Fixed timestamp 2026-01-01 00:00 (reproducible output).
     let date: u16 = ((2026 - 1980) << 9) | (1 << 5) | 1;
     put16(&mut e, 16, date);
     put16(&mut e, 18, date);
@@ -408,7 +347,6 @@ fn entry(name: [u8; 11], attr: u8, cluster: u32, size: u32) -> [u8; 32] {
 }
 
 fn write_fat(vol: &mut [u8], l: &Layout, root: &Dir) -> Result<(), Error> {
-    // Boot sector.
     let mut bs = [0u8; SECTOR];
     bs[..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
     bs[3..11].copy_from_slice(b"SILICA  ");
@@ -465,7 +403,6 @@ fn write_fat(vol: &mut [u8], l: &Layout, root: &Dir) -> Result<(), Error> {
     Ok(())
 }
 
-/// Read a file back out of a built image (used by tests and `--list`).
 pub fn read_file(disk: &[u8], path: &str) -> Option<Vec<u8>> {
     let vol = &disk[ESP_START as usize * SECTOR..];
     let u16at = |o: usize| u16::from_le_bytes([vol[o], vol[o + 1]]);

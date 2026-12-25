@@ -1,32 +1,3 @@
-//! TCP interop between the host's Linux stack and a guest's (M4: "interop
-//! suite green against the host Linux stack"):
-//!
-//! `tcpinterop <guest address> <phase> [<case>]` (`quit` as the phase: ask the
-//! server to end)
-//!
-//! Runs every case against the guest's httpd on port 80 (`GET /<n>`
-//! answers n bytes whose byte i is i % 251) through the host's own TCP, and
-//! prints `interop: <phase>/<case>: ok (<what it exercised>)` per case, or
-//! `ERROR: interop: <phase>/<case>: <why>`; exits 1 if any failed. The
-//! phase only names the conditions the harness made on the path (a route
-//! that advertises a small MSS and window, a lossy, reordering link); the
-//! cases are the same in each:
-//!
-//! - `basic`: one request, one answer.
-//! - `large`: 16 MiB on one connection (windows, many segments in flight).
-//! - `sequence_wrap` on the plain path: one kept-alive connection delivers
-//!   more than 4 GiB, checking every byte across the sequence wrap.
-//! - `slow_reader`: 2 MiB read in pauses, so the host's window closes and
-//!   the guest must wait for it to open (zero window, its probes).
-//! - `pipelined`: ten requests in one write, ten answers in order.
-//! - `byte_at_a_time`: a request sent a byte a segment (no Nagle): the
-//!   guest reassembles it.
-//! - `half_close`: the host ends its sending after the request; the answer
-//!   still comes whole.
-//! - `reset`: the host resets a connection in the middle of a 4 MiB answer;
-//!   the guest goes on serving (the next connection is answered).
-//! - `many`: 64 connections at once, 256 KiB each.
-
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::process::exit;
@@ -50,8 +21,6 @@ fn request(n: u64, close: bool) -> String {
     )
 }
 
-/// Read one answer of `n` bytes from `s`, checking its head and every byte
-/// of its body; `pause` after every 64 KiB read.
 fn answer(s: &mut TcpStream, n: u64, pause: Duration) -> Result<(), String> {
     let mut head = Vec::new();
     let mut b = [0u8; 1];
@@ -170,8 +139,6 @@ fn case(addr: SocketAddr, name: &str) -> Result<String, String> {
                 .map_err(|e| e.to_string())?;
             let mut part = vec![0u8; 100_000];
             s.read_exact(&mut part).map_err(|e| format!("before the reset: {e}"))?;
-            // The host's stack answers a close with a reset, not a FIN, when
-            // bytes that came were never read.
             s.peek(&mut [0]).map_err(|e| format!("more of the answer: {e}"))?;
             drop(s);
             get(addr, 50_000).map_err(|e| format!("after a reset: {e}"))?;
@@ -208,9 +175,6 @@ const CASES: [&str; 8] = [
     "many",
 ];
 
-/// `tcpinterop serve <port>`: the same `GET /<n>` answers httpd gives, from the
-/// host's stack, so the cases can run between two Linux stacks: the
-/// yardstick for the guest's numbers on the same path.
 fn serve(port: u16) -> ! {
     let l = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| {
         eprintln!("tcpinterop: cannot listen on {port}: {e}");
@@ -278,7 +242,6 @@ fn main() {
     };
     let addr = SocketAddr::from((guest, PORT));
     if phase == "quit" {
-        // The server ends once this answer is taken.
         let r = connect(addr).and_then(|mut s| {
             s.write_all(b"GET /quit HTTP/1.1\r\nHost: guest\r\n\r\n")
                 .map_err(|e| e.to_string())?;

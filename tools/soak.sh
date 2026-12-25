@@ -1,16 +1,8 @@
 #!/usr/bin/env bash
-# Mixed-workload server soak harness (M4-05):
-#   ./tools/soak.sh [--seconds N | --hours N] [--arch amd64]
-#
-# Boots the Silica server image (remote + httpd) under QEMU and continuously
-# exercises HTTP load, remote status/net/logs/crash inspection, and periodic
-# service restarts while checking for zero memory leaks and zero panics/errors.
 set -euo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=lib/common.sh
 source "$TOOLS/lib/common.sh"
-# shellcheck source=lib/build.sh
 source "$TOOLS/lib/build.sh"
 
 host_ports() {
@@ -47,8 +39,6 @@ cleanup() {
   [ -n "$qemu" ] && kill "$qemu" 2>/dev/null || true
   [ -n "$qemu" ] && wait "$qemu" 2>/dev/null || true
   if [ "$rc" != 0 ]; then
-    # Preserve diagnostics only. The temporary owner key and image must
-    # never become part of the evidence directory.
     logs=$(mktemp -d "$OUTBASE/logs/soak.XXXXXX") && {
       for f in "$RUN"/*.log "$RUN"/build.log.*; do
         [ ! -f "$f" ] || cp "$f" "$logs/" || true
@@ -95,11 +85,6 @@ C() {
   printf '%s\n' "$out"
 }
 
-# The management protocol acknowledges creation of the process. It has
-# no listener capability and cannot attest that a port is bound. Consume
-# a distinct post-listen event per generation, then require every HTTP
-# request to succeed on the first attempt. The QEMU deadline bounds this
-# external test. A guest exit or fault before readiness is a failure.
 exec {events}< <(tail -n +1 --pid="$qemu" -f "$serial")
 start_http() {
   local line
@@ -122,7 +107,6 @@ base_held=$(sed -n 's/.*"memory_held":\([0-9]*\).*/\1/p' <<<"$base_status")
 base_free=$(sed -n 's/.*"memory_free":\([0-9]*\).*/\1/p' <<<"$base_status")
 [ -n "$base_held" ] && [ -n "$base_free" ] || { echo "ERROR: soak: could not read baseline memory: $base_status" >&2; exit 1; }
 
-# Server memory-budget gate: untyped reservations stay bounded and free RAM remains healthy.
 MAX_IDLE_HELD=$((192 * 1024 * 1024))
 if [ "$base_held" -gt "$MAX_IDLE_HELD" ]; then
   echo "ERROR: soak: idle held memory $base_held exceeds budget ($MAX_IDLE_HELD)" >&2

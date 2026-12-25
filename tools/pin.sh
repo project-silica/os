@@ -1,28 +1,15 @@
 #!/usr/bin/env bash
-# Pin the component revisions the system image is built from.
-#   pin.sh           set every pin in os/manifest.toml to the head of that
-#                    repository's local main and commit exactly manifest.toml
-#                    in os; an error changes nothing. Then rewrite the lines
-#                    of the workshop's bootstrap.pins to the same revisions
-#                    and to the head of os, so the two files cannot disagree
-#                    (the workshop commit is left to the caller). Run it once
-#                    the integrated build passes with those revisions
-#   pin.sh --check   exit non-zero unless every clone is at its pinned commit
-#                    with no modified or untracked files and bootstrap.pins
-#                    names the same revisions; changes nothing
-#   pin.sh --toolchain   update only the four optional compiler source pins
-#   pin.sh --toolchain --check   check the image and compiler sources together
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 OS=$(realdir "$TOOLS/..")
 BOOT=$WS/bootstrap.pins
 fail=0
-boot_want() { # the revision bootstrap.pins should name for <repo>
+boot_want() {
   if [ "$1" = os ]; then git -C "$OS" rev-parse -q --verify HEAD; else manifest_get "$1" commit; fi
 }
-boot_repos() { # repositories that have a line in bootstrap.pins
+boot_repos() {
   awk '$2 ~ /^[0-9a-f]{40}$/ { print $1 }' "$BOOT" 2>/dev/null
 }
-sync_boot() { # rewrite the lines of bootstrap.pins that differ; prints the repositories changed
+sync_boot() {
   local r want tmp moved=()
   [ -f "$BOOT" ] || return 0
   tmp=$(mktemp "$OUTBASE/runs/bootstrap-pins.XXXXXX") || die "cannot write bootstrap.pins"
@@ -40,14 +27,12 @@ case "$#:${1:-}:${2:-}" in
   0::) mode=pin ;;
   1:--check:) mode=--check ;;
   1:--toolchain:)
-    # shellcheck source=lib/source_pins.sh
     . "$TOOLS/lib/source_pins.sh"
     read_source_pins allow-absent
     for r in "${source_repos[@]}"; do
       source_pins[$r]=$(git -C "$WS/$r" rev-parse --verify refs/heads/main) || die "$r has no local main"
     done
     check_source_trees
-    # Validate all four trees and the pair before replacing a single pin.
     tmp=$(mktemp "$WS/.bootstrap.pins.XXXXXX") || die "cannot stage source pins"
     trap 'rm -f "${tmp:?}"' EXIT
     awk '
@@ -62,7 +47,6 @@ case "$#:${1:-}:${2:-}" in
     echo "PIN: bootstrap.pins ${source_repos[*]}"
     exit 0 ;;
   2:--toolchain:--check|2:--check:--toolchain)
-    # shellcheck source=lib/source_pins.sh
     . "$TOOLS/lib/source_pins.sh"
     read_source_pins
     check_source_trees

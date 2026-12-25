@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# Clone or update every repository in os/manifest.toml next to the workshop,
-# then generate the local Cargo path overrides. Called by bootstrap.sh on a
-# fresh clone.
-#   sync.sh            clone missing repos at their pinned commit; existing
-#                      clones are left on their branch (never reset)
-#   sync.sh --update   also fetch existing clones (needs the network)
-#   sync.sh --toolchain   also acquire and verify the pinned compiler sources
-# Writes target/cargo-patch.toml: a [patch."<url>"] section per repository
-# pointing every crate at its local clone. Tools pass it to Cargo.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 update=0 toolchain=0
 case "$#:${1:-}" in
   0:) ;;
   1:--update) update=1 ;;
   1:--toolchain)
-    # shellcheck source=lib/source_pins.sh
     . "$TOOLS/lib/source_pins.sh"
     read_source_pins
     toolchain=1 ;;
@@ -27,8 +17,6 @@ clone_at_pin() (
   trap 'rm -rf -- "${stage:?}"' EXIT
   net clone --quiet --no-checkout "$url" "$stage" || return 1
   git -C "$stage" checkout --quiet -B main "$pin" || return 1
-  # An empty destination is allowed. A writer that populates it while
-  # Git runs wins the name. Only this checkout's private stage is ours.
   if [ -d "$dir" ]; then rmdir -- "$dir" || return 1; fi
   mv -nT "$stage" "$dir" && [ ! -e "$stage" ] || return 1
   trap - EXIT
@@ -57,7 +45,6 @@ done
 if [ "$toolchain" = 1 ] && [ "$fail" = 0 ]; then
   for r in "${source_repos[@]}"; do
     dir=$WS/$r
-    # Never reset a developer's branch or publish a partial checkout.
     if [ -e "$dir" ] || [ -L "$dir" ]; then continue; fi
     pin=${source_pins[$r]}
     tmp=$(mktemp -d "$WS/target/source-$r.XXXXXX") || die "cannot stage $r"
@@ -76,8 +63,6 @@ fi
 if [ -w "$WS/target" ] || mkdir -p "$WS/target" 2>/dev/null; then
   patch_config "$WS/target/cargo-patch.toml" && echo "sync: wrote target/cargo-patch.toml"
 fi
-# CI may supply a checkout from a matching branch before sync runs. A
-# manifest pin only identifies what we would clone, not what will be built.
 if [ "$fail" = 0 ]; then
   for r in workshop $(all_repos); do
     dir=$WS/$r; [ "$r" != workshop ] || dir=$WS

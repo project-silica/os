@@ -1,11 +1,5 @@
-//! Known-answer checks for the image builder. The oracles here share no code
-//! with the library: a bitwise CRC-32, a GPT parser and a minimal FAT32 reader
-//! written from the specifications. A wrong polynomial or a symmetric FAT bug
-//! (writer and `read_file` wrong the same way) fails a named test.
 use silica_image::{Image, crc32};
 
-/// Table-free CRC-32 (IEEE 802.3), MSB-first form with explicit input and
-/// output reflection. Deliberately not the library's reflected loop.
 fn oracle_crc32(data: &[u8]) -> u32 {
     const POLY: u32 = 0x04C1_1DB7;
     let mut crc: u32 = 0xFFFF_FFFF;
@@ -40,8 +34,6 @@ fn contents(seed: usize, len: usize) -> Vec<u8> {
     (0..len).map(|i| ((i * 31 + seed * 17 + i / 512) % 253) as u8).collect()
 }
 
-/// (path, bytes) of every file in the test image; sizes cover empty, one byte,
-/// a sector boundary on both sides, and many clusters.
 fn files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("EFI/BOOT/BOOTX64.EFI", contents(1, 1)),
@@ -92,7 +84,6 @@ fn gpt_crcs_match_independent_crc() {
         let arr = &disk[table * 512..table * 512 + n * esz];
         assert_eq!(le32u(h, 88), oracle_crc32(arr), "entry-array CRC at lba {lba}");
     }
-    // Corrupting one entry byte must break the independent comparison.
     let h = &disk[512..1024];
     let table = le64(h, 72);
     let mut arr = disk[table * 512..table * 512 + 128 * 128].to_vec();
@@ -100,7 +91,6 @@ fn gpt_crcs_match_independent_crc() {
     assert_ne!(le32u(h, 88), oracle_crc32(&arr));
 }
 
-/// Minimal FAT32 reader over the partition found through the GPT.
 struct Fat<'a> {
     vol: &'a [u8],
     fat: &'a [u8],

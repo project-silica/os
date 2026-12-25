@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# Coverage-guided fuzzing of any repository (spec/SPEC.md section 6.3;
-# test.sh --deep calls this).
-#   fuzz.sh [--repo <repo>]... [--target <id|name>]... [--shard <k>/<n>]
-#           [--time <seconds>] [--unit-timeout <seconds>] [--save] [--list | --report]
-# A fuzz target is a cargo-fuzz target of a libfuzzer-sys crate:
-#   <crate dir>/fuzz/Cargo.toml (depends on libfuzzer-sys) and
-#   <crate dir>/fuzz/fuzz_targets/<name>.rs, found up to four levels deep in
-#   each repository's checkout. A target is named <repo>/<crate dir>::<name>
-#   (<repo>::<name> for a crate at the repository root); --target takes that id
-#   or the bare name.
-# Each target is built and run for --time seconds (default $SILICA_FUZZ_TIME or
-# 60; the build is not part of it) with a hard limit of $SILICA_FUZZ_GRACE
-# (default 120) seconds more. Nothing is written inside a checkout except by
-# --save (below). Under target/fuzz/<repo>/<target>/
-#   corpus/    grows from run to run; the checkout's fuzz/corpus/<name>, when
-#              present, is read as seed input
-#   crashes/   reproducers (crash-*, timeout-*, oom-*, leak-*). Every stored
-#              reproducer is replayed before the run: one that still fails is
-#              an ERROR; one that no longer fails moves into corpus/ as a
-#              regression input.
-#   run.log    the full libFuzzer output (build.log for the build)
-# Coverage floor (spec/SPEC.md section 6.3): <crate dir>/fuzz/coverage-floor.tsv
-# names each target and the edges its committed seed corpus (fuzz/corpus/<name>)
-# reaches when libFuzzer loads it. That number does not depend on time or luck,
-# so every run checks it before fuzzing: fewer edges than the floor, or a
-# target with no floor, is an ERROR. --save merges what a clean run found into
-# the committed corpus (minimized) and records its coverage as the new floor;
-# commit both with the change that earned them. Under --save a corpus below
-# its floor is fuzzed anyway, to win the coverage back, and the run fails if
-# the merged seeds still fall short: --save never lowers a floor. A floor only
-# goes down by hand, in a commit that says why.
-# target/fuzz/coverage.tsv has one row per target of the last run that
-# included it: id, edges covered, features, corpus size, executions, status.
-# --report prints it.
-# Output: one "fuzz: <id>: ok execs= cov= ft= corpus= time=" line per clean
-# target, one "ERROR: fuzz: <id>: <reason>" line per failure, then
-# "RESULT: pass= fail= skipped= time=". Exit 0 when every target ran clean (or
-# there are none), 1 on any crash or failure, 2 on a usage error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 
@@ -73,7 +35,6 @@ num "$grace" || die "SILICA_FUZZ_GRACE must be a positive number of seconds, got
 for r in ${repos[@]+"${repos[@]}"}; do all_repos | grep -xF "$r" >/dev/null || die "unknown repo $r"; done
 [ ${#repos[@]} -gt 0 ] || mapfile -t repos < <(all_repos | awk '!s[$0]++')
 
-# libFuzzer's instrumentation and the sanitizers are nightly Rust's.
 toolchain=$(nightly); [ -z "$toolchain" ] || export RUSTUP_TOOLCHAIN=$toolchain
 FUZZ_OUT=$OUTBASE/fuzz
 COV=$FUZZ_OUT/coverage.tsv
@@ -83,7 +44,6 @@ if [ "$mode" = report ]; then
   cat "$COV"; exit 0
 fi
 
-# discover: "<id>\t<repo>\t<fuzz dir>\t<name>" for every target.
 discover() {
   local r dir m fd crate name id f
   for r in "${repos[@]}"; do
@@ -100,7 +60,7 @@ discover() {
         if [ "$crate" = . ]; then id="$r::$name"; else id="$r/$crate::$name"; fi
         printf '%s\t%s\t%s\t%s\n' "$id" "$r" "$fd" "$name"
       done
-    done < <(find "$dir" -maxdepth 4 \( -name vendor -o -name target -o -name .git \) -prune -o \
+    done < <(find -H "$dir" -maxdepth 4 \( -name vendor -o -name target -o -name .git \) -prune -o \
       -path '*/fuzz/Cargo.toml' -type f -print 2>/dev/null | sort)
   done
 }
@@ -133,7 +93,6 @@ mkdir -p "$FUZZ_OUT"
 fail_line() { echo "ERROR: fuzz: $1: $2"; fail=$((fail + 1)); }
 first_err() { grep -m1 -E '^(error|ERROR|Error)|panicked|assertion' "$1" | cut -c1-140; }
 
-# coverage_row <id> <edges> <features> <corpus> <execs> <status>
 coverage_row() (
   local lock tmp
   exec {lock}>>"$FUZZ_OUT/.lock" && flock "$lock" || exit 1
@@ -148,12 +107,8 @@ coverage_row() (
   } >"$tmp" && mv -T -- "$tmp" "$COV"
 )
 
-# The cargo that cargo-fuzz invokes: the checkout's patch config and a merged
-# vendor directory (the library's own crates are needed for -Zbuild-std).
-# cargo-fuzz takes no --config, and cargo overrides CARGO for subcommands, so
-# cargo-fuzz is run directly with CARGO pointing at this wrapper.
 declare -A WRAPPER=()
-make_wrapper() { # make_wrapper <repo>: sets W to the wrapper path (once per repo)
+make_wrapper() {
   local r=$1 cache vend patch
   if [ -z "${WRAPPER[$r]:-}" ]; then
     cache=$(cache_of "$r"); mkdir -p "$cache"
@@ -168,7 +123,7 @@ make_wrapper() { # make_wrapper <repo>: sets W to the wrapper path (once per rep
   W=${WRAPPER[$r]}
 }
 
-last_stat() { # last_stat <log>: "<edges> <features> <corpus> <execs>" from libFuzzer's output
+last_stat() {
   awk '
     match($0, /cov: [0-9]+ ft: [0-9]+ corp: [0-9]+/) {
       split(substr($0, RSTART, RLENGTH), a, " "); cov = a[2]; ft = a[4]; corp = a[6]
@@ -178,21 +133,17 @@ last_stat() { # last_stat <log>: "<edges> <features> <corpus> <execs>" from libF
     END { printf "%d %d %d %d\n", cov, ft, corp, ex }' "$1"
 }
 
-# inited_cov <log>: the edges libFuzzer reported once its inputs were loaded.
 inited_cov() { sed -n 's/.*INITED cov: \([0-9]*\).*/\1/p' "$1" | tail -1; }
-# floor_of <fuzz dir> <name>: the committed coverage floor, or nothing.
 floor_of() { [ -f "$1/coverage-floor.tsv" ] && awk -F'\t' -v n="$2" '$1 == n { print $2 }' "$1/coverage-floor.tsv"; }
-# seed_cov <out> <fuzz dir> <name>: edges the committed seeds reach (0 without seeds).
 seed_cov() {
   local d=$2/corpus/$3 c
   rm -f "$1/seed.log"
   [ -d "$d" ] && [ -n "$(ls -A "$d")" ] || { echo 0; return; }
-  # A seed that fails leaves its reproducer with the others, not in the checkout.
   fz_run "$((unit * 4 + 300))" "$1/seed.log" -runs=0 -timeout="$unit" -artifact_prefix="$1/crashes/" "$d"
   c=$(inited_cov "$1/seed.log"); echo "${c:-0}"
 }
 
-run_target() { # run_target <id> <repo> <fuzz dir> <name>
+run_target() {
   local id=$1 repo=$2 fd=$3 name=$4 bin slug out cache tdir host san t0 rc f before new kind why cov ft corp execs
   slug=$(printf '%s' "$id" | tr '/:' '__'); out=$FUZZ_OUT/$repo/$slug
   mkdir -p "$out/corpus" "$out/crashes"
@@ -205,20 +156,16 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
   make_wrapper "$repo"
   host=$(cd "$fd" && rustc -vV 2>/dev/null | sed -n 's/^host: //p')
   san=${SILICA_FUZZ_SANITIZER:-address}
-  # cargo-fuzz builds the instrumented binary (cargo-fuzz run would create
-  # artifact directories inside the checkout); the binary is then run
-  # directly, as libFuzzer's own command line.
-  fz_build() { # fz_build <log>
+  fz_build() {
     (cd "$fd" && timeout -k 10 "${SILICA_FUZZ_BUILD_LIMIT:-1800}" \
       env CARGO="$W" CARGO_TARGET_DIR="$tdir" CARGO_TERM_COLOR=never RUST_BACKTRACE=1 \
       cargo-fuzz build --fuzz-dir "$fd" --target-dir "$tdir" ${host:+--target "$host"} -s "$san" "$name") </dev/null >"$1" 2>&1
   }
-  fz_run() { # fz_run <hard limit> <log> <libFuzzer args...>
+  fz_run() {
     local hard=$1 log=$2; shift 2
     (cd "$fd" && timeout -k 10 "$hard" \
       env RUST_BACKTRACE=1 "$bin" "$@") </dev/null >"$log" 2>&1
   }
-  # 1. build (not part of the time box)
   fz_build "$out/build.log"; rc=$?
   bin=$tdir/${host:+$host/}release/$name
   if [ $rc = 0 ] && [ ! -x "$bin" ]; then rc=1; echo "ERROR: no fuzz binary $bin after the build" >>"$out/build.log"; fi
@@ -226,7 +173,6 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
     fail_line "$id" "build failed: $(first_err "$out/build.log") (log: $out/build.log)"
     coverage_row "$id" 0 0 0 0 build-failed; return
   fi
-  # 2. replay stored reproducers
   for f in "$out"/crashes/*; do
     [ -f "$f" ] || continue
     fz_run "$((unit + 60))" "$out/replay.log" "$f" -timeout="$unit"; rc=$?
@@ -236,11 +182,9 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
     fi
     mv "$f" "$out/corpus/regress-$(basename "$f")"
   done
-  # 3. the committed seeds against the committed floor
   local floor seeded
   floor=$(floor_of "$fd" "$name"); seeded=$(seed_cov "$out" "$fd" "$name")
   if [ "${floor:-0}" = 0 ] && [ "$save" = 0 ]; then
-    # A floor of 0 (no committed seeds) would check nothing.
     fail_line "$id" "no coverage floor: $fd/coverage-floor.tsv has no non-zero row for $name (run fuzz.sh --target $id --save and commit the corpus and floor)"
     coverage_row "$id" "$seeded" 0 0 0 no-floor; return
   fi
@@ -253,9 +197,6 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
     fail_line "$id" "coverage dropped: the committed seeds reach $seeded edges, the floor is $floor (log: $out/seed.log)"
     coverage_row "$id" "$seeded" 0 0 0 coverage-drop; return
   fi
-  # (Under --save a drop does not stop the run: fuzzing is how the corpus
-  # wins it back, and step 5 accepts nothing under the floor.)
-  # 4. the time-boxed run
   before=$(ls "$out/crashes")
   local seed=(); [ -d "$fd/corpus/$name" ] && seed=("$fd/corpus/$name")
   fz_run "$((secs + grace))" "$out/run.log" "$out/corpus" ${seed[@]+"${seed[@]}"} \
@@ -279,22 +220,16 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
     coverage_row "$id" "$cov" "$ft" "$corp" "$execs" failed; return
   fi
   if [ "$save" = 1 ]; then
-    # 5. keep what this run found: every committed seed stays, under its own
-    # name (regression inputs are named and tests include them), and only
-    # found inputs that add coverage are added. Its coverage is the floor.
     local seeds=$fd/corpus/$name
     mkdir -p "$seeds"
     if ! fz_run "$((secs + grace))" "$out/merge.log" -merge=1 -timeout="$unit" "$seeds" "$out/corpus"; then
       fail_line "$id" "merge into $seeds failed (log: $out/merge.log)"; coverage_row "$id" "$cov" "$ft" "$corp" "$execs" failed; return
     fi
     seeded=$(seed_cov "$out" "$fd" "$name")
-    # The floor never goes down here: that is a hand edit in a commit that
-    # says why. The merged corpus stays (it only adds inputs).
     if [ -n "$floor" ] && [ "$seeded" -lt "$floor" ]; then
       fail_line "$id" "coverage dropped: after this run the committed seeds reach $seeded edges, still under the floor $floor (the corpus keeps what was found: fuzz longer; log: $out/seed.log)"
       coverage_row "$id" "$seeded" "$ft" "$corp" "$execs" coverage-drop; return
     fi
-    # Targets of one crate share its floor file: one writer at a time.
     local lock; exec {lock}>>"$FUZZ_OUT/.lock"; flock "$lock"
     { [ -f "$fd/coverage-floor.tsv" ] && awk -F'\t' -v n="$name" '$1 != n && $1 != "target"' "$fd/coverage-floor.tsv"
       printf '%s\t%s\n' "$name" "$seeded"; } | sort >"$out/floor.tsv"
@@ -310,12 +245,8 @@ run_target() { # run_target <id> <repo> <fuzz dir> <name>
   pass=$((pass + 1))
 }
 
-# Targets run side by side (each libFuzzer process uses one processor), at
-# most $SILICA_FUZZ_JOBS at once (default half the processors); each one's
-# lines are printed together, in the order the targets were listed.
 jobs_max=${SILICA_FUZZ_JOBS:-$(($(nproc) / 2))}
 num "$jobs_max" || jobs_max=1
-# Each repository's cargo wrapper is written once, before any target runs.
 for r in $(cut -f2 <<<"$ALL" | sort -u); do make_wrapper "$r"; done
 lines=$(mktemp -d "$FUZZ_OUT/.lines.XXXXXX") || die "cannot create worker result directory"
 ids=()
@@ -325,8 +256,6 @@ while IFS=$'\t' read -r id repo fd name; do
   ids[n]=$id
   (
     run_target "$id" "$repo" "$fd" "$name" || exit 1
-    # Publish one outcome only after all the work for this target has
-    # returned. The log can contain multiple reproducers, or stop mid-line.
     if [ "$pass" = 1 ] && [ "$fail" = 0 ]; then
       echo pass
     elif [ "$pass" = 0 ] && [ "$fail" -gt 0 ]; then

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/toolchain.sh --prebuilt (tools/lib/prebuilt.sh): it installs
-# only the archive os/manifest.toml names, whole or not at all, and never
-# over a toolchain built here. The download is a fake curl's.
 set -euo pipefail
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 fx=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/prebuilt.XXXXXX")
@@ -32,7 +29,7 @@ printf '#!/bin/bash\necho "$*" >>"$FX/rustup"\n' >"$fx/bin/rustup"
 chmod +x "$fx/bin/"*
 name() { printf 'toolchain = "bootstrap-1"\ntoolchain_sha256 = "%s"\n' "$1" >"$ws/os/manifest.toml"; }
 install() { FX=$fx PATH=$fx/bin:$PATH SILICA_WS=$ws SILICA_CONTAINED=1 "$ws/os/tools/toolchain.sh" --prebuilt >"$fx/out" 2>&1; }
-refused() { # refused <why the message must say>
+refused() {
   if install; then bad "installed: $1"; fi
   grep -q "$1" "$fx/out" || bad "want '$1', got: $(cat "$fx/out")"
   [ -z "$(ls -A "$ws/target/toolchains" 2>/dev/null)" ] && [ ! -e "$ws/target/llvm-silica" ] && [ ! -e "$fx/rustup" ] ||

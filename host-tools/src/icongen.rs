@@ -1,13 +1,3 @@
-//! Build-time SVG icon rasterizer for `silica-ui`.
-//!
-//! Parses path-only monochrome SVG sources under `system/desktop/ui/icons/`
-//! (supporting `<path>`, `<circle>`, `<rect>`, `<line>`, `<polyline>`, `<polygon>`)
-//! and rasterizes each icon into crisp, pixel-snapped per-size alpha masks using
-//! exact analytical segment coverage (identical to `silica_ui::font::accumulate_segment`).
-//!
-//! Usage:
-//!   `icongen <icons-dir> <out-rs-file> <out-bin-file> [--check]`
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,7 +105,6 @@ fn generate(icons_dir: &Path) -> Result<(String, Vec<u8>), String> {
     out.push_str("    }\n");
     out.push_str("}\n\n");
 
-    // Pack all alpha masks into one contiguous static byte slice + lookup table.
     let mut blob: Vec<u8> = Vec::new();
     let mut table: Vec<Vec<(u16, usize, usize)>> = Vec::new();
 
@@ -680,7 +669,6 @@ fn rasterize_svg(doc: &SvgDoc, size: usize) -> Vec<u8> {
     out
 }
 
-/// Build a closed round-capped stroke capsule contour around segment `(x0, y0) -> (x1, y1)`.
 fn capsule_outline(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32, f32, f32)> {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -691,12 +679,10 @@ fn capsule_outline(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32,
     } else {
         let base_ang = dy.atan2(dx);
         let steps = 12usize;
-        // Semicircle at end (x1, y1) from base_ang - pi/2 to base_ang + pi/2
         for s in 0..=steps {
             let a = base_ang - std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (s as f32) / (steps as f32);
             pts.push((x1 + r * a.cos(), y1 + r * a.sin()));
         }
-        // Semicircle at start (x0, y0) from base_ang + pi/2 to base_ang + 3*pi/2
         for s in 0..=steps {
             let a = base_ang + std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (s as f32) / (steps as f32);
             pts.push((x0 + r * a.cos(), y0 + r * a.sin()));
@@ -713,7 +699,6 @@ fn capsule_outline(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32,
     segs
 }
 
-/// Exact analytical coverage rasterizer (matching `silica_ui::font::accumulate_segment`).
 fn rasterize_segments(segments: &[(f32, f32, f32, f32)], w: usize, h: usize) -> Vec<u8> {
     let mut buf = vec![0.0f32; (w + 1) * h];
     for &(x0, y0, x1, y1) in segments {

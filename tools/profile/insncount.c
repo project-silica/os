@@ -1,10 +1,3 @@
-/*
- * QEMU TCG plugin: how many times each guest instruction at a kernel
- * address (the upper half) executed. Written to the file named by the
- * plugin argument out=<path> at exit, one "<hex vaddr> <count>" line per
- * instruction; with cpu=<n>, only what virtual processor n executed. Used by tools/profile.sh under -icount, one vCPU thread at a
- * time, so the plain increments below cannot race.
- */
 #include <glib.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -15,10 +8,10 @@
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
 typedef struct { uint64_t vaddr; uint64_t count; } Insn;
-static GHashTable *insns; /* vaddr -> Insn* */
+static GHashTable *insns;
 static GMutex lock;
 static char out[4096] = "insncount.txt";
-static int only = -1; /* count only this vCPU (cpu=<n>); -1: every one */
+static int only = -1;
 
 static void exec(unsigned int vcpu, void *udata) {
     if (only < 0 || (int)vcpu == only) ((Insn *)udata)->count++;

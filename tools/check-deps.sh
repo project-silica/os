@@ -1,37 +1,9 @@
 #!/usr/bin/env bash
-# Dependency direction (spec/SPEC.md section 4, Dependencies).
-#   check-deps.sh
-# idl depends on nothing; kernel only on idl; os (the integration repository)
-# on any; every other repository only on idl and the kernel's interface
-# crates (libsys, silica-formats, silica-accel); nothing depends on os or
-# workshop. silica-accel holds the processor's instructions, for programs: no
-# other crate of the kernel's repository may name it. They reach only each
-# other and idl, and every manifest is read, so none of its `unsafe` can come
-# into the kernel or the loader. Code of another repository is named by a path
-# into its checkout beside this one (the workshop layout is the build
-# layout: a git URL cannot be resolved offline even when it is overridden),
-# or by the git URL of the published repository; either way the direction
-# rules apply. A path dependency that leaves its repository for anywhere
-# else is an error.
-# Every Cargo manifest of a checkout counts, not only the root workspace
-# (fuzz targets and tools are workspaces of their own); vendor/ and target/
-# are not searched. Prints "CHECK-DEPS: OK" or one "ERROR: check-deps:" line
-# per violation, naming the repository, the package and what it depends on.
-#
-# Vendored crates are the published ones, whole and unedited: every registry
-# package of a lock file names its checksum, every crate in a vendor/ names a
-# checksum some lock file of the repository has, and each of its files is the
-# one the crate's own list describes. (Cargo checks neither a crate whose
-# list is empty nor one the lock file has no checksum for.) A crate only
-# other systems use may stand as a stub that is nothing but a comment. A
-# change to somebody else's code is a fork, in a repository of its own.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-deps.sh"; die "unknown argument: $1"; }
 fail=0
 bad() { echo "ERROR: check-deps: $*"; fail=1; }
 
-# A git URL in any spelling (scheme, user, www, case, .git, slash, query) as
-# "host/path". Cargo reports the URL as written in the manifest.
 norm_url() {
   local u=${1#git+}
   u=${u%%[?#]*}; u=${u,,}
@@ -43,34 +15,31 @@ declare -A URL_REPO=()
 for r in $(all_repos); do
   u=$(manifest_get "$r" url 2>/dev/null) && [ -n "$u" ] && URL_REPO[$(norm_url "$u")]=$r
 done
-repo_of_url() { # the repository a git URL names, or nothing for a foreign URL
+repo_of_url() {
   local n; n=$(norm_url "$1")
   if [ -n "${URL_REPO[$n]:-}" ]; then echo "${URL_REPO[$n]}"; return; fi
   case "$n" in github.com/project-silica/*) n=${n#github.com/project-silica/}; echo "${n%%/*}" ;; esac
 }
-allowed() { # allowed <from repo> <to repo> <crate>
+allowed() {
   case "$1:$2" in
     idl:*) return 1 ;;
     *:os | *:workshop) return 1 ;;
     kernel:idl) return 0 ;;
     kernel:*) return 1 ;;
-    # The integration repository builds and tests what every other one
-    # makes; its host tools (the owner's remote client) speak the system's
-    # protocols with the system's own crates.
     os:*) return 0 ;;
     *:idl) return 0 ;;
     *:kernel) case "$3" in libsys | silica-formats | silica-accel) ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
 }
-repo_of_path() { # the repository whose checkout contains <path>, or nothing
+repo_of_path() {
   local q dir
   for q in $(all_repos); do
     dir=$(realdir "$(checkout_of "$q")") || continue
     case "$1/" in "$dir"/*) echo "$q"; return ;; esac
   done
 }
-check_manifest() { # check_manifest <repo> <dir> <manifest> <root|nested>; adds the packages it saw to SEEN
+check_manifest() {
   local r=$1 d=$2 mf=$3 kind=$4 meta
   meta=$(cd "$d" && cargo metadata --no-deps --format-version 1 --offline --manifest-path "$mf" 2>/dev/null) || {
     if [ "$kind" = root ]; then bad "$r: cargo metadata failed"; else echo "WARNING: check-deps: $r: cannot read ${mf#"$d"/}, skipped"; fi
@@ -101,7 +70,7 @@ check_manifest() { # check_manifest <repo> <dir> <manifest> <root|nested>; adds 
     esac
   done < <(jq -r '.packages[] | .name as $p | .dependencies[] | [$p, .name, (.source // "-"), (.path // "-")] | @tsv' <<<"$meta")
 }
-check_vendored() { # check_vendored <repo> <dir>
+check_vendored() {
   local r=$1 d=$2 f c list known crate sum files path
   local -a locks=()
   mapfile -t locks < <(find "$d" \( -name .git -o -name target -o -name vendor -o -name node_modules \) -prune -o -name Cargo.lock -type f -print | LC_ALL=C sort)
@@ -128,7 +97,6 @@ check_vendored() { # check_vendored <repo> <dir>
     while IFS= read -r f; do bad "$r: ${crate#"$d"/}/$f is not the published file"; done < <(
       cd "$crate" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' .cargo-checksum.json |
         LC_ALL=C sha256sum --check --quiet 2>/dev/null | sed 's/: FAILED.*//'
-      # A file beside the listed ones, which Cargo does not look at.
       comm -13 <(jq -r '.files | keys[]' .cargo-checksum.json | LC_ALL=C sort) \
         <(find . -type f ! -path ./.cargo-checksum.json -printf '%P\n' | LC_ALL=C sort))
   done < <(find "$d" \( -name .git -o -name target -o -name node_modules \) -prune -o -path '*/vendor/*/.cargo-checksum.json' -type f -print | LC_ALL=C sort)
