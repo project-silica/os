@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        n: [0, 13, 14, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - id: cpu
         run: |
@@ -29,14 +29,14 @@ jobs:
       - if: steps.cpu.outputs.intel
         working-directory: ${{ steps.setup.outputs.ws }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           for round in 1 2 3 4 5 6; do
             for off in 0 2; do
               sudo sysctl -q kernel.io_uring_disabled=$off
               started=$SECONDS code=0
               rm -rf target/logs/test.*
               ./tools/test.sh --guest boot_ok.smp64.mem256 --fresh >"$RUNNER_TEMP/out" 2>&1 || code=$?
-              stalls=$(cat target/logs/test.*/inos.amd64/*.qemu 2>/dev/null | grep -cE 'stalled|never started')
+              stalls=$(cat target/logs/test.*/inos.amd64/*.qemu 2>/dev/null | grep -cE 'stalled|never started' || true)
               echo "PROBE uring_disabled=$off round=$round exit=$code stalls=$stalls seconds=$((SECONDS - started))"
             done
           done
