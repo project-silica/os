@@ -5,17 +5,17 @@ toolchain_sha256 = "7fe38fdea5055148f2f61cae33ddbc3eadb59b94d521bff8d9fa592821c5
 [repos.idl]
 url = "https://github.com/project-silica/idl"
 milestone = 0
-commit = "74e06966b548fffc24194a5ce90fb2ed0eee74d9"
+commit = "17fb2a71c9030f0b65a4eea2bb711f7f57f68779"
 
 [repos.kernel]
 url = "https://github.com/project-silica/kernel"
 milestone = 0
-commit = "c64f98e2d6d172ac7c53104645a410060fec1a8e"
+commit = "894842b4bbf86962c24e3295fe1ca2fbe2a1005c"
 
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "44089747b1fa9f288041aef786a155e93b1c4543"
+commit = "9f19af292ede24506b1be906332d910842cf366c"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
