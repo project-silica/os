@@ -21,7 +21,7 @@ held=1000 free=9000000
 case "${FAKE:-}:$1" in
   refused:net) echo "no such right" >&2; exit 3 ;;
   crash:restart) echo 'AUDIT: init crash service=httpd reason=x' >>"$serial" ;;
-  panic:logs) echo 'PANIC: x' >>"$serial" ;;
+  panic:--limit) echo 'PANIC: x' >>"$serial" ;;
   *:start | *:restart) printf 'httpd: listening on port 80\r\n' >>"$serial" ;;
   leak:status) held=$((rounds * 700000)) ;;
   fat:status) held=300000000 ;;

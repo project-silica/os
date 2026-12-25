@@ -64,7 +64,10 @@ struct Memory {
 fn memory(status: &str) -> Result<Memory, String> {
     match (counter(status, "memory_held"), counter(status, "memory_free")) {
         (Some(held), Some(free)) => Ok(Memory { held, free }),
-        _ => Err(format!("the machine's status has no memory counters: {status}")),
+        _ => Err(format!(
+            "the machine's status has no memory counters: {}",
+            status.trim_end()
+        )),
     }
 }
 

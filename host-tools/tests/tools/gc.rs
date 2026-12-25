@@ -117,12 +117,12 @@ fn a_run_in_use_stays_however_old_it_is() {
     b.write("ws/target/runs/left/in-use", "");
     let old = |name: &str| age(&runs.join(name), 7 * 60);
     let has = |name: &str| runs.join(name).exists();
-    ["busy", "left", "old"].map(old);
+    ["busy", "left", "old"].iter().for_each(|name| old(name));
     let boot = b.run(&["boot", "--cmdline", "x"]);
     assert_eq!(boot.code, 2, "{}", boot.out);
     assert_eq!((has("busy"), has("left"), has("old")), (true, false, false));
     b.write("ws/target/runs/left/in-use", "");
-    ["busy", "left"].map(old);
+    ["busy", "left"].iter().for_each(|name| old(name));
     let shell = Command::new("bash")
         .args(["-c", ". \"$0\"; new_run; sleep 0", &b.path("ws/os/tools/lib/common.sh")])
         .env("SILICA_WS", b.at("ws"))
