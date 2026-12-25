@@ -275,7 +275,11 @@ mod tests {
                 &["git  clone x", "(curl -f)", "wget"],
                 &["libcurl", "curl_easy", "git cloned"],
             ),
-            (home, &["/home/a.b-c/x"], &["/home/", "/home/$USER/x", "/home/a"]),
+            (
+                home,
+                &[concat!("/home", "/a.b-c/x")],
+                &["/home/", "/home/$USER/x", "/home/a"],
+            ),
         ];
         for (rule, wrong, right) in cases {
             wrong.iter().for_each(|l| assert!(rule(l), "{l}"));
