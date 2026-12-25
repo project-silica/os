@@ -12,6 +12,7 @@ mod launcher;
 mod patched_crates;
 mod pin;
 mod prebuilt;
+mod qemu;
 mod repro;
 mod sdk;
 mod size;

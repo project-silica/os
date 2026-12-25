@@ -19,4 +19,18 @@ if [ ! -x "$builds/$key" ]; then
   rm -rf "${work:?}"
 fi
 [ "$tool" != sdk ] || umask "$mask"
+if [ "$tool" = qemu ] && [ -z "${SILICA_STOP:-}" ]; then
+  SILICA_STOP=$(mktemp -u "${TMPDIR:-/tmp}/silica-stop.XXXXXX")
+  export SILICA_STOP
+  mkfifo "$SILICA_STOP"
+  exec 9<>"$SILICA_STOP"
+  code=0
+  "$builds/$key" "$tool" "$@" 9>&- &
+  run=$!
+  trap "exec 9>&-" TERM INT
+  wait "$run" || code=$?
+  while kill -0 "$run" 2>/dev/null; do code=0; wait "$run" || code=$?; done
+  rm -f "$SILICA_STOP"
+  exit "$code"
+fi
 exec "$builds/$key" "$tool" "$@"

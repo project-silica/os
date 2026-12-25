@@ -13,10 +13,13 @@ mod golden;
 mod init;
 mod json;
 mod landed;
+mod machine;
+mod monitor;
 mod patched_crates;
 mod pin;
 mod pins;
 mod prebuilt;
+mod qemu;
 mod repro;
 mod sdk;
 mod sha256;
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
         "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
         "prebuilt" => prebuilt::run(&args),
+        "qemu" => qemu::run(&args),
         "repro" => repro::run(&args),
         "sdk" => sdk::run(&args),
         "size" => size::run(&args),

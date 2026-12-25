@@ -288,7 +288,7 @@ if [ -z "$compare$sweep" ]; then
   done <<<"$METRICS"
   [ -z "$stubbed" ] || { need_io=0; need_server=0; need_fs=0; }
   [ $((need_kernel + need_io + need_counts + need_server + need_fs)) -gt 0 ] || die "--only $only names no metric"
-  MACHINE=("${LIB[@]}" path:os:tools/qemu.sh host:qemu-amd64 host:cpu fn:boot env:SILICA_BENCH_MACHINE
+  MACHINE=("${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev host:qemu-amd64 host:cpu fn:boot env:SILICA_BENCH_MACHINE
     "machine:accel=$accel smp=$SMP mem=$MEM pin=$pin tuned=$tuned net=$net_ok"
     "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)")
   IN_KERNEL=(repo+:kernel crate:os:silica-image "${MACHINE[@]}" "runs:$runs" "file:${SILICA_BENCH_IMG:-}")
