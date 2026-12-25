@@ -1,3 +1,4 @@
+mod boot;
 mod cargo;
 mod check_deps;
 mod check_docs;
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
     let name = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
     let done = match name.as_str() {
+        "boot" => boot::boot(&args),
         "check-deps" => check_deps::run(&args),
         "check-docs" => check_docs::run(&args),
         "check-protocols" => check_protocols::run(&args),
