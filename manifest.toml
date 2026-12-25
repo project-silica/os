@@ -2,27 +2,27 @@
 nightly = "nightly-2026-11-11"
 # The compiler, C library and linker the hosted checks install: a release of
 # project-silica/toolchain, and its content.
-toolchain = "bootstrap-0d0cc328b1608666686bedc739f822685a36bc72"
-toolchain_sha256 = "be6d762bf289dafbcbb57c6e7e0386efe6747f9cc0c3d6e34c028a95c7526bba"
+toolchain = "bootstrap-1c7f14d1183f2e01e8bda10fc482e0f574950c87"
+toolchain_sha256 = "7fe38fdea5055148f2f61cae33ddbc3eadb59b94d521bff8d9fa592821c502b7"
 
 # Pinned component revisions for the system image.
 
 [repos.idl]
 url = "https://github.com/project-silica/idl"
 milestone = 0
-commit = "184af933fe07696c6c5ffe19c84a5b9532a44b1a"
+commit = "058720745c19a7fe1f56f42d59427078f76a604e"
 
 [repos.kernel]
 url = "https://github.com/project-silica/kernel"
 milestone = 0
-commit = "3142f77b2733733652c0b54ec82c9e2b3ddb55b6"
+commit = "c551e99b99bfec0778427f89c553a2b9982a7d38"
 
 [repos.system]
 url = "https://github.com/project-silica/system"
 milestone = 0
-commit = "1b5fedcb5bf24a980d289219cd2ec38ec930e9c5"
+commit = "bf005aaa7a2ac255f5cab3af081670078a21c2fe"
 
 [repos.".github"]
 url = "https://github.com/project-silica/.github"
 milestone = 0
-commit = "06e8fb188149d6a2c81bc3b67c916ca8582ed774"
+commit = "ef84141d2886430fe8393a3be0a4c8ffffe497cc"

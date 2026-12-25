@@ -418,8 +418,7 @@ run_system() {
 }
 
 # run_unconfined <arch> <suite>: the same image on a machine without an
-# IOMMU (spec/MILESTONES.md M3: "the same image booting on a machine without
-# an IOMMU and saying that it is unconfined"). The device manager must say
+# IOMMU (spec/SPEC.md section 7, M3). The device manager must say
 # that every driver it starts is trusted with all of memory, the drivers
 # must still work (blkcheck's five checks on the disk), the system must come
 # up, and nothing may say ERROR.
@@ -441,7 +440,7 @@ run_unconfined() {
 }
 
 # nvme_machine <config> <image>: an NVMe controller the NVMe driver is
-# tested on (spec/ARCHITECTURE.md section 7), its namespaces snapshots of
+# tested on (spec/SPEC.md section 5.3), its namespaces snapshots of
 # <image> (a system image: a GPT disk). Sets NVME_MACHINE (qemu.sh
 # arguments), NVME_SAYS (extended expressions the serial log must match:
 # what the driver found, so a configuration QEMU ignored fails the test),
@@ -479,7 +478,7 @@ nvme_machine() {
 }
 
 # run_nvme <arch> <suite> [config]: the second block driver, written from
-# the class protocol's documentation alone (spec/MILESTONES.md M3). The
+# the class protocol's documentation alone (spec/SPEC.md section 7, M3). The
 # system image boots with an NVMe controller beside the virtio disk (one of
 # nvme_machine's configurations), and blkcheck runs the same checks on each
 # disk: every one of NVMe's must pass, the driver must say it found the
@@ -557,7 +556,7 @@ run_nvme_4k() { run_nvme "$1" "$2" 4k; }
 run_nvme_namespaces() { run_nvme "$1" "$2" namespaces; }
 
 # run_net <arch> <suite>: the network interface's driver and data path
-# (spec/MILESTONES.md M3). The system image boots with a virtio network
+# (spec/SPEC.md section 7, M3). The system image boots with a virtio network
 # device on QEMU's user-mode network (behind the IOMMU) and netcheck runs:
 # an ARP request for the gateway must be answered, then 200 pings, with
 # frames built by hand and sent from, and received into, the program's own
@@ -672,7 +671,7 @@ run_net_unplug_e1000e() {
 }
 
 # run_net_recovery <arch> <suite>: the network interface's driver
-# restarted under load (spec/MILESTONES.md M3). netload pings the user-mode
+# restarted under load (spec/SPEC.md section 7, M3). netload pings the user-mode
 # gateway with eight requests in flight while the device manager restarts
 # virtio-net every 200 ms for 3 s: no transmit may fail, no recovery may
 # take over 250 ms, and once the restarts stop every ping must be answered.
@@ -692,7 +691,7 @@ run_net_recovery() {
 }
 
 # run_hotplug <arch> <suite> [nvme[_config]]: a disk put in while the
-# system runs, used, and taken out (spec/MILESTONES.md M3). The machine has
+# system runs, used, and taken out (spec/SPEC.md section 7, M3). The machine has
 # an empty PCI Express root port with native hot-plug (qemu.sh --hotplug)
 # and a keyboard; once the device manager has armed the port the host adds
 # a disk there (a virtio disk, or one of nvme_machine's NVMe controllers;
@@ -790,7 +789,7 @@ run_hotplug_cycle() {
 run_hotplug_nvme_4k() { run_hotplug "$1" "$2" nvme_4k; }
 run_hotplug_nvme_namespaces() { run_hotplug "$1" "$2" nvme_namespaces; }
 
-# run_partitions <arch> <suite>: the block server (spec/MILESTONES.md M3).
+# run_partitions <arch> <suite>: the block server (spec/SPEC.md section 7, M3).
 # partcheck opens the boot disk's first partition through it, as a disk of
 # its own (a capability the driver narrowed to the partition), and checks
 # its size, that its block 0 is the disk's block where it starts, that
@@ -922,7 +921,7 @@ run_partitions_backup_gpt() {
 }
 
 # run_fs <arch> <suite>: the filesystem service on a data partition
-# (spec/MILESTONES.md M5), over boots of one image with one data disk
+# (spec/SPEC.md section 7, M5), over boots of one image with one data disk
 # (host-tools' gptdisk: one empty partition of the Silica data type).
 # 1. fscheck finds a new volume: files, frames, a long listing, renames;
 #    then what an attacker tries (names that lead out, scopes widened,
@@ -948,7 +947,7 @@ run_fs() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
     --timeout "${SILICA_QEMU_TIMEOUT:-120}" --until '^fscheck: committed 450$' >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch locks restart_under_load; do
+  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch locks mapped restart_under_load; do
     if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
     else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
@@ -993,7 +992,7 @@ run_fs() {
 }
 
 # run_hosted <arch> <suite>: programs built as programs are built for other
-# systems (spec/MILESTONES.md M5-06): hosted-std, a Rust program that
+# systems (spec/SPEC.md section 7, M5): hosted-std, a Rust program that
 # depends on nothing but Rust's own std, and hosted-c, a C program written
 # against silica.h, each linked with the hosted runtime (system/hosted)
 # alone. hostedcheck starts each in a sandbox of two directories on the
@@ -1390,7 +1389,7 @@ EOF
 }
 
 # run_wasi <arch> <suite>: WebAssembly programs on the WASI host
-# (spec/MILESTONES.md M5-07): wasicheck starts system/wasi with each module
+# (spec/SPEC.md section 7, M5): wasicheck starts system/wasi with each module
 # and nothing but what it grants. wasi-files, in a sandbox of two
 # directories on the data volume (one read-only), checks what it reaches
 # through WASI 0.2's interfaces (files, directories, streams, time,
@@ -1791,7 +1790,7 @@ run_partitions_small_transfer() {
   fi
 }
 
-# run_faults <arch> <suite>: a device that misbehaves (spec/MILESTONES.md
+# run_faults <arch> <suite>: a device that misbehaves (spec/SPEC.md section 7
 # M3, fault injection). One boot per fault and block driver, the driver
 # committing the fault at its 50th request (devmgr.inject=<driver>:<fault>@50,
 # silica_driver::inject): for virtio-blk in the middle of blkcheck's 128
@@ -1893,7 +1892,7 @@ run_faults() {
 }
 
 # run_recovery <arch> <suite> [nvme]: a driver killed under load
-# (spec/MILESTONES.md M3). blkload writes every block of a scratch disk (a
+# (spec/SPEC.md section 7, M3). blkload writes every block of a scratch disk (a
 # virtio disk, or with nvme namespace 1 of an NVMe controller) while the device manager
 # restarts the disk's driver every 200 ms; it fails if a recovery took over
 # 250 ms or a request was lost or failed. Then the host reads the scratch
@@ -1934,7 +1933,7 @@ run_recovery() {
 run_recovery_nvme() { run_recovery "$1" "$2" nvme; }
 
 # run_svcload <arch> <suite>: services killed under their clients' load
-# (spec/MILESTONES.md M3). svcload restarts partitions, logd, console and
+# (spec/SPEC.md section 7, M3). svcload restarts partitions, logd, console and
 # shell ten times each, 200 ms apart, while it and the shell use them, and
 # fails if a recovery took over 250 ms, a read of a partition failed, a
 # service failed, or the service manager has less memory to give out after
@@ -2520,8 +2519,7 @@ run_remote() {
 }
 
 # run_interop <arch> <suite>: TCP between the host's own Linux stack and
-# netd's (M4: "interop suite green against the host Linux stack";
-# spec/TESTING.md: "interop against the host Linux stack over TAP"). The
+# netd's (spec/SPEC.md sections 6.2 and 7, M4). The
 # guest has a static address on a tap interface of this run's own, the host
 # the other end of it, and httpd runs as the check; host-tools' tcpinterop
 # drives every case three times: on a plain path; with the host's route
@@ -3146,7 +3144,7 @@ run_server_image() {
 # run_server_unconfined <arch> <suite>: the server image on a machine without
 # an IOMMU starts no driver that does DMA: one would be trusted with all of
 # memory, and a machine's image refuses a promise of confinement it cannot
-# keep by name (spec/ARCHITECTURE.md, invariant 7; the 2026-11-26 review,
+# keep by name (spec/SPEC.md section 1, invariant 7; the 2026-11-26 review,
 # N5: it said so and started them). Whether a device is confined is the
 # kernel's to say, device by device (the device manager attaches it to no
 # address space: `Unsupported` where no IOMMU unit it drives covers it). The
@@ -3339,6 +3337,22 @@ run_rogue() {
 # does not try it.
 run_rogue_tcg() {
   rogue_on "$1" "$2" _tcg 1af4:1042 '00:01\.0' --cpu max
+}
+
+# run_rogue_amd <arch> <suite>: the hostile disk driver on the machine with
+# AMD's IOMMU. run_rogue_amd_msi: with one that has no x2APIC support (as in
+# processors before Zen 2), which reports what it refused by a message
+# interrupt set in its own PCI function.
+run_rogue_amd() {
+  rogue_on "$1" "$2" _amd 1af4:1042 '00:01\.0' --cpu max --iommu amd --trace amdvi_page_fault --trace amdvi_ir_target_abort
+}
+run_rogue_amd_msi() {
+  rogue_on "$1" "$2" _amd_msi 1af4:1042 '00:01\.0' --cpu max --iommu amd,xtsup=off --trace amdvi_page_fault --trace amdvi_ir_target_abort
+}
+
+# run_rogue_smmuv3 <arch> <suite>: the same on the Arm machine with an SMMU.
+run_rogue_smmuv3() {
+  rogue_on "$1" "$2" _smmuv3 1af4:1042 '00:01\.0' --iommu smmuv3 --trace gicv3_its_ite_read
 }
 
 # run_installed <arch> <suite>: an installed disk (`silica-image
@@ -3576,6 +3590,21 @@ run_rogue_net() {
   rogue_on "$1" "$2" _net 1af4:1041 '00:02\.0' --net user
 }
 
+# rogue_refused <suffix> <address regex> write|read <address>: whether
+# rogue_on's `text` has the kernel's line refusing the device that access.
+# AMD's IOMMU does not say which of the two it was where nothing was mapped,
+# and QEMU's model of it leaves the address out of the event (a shift by 64 in
+# amdvi_setevent_bits): there the address is taken from its trace, and the
+# kernel must have reported a refusal since the driver's last attempt.
+rogue_refused() {
+  if [[ $1 != _amd* ]]; then grep -qE "^kernel: device $2 was refused a $3 at $4 " <<<"$text"; return; fi
+  grep -aqE "^amdvi_page_fault .* $4\$" "$serial.trace" &&
+    KERNEL="^kernel: device $2 was refused (an access|a $3) at " SAID="told the device to $3 .*at $4: " awk '
+      $0 ~ ENVIRON["KERNEL"] { refused = 1 }
+      /^virtio-rogue: .*told the device to / { if ($0 ~ ENVIRON["SAID"]) { found = refused; exit } refused = 0 }
+      END { exit !found }' <<<"$text"
+}
+
 # rogue_on <arch> <suite> <suffix> <vendor:device> <address regex> [qemu.sh arguments]
 rogue_on() {
   local arch=$1 suite=$2 sfx=$3 id=$4 at=$5 log img serial rc name text want
@@ -3593,8 +3622,7 @@ rogue_on() {
   # refused (without it the request may have failed for any other reason).
   local ro
   ro=$(sed -n 's/^virtio-rogue: told the device to write its read-only page at \(0x[0-9a-f]*\):.*/\1/p' <<<"$text" | head -1)
-  if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" \
-    && grep -qE "^kernel: device $at was refused a write at $ro " <<<"$text"; then record pass "$suite" "rogue_write_read_only$sfx"
+  if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" && rogue_refused "$sfx" "$at" write "$ro"; then record pass "$suite" "rogue_write_read_only$sfx"
   else record fail "$suite" "rogue_write_read_only$sfx" "no PASS, or no kernel line refusing the device's write at its read-only page ${ro:-(address not said)} (serial: $serial)"; fi
   for name in rogue_other_device rogue_other_interrupt rogue_physical_address rogue_address_above_the_top \
               rogue_recovers rogue_faults_reported rogue_restart; do
@@ -3602,19 +3630,35 @@ rogue_on() {
     else record fail "$suite" "$name$sfx" "$(grep -m1 -a "^ERROR: virtio-rogue: $name" <<<"$text" | cut -c1-160) (no PASS line; serial: $serial)"; fi
   done
   while IFS='|' read -r name want; do
-    # The forged remapped interrupt is sent under TCG only (run_rogue_tcg).
-    [ "$name" = rogue_interrupt_other_entry_refused ] && [ "$sfx" != _tcg ] && continue
     want=${want//%/$at}
     if grep -qE "$want" <<<"$text"; then record pass "$suite" "$name$sfx"
     else record fail "$suite" "$name$sfx" "the serial log has no line matching: $want (serial: $serial)"; fi
   done <<'CHECKS'
-rogue_write_unmapped|^kernel: device % was refused a write at 0x100000 
-rogue_read_unmapped|^kernel: device % was refused a read at 0x200000 
-rogue_late_fault_reported|^kernel: device % was refused a write at 0x3f0000 
 rogue_log_ring|^logd: the log ring of devmgr/virtio-rogue@% made no sense; what it held is skipped$
 rogue_config_space|^devmgr: virtio-rogue for % touched memory it may not \(page fault\)
-rogue_interrupt_other_entry_refused|^kernel: device % was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$
 CHECKS
+  while read -r name how at_address; do
+    if rogue_refused "$sfx" "$at" "$how" "$at_address"; then record pass "$suite" "$name$sfx"
+    else record fail "$suite" "$name$sfx" "nothing says the device was refused a $how at $at_address (serial: $serial)"; fi
+  done <<'CHECKS'
+rogue_write_unmapped write 0x100000
+rogue_read_unmapped read 0x200000
+rogue_late_fault_reported write 0x3f0000
+CHECKS
+  # The message naming another's interrupt, by who refused it. (Under KVM, the
+  # first run and the network's, it is not sent.)
+  case "$sfx" in
+    _tcg) want="^kernel: device $at was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$" ;;
+    # QEMU's AMD IOMMU writes no event for it.
+    _amd*) want='^amdvi_ir_target_abort ' ;;
+    _smmuv3) want='^gicv3_its_ite_read .* EventID 0x9: valid 0 ' ;;
+    *) want="" ;;
+  esac
+  name=rogue_interrupt_other_entry_refused
+  if [ -n "$want" ]; then
+    if grep -aqE "$want" <<<"$text" || { [ -e "$serial.trace" ] && grep -aqE "$want" "$serial.trace"; }; then record pass "$suite" "$name$sfx"
+    else record fail "$suite" "$name$sfx" "neither the serial log nor the emulator's trace has a line matching: $want (serial: $serial)"; fi
+  fi
   if [ $rc = 0 ] && grep -qx 'BOOT OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" "rogue_system_survives$sfx"; return 0; fi
   record fail "$suite" "rogue_system_survives$sfx" "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-140) (exit status $rc; serial: $serial)"
   return 1
@@ -4132,7 +4176,7 @@ run_browser_foundations() {
   rc=$?
   rm -rf "$dir"
   text=$(tr -d '\r\0' <"$serial")
-  for c in cpu_features_pi grow_and_minidump lazy_clipboard_hud fs_locks_map_ro net_gso_pmtu_dot session_active; do
+  for c in cpu_features_pi grow_and_minidump lazy_clipboard_hud fs_locks_map_ro net_gso_pmtu_dot session_active signed_files_mapped; do
     pass_re="^TEST browser\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "browser.$c"

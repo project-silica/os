@@ -2,7 +2,7 @@
 # Headless QEMU boot (component A04).
 #   qemu.sh --image <disk.img> [--arch amd64|aarch64] [--el2] [--cpu <model>] [--serial <file>] [--timeout <s>] [--quiet <s>]
 #           [--screendump <file.ppm> [--screendump-after <s>]] [--smp <n>] [--mem <MiB>]
-#           [--pin <host cpu list>] [--stamp <file>] [--no-iommu] [--device <qemu -device argument>]...
+#           [--pin <host cpu list>] [--stamp <file>] [--iommu vtd|amd[,<property>=<value>]|smmuv3] [--no-iommu] [--device <qemu -device argument>]...
 #           [--until <extended regex>] [--no-exit-device] [--reboot] [--nvme <disk image>] [--disk <disk image>] [--tpm <directory>]
 #           [--net user[:<host port>-<guest port>,...]|tap:<interface>] [--nic virtio|e1000e[,<prop>=<v>...]] [--hotplug <disk image>] [--emulator <host cpu list>] [--disk-props <k=v,...>]
 #           [--nvme-disk <disk image>] [--nvme-props <k=v,...>] [--nvme-ns <k=v,...>]... [--drive <id>=<disk image>]...
@@ -12,9 +12,10 @@
 #           [--ready <file> [--qmp]]
 # --ready publishes the PID and monitor path for this run. --qmp also
 # starts a private machine monitor and includes its socket path in the file.
-# The amd64 machine has an IOMMU (Intel VT-d) and its boot disk does its
-# DMA through it, which is the machine Silica confines drivers on;
-# --no-iommu boots the machine without one. --device adds a device, --object
+# The amd64 machine has an IOMMU (Intel's VT-d; --iommu amd gives it AMD's)
+# and its devices do their DMA through it, which is the machine Silica
+# confines drivers on; --no-iommu boots it without one. The aarch64 machine
+# has one with --iommu smmuv3. --device adds a device, --object
 # an object one may name (a backend: rng-random,id=zero,filename=/dev/zero).
 # --gpu-3d gives it the host's GPU (Vulkan, over virtio-gpu) with these
 # properties more (xres=1280,yres=800), for a --display that has OpenGL
@@ -100,10 +101,10 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=() qmp=""
-varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=1 memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=default memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready)
+    --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready|--iommu)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
@@ -131,6 +132,7 @@ while [ $# -gt 0 ]; do
     --pin) pin=$2; shift 2 ;;
     --stamp) stamp=$2; shift 2 ;;
     --no-iommu) iommu=""; shift ;;
+    --iommu) iommu=$2; shift 2 ;;
     --memfd-share) memfd_share=1; shift ;;
     --no-exit-device) exitdev=""; shift ;;
     --reboot) noreboot=""; shift ;;
@@ -202,6 +204,12 @@ case "$nic" in
   *) die "--nic: virtio or e1000e, not $nic" ;;
 esac
 nicdev=$nicdev$nicprops
+case "$arch:$iommu" in
+  amd64:default) iommu=vtd ;;
+  aarch64:default) iommu="" ;;
+  *: | amd64:vtd | amd64:amd | amd64:amd,* | aarch64:smmuv3) ;;
+  *) die "--iommu: vtd or amd on amd64, smmuv3 on aarch64, not $iommu on $arch" ;;
+esac
 case "$arch" in
   amd64)
     bin=$QEMU_AMD64
@@ -235,7 +243,10 @@ case "$arch" in
     # Interrupts are remapped too (a device raises only what its driver
     # bound); under KVM that needs the I/O APIC in QEMU (a split irqchip).
     if [ -n "$iommu" ]; then
-      extra+=(-device intel-iommu,aw-bits=48,intremap=on,eim=on)
+      case "$iommu" in
+        vtd) extra+=(-device intel-iommu,aw-bits=48,intremap=on,eim=on) ;;
+        amd*) extra+=(-device "amd-iommu,intremap=on,xtsup=on,dma-remap=on${iommu#amd}") ;;
+      esac
       [ "${accel[1]}" = q35,accel=kvm ] && accel[1]=q35,accel=kvm,kernel-irqchip=split
     fi
     if [ -n "$cport" ]; then
@@ -268,19 +279,19 @@ case "$arch" in
   aarch64)
     bin=qemu-system-aarch64
     # --el2: the firmware runs at EL2, as on most servers; the loader drops to EL1.
-    accel=(-machine "virt,gic-version=3${el2:+,virtualization=on}" -cpu max)
-    [ -z "$cpu_model" ] || accel=(-machine "virt,gic-version=3${el2:+,virtualization=on}" -cpu "$cpu_model")
+    accel=(-machine "virt,gic-version=3${el2:+,virtualization=on}${iommu:+,iommu=$iommu}" -cpu max)
+    [ -z "$cpu_model" ] || accel=(-machine "virt,gic-version=3${el2:+,virtualization=on}${iommu:+,iommu=$iommu}" -cpu "$cpu_model")
     # Test images report their status through semihosting, from the kernel
     # (EL1) or the root task (EL0).
     extra=(-semihosting-config enable=on,target=native,userspace=on,chardev=con)
-    [ -z "$disk2" ] || extra+=(-drive "format=raw,file=$disk2,if=none,id=disk2" -device virtio-blk-pci,drive=disk2)
-    # The network: QEMU's user network (no IOMMU here).
+    [ -z "$disk2" ] || extra+=(-drive "format=raw,file=$disk2,if=none,id=disk2" -device "virtio-blk-pci,drive=disk2${iommu:+,disable-legacy=on,iommu_platform=on}")
+    # The network: QEMU's user network.
     case "$net" in
       "") ;;
-      user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "${nicdev/,iommu_platform=on/}") ;;
+      user|user:*) extra+=(-netdev "user,id=net0$(user_forwards "$net")" -device "$([ -n "$iommu" ] && echo "$nicdev" || echo "${nicdev/,iommu_platform=on/}")") ;;
       *) die "--net: an aarch64 machine has the user network only, not $net" ;;
     esac
-    disk=(-device virtio-blk-pci,drive=boot) ;;
+    disk=(-device "virtio-blk-pci,drive=boot${iommu:+,disable-legacy=on,iommu_platform=on}") ;;
   *) die "unsupported architecture $arch" ;;
 esac
 command -v "$bin" >/dev/null || die "$bin is not installed (run tools/init.sh)"
@@ -343,6 +354,10 @@ drain_serial() {
   [ -n "$stamper" ] || return 0
   wait "$stamper" || die "cannot record $serial and $stamp"
   stamper=""
+}
+keep_trace() {
+  local t
+  for t in "${traced[@]+"${traced[@]}"}"; do grep -a "^$t" "$RUN/qemu-reset.log" 2>/dev/null; done >"$serial.trace"
 }
 # The serial port's output: on aarch64 a multiplexed character device that
 # semihosting writes to as well, so a test program's semihosting console and
@@ -591,12 +606,13 @@ while kill -0 "$pid" 2>/dev/null; do
   if [ -n "$until" ] && grep -aqE -- "$until" <<<"$sample"; then
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; stop_shot
     drain_serial
+    keep_trace
     exit 0
   fi
   sleep 0.1; waited=$((waited + 1))
 done
 wait "$pid"; rc=$?
-for t in "${traced[@]+"${traced[@]}"}"; do grep -a "^$t" "$RUN/qemu-reset.log" 2>/dev/null; done >"$serial.trace"
+keep_trace
 stop_shot
 drain_serial
 # Without the exit device, the guest turned the machine off (or reset it,

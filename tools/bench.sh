@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hardware-limit & self-ratchet benchmarks (spec/VERIFICATION.md section 3).
+# Hardware-limit & self-ratchet benchmarks (spec/SPEC.md section 6.3).
 #   bench.sh [--runs <n>] [--only <prefix,...>] [--fresh] [--now] [--out <results.json>] [--update-ratchet]
 #   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] [--steps] --compare <kernel>[,<kernel>...]
 #   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] --sweep NAME=value[,value...]
@@ -170,7 +170,7 @@ echo_cpu=$(fastest_cpus "$((SMP + 1))" | tr , '\n' | grep -vxF -f <(echo "$pin" 
 # sat beside whichever virtual processor it happened to land by, and a
 # guest spinning there for its next completion slowed the device by a
 # microsecond (host trace of the doorbell and the interrupt,
-# spec/ARCHITECTURE.md section 7); a run's tail depended on where it landed.
+# spec/SPEC.md section 5.3); a run's tail depended on where it landed.
 pins=$(echo "$pin" | tr , '\n')
 io_cpu=$(siblings_of "$(tail -n 1 <<<"$pins")")
 net_cpu=$(siblings_of "$(tail -n 2 <<<"$pins" | head -n 1)")
@@ -317,7 +317,7 @@ boot() {
 }
 # boot_server <system> <image> <run> <values>: one boot of Silica's server
 # image with httpd on a tap of its own, measured from the host by host-tools'
-# tcpbench (spec/VERIFICATION.md §3.2):
+# tcpbench (spec/SPEC.md §6.3):
 # boot_server, the first HTTP answer from the firmware starting the boot
 # option (as boot_userspace is taken); http_p50 and http_p99, 64 kept-alive
 # connections asking 1 KiB at 5,000 a second for 10 s, open loop; tcp_cpu_gb,
@@ -363,8 +363,8 @@ boot_server() {
   { exec 3<>"/dev/tcp/$srvguest/80" && printf 'GET /quit HTTP/1.1\r\nHost: guest\r\n\r\n' >&3 && timeout 5 cat <&3 >/dev/null; exec 3>&-; } 2>/dev/null
   wait "$q"
 }
-# Kernel instructions per operation of the fixed paths (spec/TESTING.md
-# 4.1), counted under TCG with icount by tools/profile.sh: a boot running
+# Kernel instructions per operation of the fixed paths (spec/SPEC.md
+# section 6.3), counted under TCG with icount by tools/profile.sh: a boot running
 # the benchmark twice minus one running it once is exactly one benchmark.
 # A boot's count moves by up to 4,000 instructions with the other
 # processor's timing (measured over repeated boots), under 0.5 per

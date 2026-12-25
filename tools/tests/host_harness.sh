@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test for the host harness of kernel-core (component A05;
-# spec/TESTING.md section 3): kernel-core builds and tests on the host
+# spec/SPEC.md section 6.2): kernel-core builds and tests on the host
 # with std for tests; `test.sh --full` runs Miri on it and every loom model
 # (tests that exist only under cfg(loom)), each as its own suite with the
 # standard output rules (one summary line per suite, one ERROR line per

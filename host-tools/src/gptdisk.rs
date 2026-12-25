@@ -17,10 +17,9 @@
 
 use std::process::ExitCode;
 
+use silica_formats::gpt::{self, ENTRIES};
+
 const SECTOR: usize = 512;
-const ENTRIES: usize = 128;
-const ENTRY_BYTES: usize = 128;
-const ENTRY_SECTORS: usize = ENTRIES * ENTRY_BYTES / SECTOR;
 const PART_SECTORS: u64 = 64;
 /// The Linux filesystem data type, 0FC63DAF-8483-4772-8E79-3D69D8477DE4, in
 /// the GPT's mixed-endian byte order.
@@ -31,21 +30,6 @@ const LINUX_DATA: [u8; 16] = [
 const SILICA_DATA: [u8; 16] = [
     0x49, 0x4C, 0x49, 0x53, 0x41, 0x43, 0x53, 0x46, 0x80, 0x00, 0x64, 0x61, 0x74, 0x61, 0x5F, 0x31,
 ];
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
 
 fn put(b: &mut [u8], at: usize, v: &[u8]) {
     b[at..at + v.len()].copy_from_slice(v);
@@ -66,59 +50,24 @@ fn disk_of(partitions: usize, kind: &[u8; 16], sectors: u64) -> Vec<u8> {
 /// A disk of the partitions `parts` (name and sectors each) of type
 /// `kind`, and the byte each partition starts at.
 fn disk_with(parts: &[(String, u64)], kind: &[u8; 16]) -> (Vec<u8>, Vec<usize>) {
-    let partitions = parts.len();
-    let first_usable = 2 + ENTRY_SECTORS as u64;
-    let last_usable = first_usable + parts.iter().map(|p| p.1).sum::<u64>() - 1;
-    let last = last_usable + ENTRY_SECTORS as u64 + 1;
-    let mut d = vec![0u8; (last as usize + 1) * SECTOR];
-    // Protective MBR: one partition of type 0xEE over the disk.
-    put(&mut d, 446 + 1, &[0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF]);
-    put(&mut d, 446 + 8, &1u32.to_le_bytes());
-    put(&mut d, 446 + 12, &u32::try_from(last).unwrap_or(u32::MAX).to_le_bytes());
-    put(&mut d, 510, &[0x55, 0xAA]);
-    let mut entries = vec![0u8; ENTRIES * ENTRY_BYTES];
-    let (mut start, mut starts) = (first_usable, Vec::new());
-    for n in 0..partitions {
-        let (name, sectors) = (&parts[n].0, parts[n].1);
-        let e = &mut entries[n * ENTRY_BYTES..(n + 1) * ENTRY_BYTES];
-        put(e, 0, kind);
+    let mut start = 2 + gpt::table_blocks(SECTOR);
+    let mut entries = Vec::new();
+    for ((name, sectors), n) in parts.iter().zip(1u32..) {
         // A unique partition GUID: its number in the last bytes.
-        let mut guid = [0x5Au8; 16];
-        guid[12..].copy_from_slice(&(n as u32 + 1).to_le_bytes());
-        put(e, 16, &guid);
-        put(e, 32, &start.to_le_bytes());
-        put(e, 40, &(start + sectors - 1).to_le_bytes());
-        for (i, c) in name.encode_utf16().take(36).enumerate() {
-            put(e, 56 + 2 * i, &c.to_le_bytes());
-        }
-        starts.push(start as usize * SECTOR);
+        let mut id = [0x5A; 16];
+        id[12..].copy_from_slice(&n.to_le_bytes());
+        entries.push(gpt::Part {
+            kind: *kind,
+            id,
+            first: start,
+            last: start + sectors - 1,
+            name,
+        });
         start += sectors;
     }
-    let entries_crc = crc32(&entries);
-    let header = |my: u64, alt: u64, table: u64| {
-        let mut h = [0u8; SECTOR];
-        put(&mut h, 0, b"EFI PART");
-        put(&mut h, 8, &0x0001_0000u32.to_le_bytes());
-        put(&mut h, 12, &92u32.to_le_bytes());
-        put(&mut h, 24, &my.to_le_bytes());
-        put(&mut h, 32, &alt.to_le_bytes());
-        put(&mut h, 40, &first_usable.to_le_bytes());
-        put(&mut h, 48, &last_usable.to_le_bytes());
-        put(&mut h, 56, &[0xA5; 16]);
-        put(&mut h, 72, &table.to_le_bytes());
-        put(&mut h, 80, &(ENTRIES as u32).to_le_bytes());
-        put(&mut h, 84, &(ENTRY_BYTES as u32).to_le_bytes());
-        put(&mut h, 88, &entries_crc.to_le_bytes());
-        let crc = crc32(&h[..92]);
-        put(&mut h, 16, &crc.to_le_bytes());
-        h
-    };
-    let backup_table = last - ENTRY_SECTORS as u64;
-    put(&mut d, SECTOR, &header(1, last, 2));
-    put(&mut d, 2 * SECTOR, &entries);
-    put(&mut d, backup_table as usize * SECTOR, &entries);
-    put(&mut d, last as usize * SECTOR, &header(last, 1, backup_table));
-    (d, starts)
+    let mut d = vec![0u8; (start + gpt::table_blocks(SECTOR) + 1) as usize * SECTOR];
+    silica_image::write_table(&mut d, &[0xA5; 16], &entries);
+    (d, entries.iter().map(|p| p.first as usize * SECTOR).collect())
 }
 
 /// A disk with one partition for each `<name>=<file>`, holding the file.
@@ -188,6 +137,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use silica_formats::gpt::{ENTRY as ENTRY_BYTES, TABLE, crc32};
+
+    const ENTRY_SECTORS: usize = TABLE / SECTOR;
 
     #[test]
     fn headers_and_arrays_check_out() {
@@ -211,7 +163,7 @@ mod tests {
     fn partitions_of_their_own_sizes() {
         let parts = [
             ("fat".to_string(), 100),
-            ("a name longer than the thirty-six units an entry holds".to_string(), 7),
+            ("a name longer than the thirty-five units an entry holds".to_string(), 7),
         ];
         let (d, starts) = disk_with(&parts, &LINUX_DATA);
         let first = 2 + ENTRY_SECTORS;
@@ -220,7 +172,8 @@ mod tests {
         assert_eq!(e[32..40], (first as u64 + 100).to_le_bytes());
         assert_eq!(e[40..48], (first as u64 + 106).to_le_bytes());
         assert_eq!(e[56..58], [b'a', 0]);
-        assert_eq!(e[56 + 70..56 + 72], [b'n', 0]);
+        // The last unit ends the name.
+        assert_eq!(e[56 + 68..56 + 72], [b' ', 0, 0, 0]);
         let h = &d[SECTOR..2 * SECTOR];
         assert_eq!(h[48..56], (first as u64 + 106).to_le_bytes());
         assert_eq!(crc32(&d[2 * SECTOR..first * SECTOR]).to_le_bytes(), h[88..92]);

@@ -48,6 +48,7 @@ dependencies = [
  "silica-golden",
  "silica-idl-rt",
  "silica-idlc",
+ "silica-image",
  "silica-pkg",
  "silica-png",
  "silica-protocols",

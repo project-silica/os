@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible builds check (spec/ARCHITECTURE.md section 16 "Builds are
-# reproducible"; component A10).
+# Reproducible builds check (spec/SPEC.md section 6.2; component A10).
 #   repro.sh [--system]
 # With --system, also build and compare the bootable image containing init,
 # the services, their drivers and the manifests (from the same copies).

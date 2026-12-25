@@ -9,6 +9,10 @@
 # builds it; Silica's saves no registers on the ways into it (cpu.rs). A
 # program is built for Silica and nothing else.
 #
+# A program's C and C++ are compiled by Silica's Clang against Silica's own
+# headers. The host's compiler would take the host's, and the objects would
+# link all the same.
+#
 # Cargo knows a compiler by its version alone, which a rebuild of ours keeps:
 # it would link what an earlier standard library and C library gave with what
 # these give. So what was built for Silica in <dir> is kept only as long as
@@ -20,7 +24,7 @@ WS=${SILICA_WS:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)}
 
 # Bind the cache to the target Cargo will actually build. Never derive a
 # removal path from an unchecked command-line argument.
-kind=hosted
+kind=hosted compiler=()
 case "${1:-}" in --freestanding|--kernel) kind=${1#--}; shift ;; esac
 target=
 args=("$@")
@@ -61,7 +65,12 @@ case "$kind" in freestanding)
   if [ "$target" = aarch64-projectsilica-silica ]; then flags+=(-Clink-arg=--fix-cortex-a53-843419); fi
   printf -v CARGO_ENCODED_RUSTFLAGS '%s\037' "${flags[@]}"
   export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\037'} ;;
-hosted) inputs=("$std" "$std/self-contained" "$sysroot/include" "$sysroot/lib") ;;
+hosted)
+  inputs=("$std" "$std/self-contained" "$sysroot/include" "$sysroot/lib")
+  clang=${SILICA_CC:-$WS/target/llvm-silica/bin/clang}
+  llvm=$(dirname "$clang")
+  # The files alone say which compiler this is: its version stays.
+  compiler=("$llvm"/clang-[0-9]* "$llvm"/../lib/libLLVM.so.* "$llvm"/../lib/libclang-cpp.so.*) ;;
 kernel) inputs=("$std") ;;
 esac
 for d in "${inputs[@]}"; do
@@ -76,6 +85,23 @@ export RUSTC=$prefix/bin/rustc
 # host's linker (-fuse-ld=mold).
 case "${RUSTC_WRAPPER:-}" in */tools/lib/rustc.sh) ;; *) export RUSTC_WRAPPER="" ;; esac
 export SILICA_PATHS="${SILICA_PATHS:-}"$'\n'"$(realpath "$prefix")=/silica/toolchain"$'\n'"$prefix=/silica/toolchain"
+if [ "$kind" = hosted ]; then
+  cflags=(--target="$target" --sysroot="$sysroot")
+  case "$target" in
+    amd64-*) cflags+=(-march=x86-64-v3) ;;
+    aarch64-*) cflags+=(-march=armv8-a) ;;
+  esac
+  while IFS= read -r path; do
+    [ -z "$path" ] || cflags+=("-ffile-prefix-map=$path")
+  done <<<"$SILICA_PATHS"
+  # What build scripts read (the cc and cmake crates), for this target only.
+  # What they build for the host is still the host's.
+  t=${target//-/_}
+  printf -v flags '%q ' "${cflags[@]}"
+  export CC_SHELL_ESCAPED_FLAGS=1 \
+    "CC_$t=$clang" "CXX_$t=$clang++" "AR_$t=$llvm/llvm-ar" "RANLIB_$t=$llvm/llvm-ranlib" \
+    "CFLAGS_$t=$flags" "CXXFLAGS_$t=$flags"
+fi
 mkdir -p "$CARGO_TARGET_DIR"
 exec 9>>"$CARGO_TARGET_DIR/.$target.lock"
 flock 9
@@ -83,7 +109,7 @@ built=$CARGO_TARGET_DIR/$target
 id=$(
   {
     sha256sum "$RUSTC"
-    for f in "$prefix"/lib/librustc_driver*.so "$prefix"/lib/rustlib/*/bin/rust-lld; do
+    for f in "$prefix"/lib/librustc_driver*.so "$prefix"/lib/rustlib/*/bin/rust-lld "${compiler[@]}"; do
       [ ! -f "$f" ] || sha256sum "$f"
     done
     find -L "${inputs[@]}" -type f -print0 |

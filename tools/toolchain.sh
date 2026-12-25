@@ -149,8 +149,8 @@ for a in "${ARCHES[@]}"; do
     -DCMAKE_RANLIB="$LLVM_PREFIX/bin/llvm-ranlib" \
     -DCMAKE_NM="$LLVM_PREFIX/bin/llvm-nm" \
     -DCMAKE_SYSROOT="$WS/target/sysroot-$triple" \
-    -DCMAKE_C_FLAGS="$march -O2 -fPIC" \
-    -DCMAKE_ASM_FLAGS="$march -O2 -fPIC" \
+    -DCMAKE_C_FLAGS="$march -O2 -fPIC -ffile-prefix-map=$WS=/silica" \
+    -DCMAKE_ASM_FLAGS="$march -O2 -fPIC -ffile-prefix-map=$WS=/silica" \
     -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
     -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
     -DCMAKE_INSTALL_PREFIX="$CLANG_RES"
@@ -194,6 +194,9 @@ lld = false
 optimize = true
 debug = false
 debuginfo-level = 0
+# Its libraries name no directory of the machine that built them: the same
+# sources give the same bytes wherever they are.
+remap-debuginfo = true
 incremental = true
 backtrace = false
 rpath = true
@@ -247,6 +250,16 @@ EOF
   cp -L --reflink=auto "$LLVM_PREFIX"/lib/libLLVM.so.* "$STAGE1/lib/"
   "$STAGE1/bin/rustc" -vV
   "$STAGE1/bin/clippy-driver" --version
+
+  # Cargo tells compilers apart by what `rustc -vV` prints, which a change not
+  # yet committed leaves as it was. What another compiler built is no use to
+  # this one, so it goes when the compiler itself is another.
+  built_by=$RUST_BUILD/built-by
+  this=$(cat "$STAGE1"/lib/librustc_driver-*.so | sha256sum)
+  if [ "$this" != "$(cat "$built_by" 2>/dev/null)" ]; then
+    rm -rf "$RUST_BUILD"/freestanding-{static,pic} "$WS"/target/mlibc-build-*/rust-target
+    echo "$this" >"$built_by"
+  fi
 
   # The SDK's no_std binaries provide their own entry and heap. Keep their
   # aborting core, alloc and memory intrinsics separate from hosted std.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Profile of one kernel path (spec/TESTING.md section 4.1).
+# Profile of one kernel path (spec/SPEC.md section 6.3).
 #   profile.sh [--bench <name>] [--kvm] [--roofline] [--system|--fs|--fs-meta] [--times <n>] [--per <n>] [--top <n>] [--lines]
 #              [--kernel <dir>] [--count] [--out <dir>] [--image <disk image>]
 #

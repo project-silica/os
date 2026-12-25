@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dependency direction (spec/REPOSITORIES.md, Dependencies).
+# Dependency direction (spec/SPEC.md section 4, Dependencies).
 #   check-deps.sh
 # idl depends on nothing; kernel only on idl; os (the integration repository)
 # on any; every other repository only on idl and the kernel's interface
@@ -17,6 +17,14 @@
 # (fuzz targets and tools are workspaces of their own); vendor/ and target/
 # are not searched. Prints "CHECK-DEPS: OK" or one "ERROR: check-deps:" line
 # per violation, naming the repository, the package and what it depends on.
+#
+# Vendored crates are the published ones, whole and unedited: every registry
+# package of a lock file names its checksum, every crate in a vendor/ names a
+# checksum some lock file of the repository has, and each of its files is the
+# one the crate's own list describes. (Cargo checks neither a crate whose
+# list is empty nor one the lock file has no checksum for.) A crate only
+# other systems use may stand as a stub that is nothing but a comment. A
+# change to somebody else's code is a fork, in a repository of its own.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-deps.sh"; die "unknown argument: $1"; }
 fail=0
@@ -82,19 +90,52 @@ check_manifest() { # check_manifest <repo> <dir> <manifest> <root|nested>; adds 
         *)
           to=$(repo_of_path "$path")
           if [ -z "$to" ]; then bad "$r/$pkg: path dependency $dep leaves the repository for a place that is no repository of the workshop ($path)"
-          elif ! allowed "$r" "$to" "$dep"; then bad "$r/$pkg depends on $to/$dep (not allowed: spec/REPOSITORIES.md, Dependencies)"; fi ;;
+          elif ! allowed "$r" "$to" "$dep"; then bad "$r/$pkg depends on $to/$dep (not allowed: spec/SPEC.md section 4, Dependencies)"; fi ;;
       esac
     fi
     case "$src" in
       git+*)
         to=$(repo_of_url "$src")
         [ -n "$to" ] || continue
-        allowed "$r" "$to" "$dep" || bad "$r/$pkg depends on $to/$dep (not allowed: spec/REPOSITORIES.md, Dependencies)" ;;
+        allowed "$r" "$to" "$dep" || bad "$r/$pkg depends on $to/$dep (not allowed: spec/SPEC.md section 4, Dependencies)" ;;
     esac
   done < <(jq -r '.packages[] | .name as $p | .dependencies[] | [$p, .name, (.source // "-"), (.path // "-")] | @tsv' <<<"$meta")
 }
+check_vendored() { # check_vendored <repo> <dir>
+  local r=$1 d=$2 f c list known crate sum files path
+  local -a locks=()
+  mapfile -t locks < <(find "$d" \( -name .git -o -name target -o -name vendor -o -name node_modules \) -prune -o -name Cargo.lock -type f -print | LC_ALL=C sort)
+  [ ${#locks[@]} -gt 0 ] || return 0
+  while IFS= read -r c; do bad "$r: ${c#"$d"/} has no checksum"; done < <(awk '
+    function done_() { if (reg && !sum) print FILENAME_ ": " name; reg = sum = 0 }
+    FNR == 1 { done_(); FILENAME_ = FILENAME }
+    /^\[\[package\]\]/ { done_() }
+    /^name = / { name = $3 }
+    /^source = "registry/ { reg = 1 }
+    /^checksum = "[0-9a-f]+"$/ { sum = 1 }
+    END { done_() }' "${locks[@]}")
+  known=$(sed -n 's/^checksum = "\([0-9a-f]\{64\}\)"$/\1/p' "${locks[@]}" | sort -u)
+  while IFS= read -r list; do
+    crate=$(dirname "$list")
+    IFS=$'\t' read -r sum files < <(jq -r '[.package // "-", (.files | length)] | @tsv' "$list")
+    grep -qxF -- "$sum" <<<"$known" || bad "$r: ${crate#"$d"/} is not a package any Cargo.lock names (checksum: $sum)"
+    if [ "$files" = 0 ]; then
+      while IFS= read -r f; do
+        [ -z "$(sed 's|//.*||' "$f" | tr -d '[:space:]')" ] || bad "$r: ${f#"$d"/} is code in a crate that lists no files"
+      done < <(find "$crate" -type f ! -name .cargo-checksum.json ! -name Cargo.toml)
+      continue
+    fi
+    while IFS= read -r f; do bad "$r: ${crate#"$d"/}/$f is not the published file"; done < <(
+      cd "$crate" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' .cargo-checksum.json |
+        LC_ALL=C sha256sum --check --quiet 2>/dev/null | sed 's/: FAILED.*//'
+      # A file beside the listed ones, which Cargo does not look at.
+      comm -13 <(jq -r '.files | keys[]' .cargo-checksum.json | LC_ALL=C sort) \
+        <(find . -type f ! -path ./.cargo-checksum.json -printf '%P\n' | LC_ALL=C sort))
+  done < <(find "$d" \( -name .git -o -name target -o -name node_modules \) -prune -o -path '*/vendor/*/.cargo-checksum.json' -type f -print | LC_ALL=C sort)
+}
 for r in $(all_repos); do
   d=$(realdir "$(checkout_of "$r")") || continue
+  check_vendored "$r" "$d"
   [ -f "$d/Cargo.toml" ] || continue
   SEEN=
   check_manifest "$r" "$d" "$d/Cargo.toml" root

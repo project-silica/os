@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Test for tools/repro.sh against a real nondeterministic image builder
-# (component A10; spec/ARCHITECTURE.md section 16 "Builds are
-# reproducible"). tools/tests/repro.sh checks repro.sh against fakes; this one
+# (component A10; spec/SPEC.md section 6.2). tools/tests/repro.sh checks repro.sh against fakes; this one
 # runs the real tools/repro.sh, with the real builds, in a disposable workshop:
 #   1. an os checkout whose image builder takes the disk GUID from the
 #      clock must give "REPRO: FAILED", one ERROR line naming disk.img, and
@@ -63,7 +62,7 @@ done
 # The planted nondeterminism: the disk GUID from the clock.
 LIB=$W/os/image-builder/src/lib.rs
 CLOCK='\&std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().to_le_bytes()'
-sed -i "s|copy_from_slice(&DISK_GUID);|copy_from_slice($CLOCK);|" "$LIB"
+sed -i "s|write_table(disk, &DISK_GUID,|write_table(disk, $CLOCK,|" "$LIB"
 grep -q 'SystemTime::now' "$LIB" || { echo "ERROR: repro-real: the plant did not apply to image-builder/src/lib.rs"; exit 2; }
 
 repro() { # repro <out file> [args]: the real repro.sh of the disposable workshop; status in <out file>.rc

@@ -86,6 +86,7 @@ silica-idl-rt = { path = "../../idl/rt" }
 silica-idlc = { path = "../../idl/idlc" }
 silica-pkg = { path = "../../system/storage/pkg" }
 silica-formats = { path = "../../kernel/formats", features = ["sign"] }
+silica-image = { path = "../image-builder" }
 silica-png = { path = "../../system/png" }
 silica-fdpass = { path = "../fdpass" }
 silica-golden = { path = "../../system/desktop/golden" }

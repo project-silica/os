@@ -4,6 +4,7 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
+self=$(readlink -f "$0")
 stage=${1:?stage1} llvm=${2:?LLVM prefix} root=${3:?installation directory} host=${4:?host}
 shift 4
 [ "$#" -gt 0 ] || exit 2
@@ -52,6 +53,15 @@ while IFS= read -r -d '' file; do
     exit 1
   fi
 done <"$work/links"
+# The same sources give the same bytes from every directory: a file that
+# names this one was built without the mapping (toolchain.sh).
+ws=$(cd "$(dirname "$self")/../../.." && pwd)
+status=0
+hits=$(grep -rlaF -e "$ws/" .) || status=$?
+if [ "$status" != 1 ]; then
+  echo "ERROR: compiler files name the directory they were built in, $ws: ${hits//$'\n'/ }" >&2
+  exit 1
+fi
 bin/rustc -vV >/dev/null
 "$linker" -flavor gnu --version >/dev/null
 find . -type l -printf '%P\t%l\n' | sort >SYMLINKS

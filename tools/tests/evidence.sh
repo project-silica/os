@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test for tools/lib/evidence.sh (spec/TESTING.md section 2): a check that
+# Test for tools/lib/evidence.sh (spec/SPEC.md section 6.1): a check that
 # passed on its inputs is held, and anything that could change its answer
 # runs it again. Each rule is shown both ways, because a store that holds
 # too much lets a broken change through and one that holds too little is

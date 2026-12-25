@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Test for tools/repro.sh (component A10; spec/ARCHITECTURE.md
-# section 16 "Builds are reproducible"): the kernel, the loader and the disk
+# Test for tools/repro.sh (component A10; spec/SPEC.md
+# section 6.2): the kernel, the loader and the disk
 # image are built twice in different directories (copies of the checkouts, own
 # caches, original untouched, uncommitted work included, ignored files not),
 # and the tool fails with the first differing artifact unless every artifact

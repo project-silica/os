@@ -1,7 +1,7 @@
 //! Silica disk image builder (component A03): a GPT disk whose single
 //! partition is a FAT32 EFI System Partition holding the files it is given.
 //!
-//! Pure Rust, no dependencies, deterministic output (fixed GUIDs and volume
+//! Deterministic output (fixed GUIDs and volume
 //! id), so the same inputs always give the same bytes (A10). Only 8.3
 //! upper-case names are accepted; that is all the boot path needs.
 #![forbid(unsafe_code)]
@@ -11,14 +11,15 @@ pub mod ramdisk;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use silica_formats::gpt;
+pub use silica_formats::gpt::{ESP as ESP_TYPE, crc32};
+
 /// Sector size used throughout.
 pub const SECTOR: usize = 512;
 /// First LBA of the ESP (1 MiB alignment).
 pub const ESP_START: u64 = 2048;
-/// GPT partition entries per table.
-const ENTRIES: u64 = 128;
-/// Sectors taken by one partition-entry array (128 entries of 128 bytes).
-const ENTRY_SECTORS: u64 = ENTRIES * 128 / SECTOR as u64;
+/// Sectors taken by one partition-entry array.
+const ENTRY_SECTORS: u64 = (gpt::TABLE / SECTOR) as u64;
 /// FAT32 reserved sectors.
 const RESERVED: u64 = 32;
 /// Number of FAT copies.
@@ -26,13 +27,6 @@ const FATS: u64 = 2;
 /// End-of-chain marker.
 const EOC: u32 = 0x0FFF_FFFF;
 
-/// EFI System Partition type GUID, C12A7328-F81F-11D2-BA4B-00A0C93EC93B.
-pub const ESP_TYPE: [u8; 16] = guid(
-    0xC12A_7328,
-    0xF81F,
-    0x11D2,
-    [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B],
-);
 /// Fixed disk GUID (reproducible output).
 const DISK_GUID: [u8; 16] = guid(0x5111_CA00, 0x0001, 0x4000, [0x80, 0, 0, 0, 0, 0, 0, 1]);
 /// Fixed ESP partition GUID (reproducible output).
@@ -259,7 +253,7 @@ impl Image {
     /// active (and slot 1 on trial, with `trial`), the systems in their
     /// slots, and a data partition that never held a volume.
     pub fn build_installed(&self, esp_mib: u64, d: &Installed<'_>) -> Result<Vec<u8>, Error> {
-        use silica_formats::{gpt, slots};
+        use silica_formats::slots;
         let l = Layout::new(esp_mib)?;
         let slot_bytes = d.slot_mib << 20;
         if d.slot.len() as u64 > slot_bytes || d.second.is_some_and(|s| s.len() as u64 > slot_bytes) {
@@ -285,16 +279,8 @@ impl Image {
             part(DATA_TYPE, 6, p.data, "Silica data"),
         ];
         let mut disk = vec![0u8; disk_sectors as usize * SECTOR];
-        let mut entries = [0u8; gpt::TABLE];
-        gpt::write_entries(&parts, &mut entries);
+        write_table(&mut disk, &DISK_GUID, &parts);
         let s = SECTOR;
-        gpt::write_protective_mbr(&mut disk[..s], disk_sectors);
-        gpt::write_header(&mut disk[s..2 * s], disk_sectors, &DISK_GUID, &entries, false);
-        disk[2 * s..2 * s + gpt::TABLE].copy_from_slice(&entries);
-        let backup = (disk_sectors - 1 - gpt::table_blocks(SECTOR)) as usize * s;
-        disk[backup..backup + gpt::TABLE].copy_from_slice(&entries);
-        let last = (disk_sectors - 1) as usize * s;
-        gpt::write_header(&mut disk[last..], disk_sectors, &DISK_GUID, &entries, true);
         let esp_off = ESP_START as usize * s;
         write_fat(&mut disk[esp_off..esp_off + l.esp_sectors as usize * s], &l, &self.root)?;
         for (slot, bytes) in [Some(d.slot), d.second].into_iter().enumerate() {
@@ -314,79 +300,40 @@ impl Image {
     }
 }
 
-/// IEEE CRC-32 as used by GPT.
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
 fn put16(b: &mut [u8], off: usize, v: u16) {
     b[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
 fn put32(b: &mut [u8], off: usize, v: u32) {
     b[off..off + 4].copy_from_slice(&v.to_le_bytes());
 }
-fn put64(b: &mut [u8], off: usize, v: u64) {
-    b[off..off + 8].copy_from_slice(&v.to_le_bytes());
-}
 
 fn write_gpt(disk: &mut [u8], l: &Layout) {
-    let last = l.disk_sectors - 1;
-    // Protective MBR.
-    let m = &mut disk[..SECTOR];
-    m[446 + 1..446 + 4].copy_from_slice(&[0, 2, 0]);
-    m[446 + 4] = 0xEE;
-    m[446 + 5..446 + 8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
-    put32(m, 446 + 8, 1);
-    put32(m, 446 + 12, u32::try_from(last).unwrap_or(u32::MAX));
-    m[510] = 0x55;
-    m[511] = 0xAA;
-
-    let mut entries = vec![0u8; (ENTRY_SECTORS as usize) * SECTOR];
-    entries[..16].copy_from_slice(&ESP_TYPE);
-    entries[16..32].copy_from_slice(&PART_GUID);
-    put64(&mut entries, 32, ESP_START);
-    put64(&mut entries, 40, ESP_START + l.esp_sectors - 1);
-    for (i, c) in "EFI System".encode_utf16().enumerate() {
-        put16(&mut entries, 56 + 2 * i, c);
-    }
-    let entries_crc = crc32(&entries);
-
-    let header = |my: u64, alt: u64, table: u64| {
-        let mut h = [0u8; SECTOR];
-        h[..8].copy_from_slice(b"EFI PART");
-        put32(&mut h, 8, 0x0001_0000);
-        put32(&mut h, 12, 92);
-        put64(&mut h, 24, my);
-        put64(&mut h, 32, alt);
-        put64(&mut h, 40, 2 + ENTRY_SECTORS);
-        put64(&mut h, 48, last - 1 - ENTRY_SECTORS);
-        h[56..72].copy_from_slice(&DISK_GUID);
-        put64(&mut h, 72, table);
-        put32(&mut h, 80, ENTRIES as u32);
-        put32(&mut h, 84, 128);
-        put32(&mut h, 88, entries_crc);
-        let crc = crc32(&h[..92]);
-        put32(&mut h, 16, crc);
-        h
+    let esp = gpt::Part {
+        kind: ESP_TYPE,
+        id: PART_GUID,
+        first: ESP_START,
+        last: ESP_START + l.esp_sectors - 1,
+        name: "EFI System",
     };
-    let s = SECTOR;
-    disk[s..2 * s].copy_from_slice(&header(1, last, 2));
-    disk[2 * s..(2 + ENTRY_SECTORS as usize) * s].copy_from_slice(&entries);
-    let backup_table = last - ENTRY_SECTORS;
-    let bt = backup_table as usize * s;
-    disk[bt..bt + entries.len()].copy_from_slice(&entries);
-    disk[last as usize * s..].copy_from_slice(&header(last, 1, backup_table));
+    write_table(disk, &DISK_GUID, &[esp]);
+}
+
+/// The partition table of `disk`, a whole disk of 512-byte sectors:
+/// protective MBR, and both copies of the header and the entries.
+pub fn write_table(disk: &mut [u8], id: &[u8; 16], parts: &[gpt::Part]) {
+    let sectors = (disk.len() / SECTOR) as u64;
+    let mut entries = [0; gpt::TABLE];
+    gpt::write_entries(parts, &mut entries);
+    let (mbr, rest) = disk.split_at_mut(SECTOR);
+    gpt::write_protective_mbr(mbr, sectors);
+    gpt::write_header(&mut rest[..SECTOR], sectors, id, &entries, false);
+    rest[SECTOR..][..gpt::TABLE].copy_from_slice(&entries);
+    let (table, backup) = rest
+        .last_chunk_mut::<{ gpt::TABLE + SECTOR }>()
+        .expect("a disk with room for its table")
+        .split_at_mut(gpt::TABLE);
+    table.copy_from_slice(&entries);
+    gpt::write_header(backup, sectors, id, &entries, true);
 }
 
 /// Cluster allocator and FAT for one volume.

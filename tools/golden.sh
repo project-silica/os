@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Golden images (spec/VERIFICATION.md section 2): every approved picture of a
+# Golden images (spec/SPEC.md section 6.2): every approved picture of a
 # screen, checked or rewritten in one place.
 #   golden.sh [--update] [--host | --guest]
 # Host goldens: `cargo test` of each system crate with a goldens/ directory

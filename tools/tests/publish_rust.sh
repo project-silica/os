@@ -35,6 +35,17 @@ for destination in "$tmp/source" ../absent ../../outside; do
 done
 test "$(cat "$first/$lib/libstd-test.rlib")" = first
 test "$(rustup which --toolchain silica-native rustc)" -ef "$first/bin/rustc"
+# A library that names the workshop it was built in is not what the same
+# sources give elsewhere.
+ws=$(cd "$src/../.." && pwd -P)
+echo "assert $ws/mlibc/options/string.cpp" >"$stage/$lib/libnamed.rlib"
+if said=$(publish 2>&1); then
+  echo 'ERROR: installed a compiler that names its build directory' >&2
+  exit 1
+fi
+grep -q 'name the directory.*libnamed.rlib' <<<"$said"
+unlink "$stage/$lib/libnamed.rlib"
+test "$first" = "$(readlink -f "$tmp/installed/current")"
 echo second >"$stage/$lib/libstd-test.rlib"
 mv "$stage/$lib/self-contained/libc.a" "$tmp/saved"
 if publish >/dev/null 2>&1; then

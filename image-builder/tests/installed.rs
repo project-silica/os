@@ -22,13 +22,15 @@ fn an_installed_disk_reads_back_as_the_loader_reads_it() {
     };
     let disk = image.build_installed(64, &d).unwrap();
     let blocks = (disk.len() / SECTOR) as u64;
-    let h = gpt::header_at(&disk[SECTOR..2 * SECTOR], blocks, 1).unwrap().unwrap();
-    let b = gpt::header_at(&disk[disk.len() - SECTOR..], blocks, blocks - 1)
+    let h = gpt::header_at(&disk[SECTOR..2 * SECTOR], blocks, 1, gpt::crc32_update)
+        .unwrap()
+        .unwrap();
+    let b = gpt::header_at(&disk[disk.len() - SECTOR..], blocks, blocks - 1, gpt::crc32_update)
         .unwrap()
         .unwrap();
     assert_eq!(b.entries_crc, h.entries_crc);
     let table = &disk[h.entries_at as usize * SECTOR..];
-    let parts: Vec<_> = gpt::entries(&h, table)
+    let parts: Vec<_> = gpt::entries(&h, table, gpt::crc32_update)
         .unwrap()
         .map(|e| (*e.kind, e.first, e.blocks(&h).unwrap()))
         .collect();
