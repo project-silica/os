@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Size budgets and bloat ceilings (spec/SPEC.md section 2).
-#   size.sh
-# Measures the artifacts test.sh builds and boots (the kernel checkout's
-# artifact cache). A missing artifact is one SKIP: line before its
-# "Required from" milestone (the MILESTONE file in the workshop root; absent means 0) and one ERROR: line from then on.
-# Conventions the kernel follows so the counts are mechanical:
-#   syscalls      variants of `enum Syscall` in abi/src (every kernel operation is its own syscall)
-#   object types  variants of `enum ObjectType` in abi/src
-#   fast path     ELF sections named .text.fast* in the amd64 kernel
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 ms=$(milestone)
@@ -16,21 +7,17 @@ ART=$(cache_of kernel)/artifacts
 fail=0
 ok() { echo "size: $1"; }
 bad() { echo "ERROR: size: $1"; fail=1; }
-missing() { # missing <what> <required-from>
+missing() {
   if [ "$ms" -ge "$2" ]; then bad "$1: artifact missing (required from M$2)"; else echo "SKIP: size: $1: not built yet (required from M$2)"; fi
 }
-check() { # check <name> <value> <limit> <required-from> [unit]: a measured artifact over its budget fails at every milestone
+check() {
   if [ "$2" -le "$3" ]; then ok "$1: $2/$3${5:-}"
   else bad "$1: $2 over budget $3${5:-}"; fi
 }
-sections() { # sum of section sizes in ELF $1 whose names match regex $2
+sections() {
   size -A "$1" 2>/dev/null | awk -v re="$2" '$1 ~ re { s += $2 } END { print s + 0 }'
 }
 
-# The server image is built here, from the checkouts measured: a copy left
-# from another tree would measure that one. Its kernel is the one a machine
-# runs (built without `harness`, lib/build.sh), and the one measured; where
-# no server image is built yet, the test images' kernel is (the larger).
 if [ -f "$(checkout_of system)/Cargo.toml" ]; then
   mkdir -p "$OUTBASE"
   build_server_image amd64 "$OUTBASE/size.server-image.log" >/dev/null || bad "minimal server image: the build failed (log: $OUTBASE/size.server-image.log)"
@@ -43,8 +30,6 @@ if [ -f "$elf" ]; then
   fast=$(sections "$elf" '^[.]text[.]fast')
   if [ "$fast" -gt 0 ]; then check "IPC fast path + context switch + syscall entry" "$fast" 32768 2 " bytes"
   else missing "IPC fast path section .text.fast" 2; fi
-  # The symbols read whole first: grep stops at a match, and nm writing on
-  # into the closed pipe would fail the pipeline (pipefail) and hide it.
   if grep -qE '__rust_(alloc|alloc_zeroed|realloc)$|__rg_alloc' <<<"$(nm "$elf" 2>/dev/null)"; then
     bad "kernel heap: the amd64 kernel links an allocator (ceiling 0)"
   fi
@@ -62,18 +47,17 @@ for arch in aarch64 riscv64; do
     fi
   fi
 done
-missing_or_measure() { # <name> <file> <budget> <from>
+missing_or_measure() {
   if [ -f "$2" ]; then check "$1" "$(stat -c %s "$2")" "$3" "$4" " bytes"; else missing "$1" "$4"; fi
 }
 missing_or_measure "kernel + core servers resident text" "$ART/amd64/core-text.bin" 2097152 5
 if [ -f "$ART/amd64/server.img.files" ]; then check "minimal server image (its files)" "$(cat "$ART/amd64/server.img.files")" 16777216 4 " bytes"; else missing "minimal server image" 4; fi
 missing_or_measure "desktop image" "$ART/amd64/desktop.img" 134217728 6
 
-# Structural TCB ceilings (syscall count, kernel object types, zero kernel heap).
 if [ -d "$K" ]; then
   src=()
   for d in "$K/abi/src" "$K/formats/src" "$K/kernel-core/src" "$K/kernel/src"; do [ -d "$d" ] && src+=("$d"); done
-  variants() { # variants <enum name>: count variants of that enum in abi/src and kernel-core/src
+  variants() {
     { find "$K/abi/src" "$K/kernel-core/src" -name '*.rs' -print0 2>/dev/null | xargs -0r cat; } | awk -v e="$1" '
       $0 ~ "enum[ \t]+" e "[ \t]*\\{" { inside = 1; depth = 0 }
       inside { t = $0; o = gsub(/\{/, "{", t); c = gsub(/\}/, "}", t)

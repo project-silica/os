@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# Build an image and boot it in QEMU (serial console to stdout), or produce a
-# bare-metal production UEFI disk image ready to flash to a USB stick.
-#   boot.sh [--arch amd64|aarch64] [--system [--root <program>]] [--desktop [--gui | --vnc <addr>] [--gpu-3d | --gpu-2d] [--resolution <w>x<h>]] [--cmdline "<kernel command line>"] [--test <in-OS test>] [--smp <n>] [--mem <MiB>] [--timeout <s>] [--cpu <model>]
-#   boot.sh --bare-metal-image <out.img> [--desktop] [--arch amd64|aarch64] [--cmdline "<kernel command line>"]
-# --test NAME is short for --cmdline test=NAME. --system boots the system
-# image (root task: the system repository's init) instead of the kernel's
-# test image; --root names another program of that repository as the root
-# task (systest: the tests between programs).
-# --desktop builds the M6 desktop image profile; with --gui or --vnc <addr> it
-# launches an interactive QEMU desktop VM with display, USB input, audio, and network.
-# That machine is kept in target/desktop-vm across boots (its data disk: what
-# is installed stays installed), its screen is --resolution (1920x1080 unless
-# given), its GPU the host's where the host has one to share (--gpu-3d: or
-# fail; --gpu-2d: a plain display), and every signed bundle in target/bundles ($SILICA_BUNDLES) is
-# trusted and installed on it, servo's silica-browser.pkg among them. Its first
-# boot is set up with the demo login: user silica, passphrase silica (typed
-# into the first-boot screen once the session manager says it is unset).
-# --bare-metal-image writes a production image (zero `harness`, DMAR RMRR
-# reserved, GOP framebuffer + serial) to <out.img> without booting QEMU.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 cmdline="" pass=() builder=build_image root=init arch=amd64 bare_out="" bare_builder=build_server_image desktop_mode=0 gui_mode=0 vnc_addr="" resolution=1920x1080 gpu_3d=""
@@ -57,14 +38,6 @@ if [ -n "$bare_out" ]; then
   exit 0
 fi
 if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
-  # The interactive desktop machine is one machine, kept across boots in
-  # $OUTBASE/desktop-vm: its data disk (the package store's volume: what is
-  # installed stays installed), its UEFI variables, and the key of its owner
-  # (this host) for remote management. Every bundle under $SILICA_BUNDLES
-  # (default $OUTBASE/bundles, where servo's packaging/pack.sh puts
-  # silica-browser.pkg) is trusted by the image (its pkg.keys) and installed
-  # through the machine's remote management service (`silica-remote
-  # install`) once the machine is up: only files the store lacks are sent.
   vm=$OUTBASE/desktop-vm bundles=${SILICA_BUNDLES:-$OUTBASE/bundles}
   mkdir -p "$vm" || die "cannot make $vm"
   rmt=$(host_tool silica-remote "$log.remote") || die "silica-remote did not build (log: $log.remote)"
@@ -77,7 +50,6 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   for b in "$bundles"/*.pkg; do
     [ -f "$b/manifest" ] && [ -f "$b/sig" ] && [ -f "$b/pkg.keys" ] || continue
     installs+=("$b")
-    # Each signer once: the files are whole keys, compared byte for byte.
     k=$(cksum <"$b/pkg.keys" | cut -d' ' -f1)
     grep -qx "$k" "$vm/pkg.keys.signers" 2>/dev/null || { cat "$b/pkg.keys" >>"$vm/pkg.keys" && echo "$k" >>"$vm/pkg.keys.signers"; }
   done
@@ -89,8 +61,6 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
     die "desktop image build failed (logs: $log*)"
   }
   [ -f "$vm/data.img" ] || "$gptdisk" "$vm/data.img" data 4096 >/dev/null || die "cannot make the data disk $vm/data.img"
-  # On a Wayland desktop the screen is QEMU's headless one, shown in a
-  # window of its own (vmview): QEMU's GTK window cannot show GL output there.
   disp="vnc=127.0.0.1:0"
   if [ -n "$vnc_addr" ]; then
     disp="vnc=$vnc_addr"
@@ -101,10 +71,7 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   elif "$QEMU_AMD64" -display help 2>&1 | grep -qx 'sdl'; then
     disp="sdl"
   fi
-  # Seed the virtual head from --resolution. Later changes arrive through
-  # the GPU's configuration interrupt or the active session's Displays pane.
   w=${resolution%x*} h=${resolution#*x}
-  # The host's GPU, unless it has none for guests or --gpu-2d says not to.
   why="asked for"
   if [ "$gpu_3d" != 0 ]; then
     if why=$(host_3d); then gpu_3d=1
@@ -156,8 +123,6 @@ if [ "$desktop_mode" = 1 ] && [ "$gui_mode" = 1 ]; then
   if [ -n "$vmwin" ]; then
     "$vmwin" "$RUN/vm.ready" "$w" "$h" "$RUN/serial.log" &
   fi
-  # Install what is not installed, once the machine says its key (made on
-  # the machine; its owner learns it from the machine's console).
   if [ ${#installs[@]} -gt 0 ]; then
     machine=""
     for i in $(seq 1800); do

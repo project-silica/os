@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/size.sh (component A02; spec/SPEC.md
-# section 2). Runs a private copy of the tool suite in a disposable fake
-# workshop with a fake kernel repository, fake ELF/image artifacts and fake
-# kernel sources, and checks every budget and bloat ceiling at, just under and
-# just over its limit: a missing artifact is a SKIP before its milestone and
-# an ERROR from it on; an artifact over its budget is an ERROR at every
-# milestone. Nothing real is built. One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -25,9 +18,8 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_C
   { echo "ERROR: size-test: cannot create the fake kernel repository"; exit 2; }
 ART=$WS/target/cache/kernel-$(printf '%s' "$K" | sha256sum | cut -c1-16)/artifacts/amd64
 
-# ---- fixtures -----------------------------------------------------------------
 bytes() { head -c "$1" /dev/zero >"$2"; }
-mkelf() { # mkelf <text> <rodata> <fast> [allocator]: ELF whose section sizes are exactly these
+mkelf() {
   local args=(--remove-section .data --remove-section .bss) out=$ART/kernel.elf
   mkdir -p "$ART"
   printf ".text\n.space %d\n" "$1" | as --64 -o "$FX/k.o" || return 1
@@ -36,25 +28,25 @@ mkelf() { # mkelf <text> <rodata> <fast> [allocator]: ELF whose section sizes ar
   [ -n "${4:-}" ] && args+=(--add-symbol "__rust_alloc=.text:0,global,function")
   objcopy "${args[@]}" "$FX/k.o" "$out" || return 1
 }
-lines() { # lines <n> <file>: n code lines plus blanks and comments that must not count
+lines() {
   mkdir -p "$(dirname "$2")"
   { echo "// comment"; echo; for ((i = 0; i < $1; i++)); do echo "let x$i = $i;"; done; echo "    // indented comment"; } >"$2"
 }
-enum_of() { # enum_of <name> <count> <file>: an enum with that many variants (some with data); a second enum must not count
+enum_of() {
   mkdir -p "$(dirname "$3")"
   { echo "pub enum $1 {"; for ((i = 0; i < $2; i++)); do
       case $((i % 3)) in 0) echo "    V$i,";; 1) echo "    V$i = $i,";; 2) echo "    V$i { a: u32, b: u32 },";; esac; done
     echo "}"; echo "pub enum Other { A, B, C }"; } >"$3"
 }
-fresh() { # fresh <milestone>: default kernel sources, no artifacts, then the milestone
+fresh() {
   rm -rf "${WS:?}/target" "${K:?}/kernel" "${K:?}/kernel-core"
   mkdir -p "$K/kernel/arch/amd64" "$ART"
   lines 100 "$K/kernel-core/src/lib.rs"; lines 100 "$K/kernel/src/main.rs"; lines 100 "$K/kernel/arch/amd64/a.rs"
   enum_of Syscall 10 "$K/kernel-core/src/syscall.rs"; enum_of ObjectType 5 "$K/kernel-core/src/object.rs"
   echo "$1" >"$WS/MILESTONE"
 }
-good() { mkelf 100000 100000 20000; }  # a compliant amd64 kernel image
-run() { # run: size.sh in the fake workshop; output in $OUT, status in $RC
+good() { mkelf 100000 100000 20000; }
+run() {
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     bash "$OS/tools/size.sh" 2>&1)
   RC=$?
@@ -62,14 +54,14 @@ run() { # run: size.sh in the fake workshop; output in $OUT, status in $RC
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 skips() { printf '%s\n' "$OUT" | grep -c '^SKIP:'; }
 has() { grep -qE -- "$1" <<<"$OUT"; }
-expect_pass() { # expect_pass <case> [skips wanted]
+expect_pass() {
   run
   [ "$RC" = 0 ] || bad "$1: exit $RC, want 0: $OUT"
   [ "$(errs)" = 0 ] || bad "$1: unexpected ERROR: $OUT"
   has '^SIZE: PASS$' || bad "$1: no SIZE: PASS line: $OUT"
   [ -z "${2:-}" ] || [ "$(skips)" = "$2" ] || bad "$1: want $2 SKIP lines, got $(skips): $OUT"
 }
-expect_fail() { # expect_fail <case> <regex the one ERROR must match>
+expect_fail() {
   run
   [ "$RC" = 1 ] || bad "$1: exit $RC, want 1: $OUT"
   [ "$(errs)" = 1 ] || bad "$1: want exactly one ERROR line, got $(errs): $OUT"
@@ -78,12 +70,10 @@ expect_fail() { # expect_fail <case> <regex the one ERROR must match>
   has '^SIZE: PASS$' && bad "$1: printed SIZE: PASS despite an error"
 }
 
-# ---- 1. M0, nothing built: only SKIP lines (kernel image, fast path, 3 images) ----
 fresh 0; rm -rf "${ART:?}"
 expect_pass "m0-nothing" 4
 has '^SKIP: size: kernel image' || bad "m0-nothing: no SKIP for the kernel image: $OUT"
 
-# ---- 2. missing artifacts: SKIP before the milestone, one ERROR from it ----------
 fresh 1; rm -rf "${ART:?}"
 expect_fail "m1-no-kernel" 'kernel image \(amd64\).*missing'
 fresh 2; mkelf 100000 100000 0
@@ -94,7 +84,6 @@ has '^SKIP: size: IPC fast path section' || bad "m1-no-fast-section-skips: no SK
 fresh 1; good
 expect_pass "m1-good"
 
-# ---- 3. kernel image 256 KB text+rodata, from M1 --------------------------------
 fresh 1; mkelf 131072 131072 0
 expect_pass "image-at-budget"
 has 'kernel text\+rodata \(amd64\): 262144/262144' || bad "image-at-budget: wrong measurement: $OUT"
@@ -102,35 +91,29 @@ fresh 1; mkelf 131072 131073 0
 expect_fail "image-over-budget" 'kernel text\+rodata.*262145 over budget 262144'
 fresh 0; mkelf 131072 131073 0
 expect_fail "image-over-budget-at-m0" 'kernel text\+rodata'
-# Non-code sections are not counted in text+rodata, and have their own 1 MiB data+bss ceiling.
 fresh 1; mkelf 262144 0 0; bytes 100000 "$FX/d.bin"
 objcopy --add-section ".data=$FX/d.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k2.elf" && cp "$FX/k2.elf" "$ART/kernel.elf" || bad "cannot create data-section fixture"
 expect_pass "data-section-not-counted"
 bytes 1048577 "$FX/dbig.bin"
 objcopy --remove-section .data --add-section ".data=$FX/dbig.bin" --set-section-flags .data=alloc,load,data "$ART/kernel.elf" "$FX/k3.elf" && cp "$FX/k3.elf" "$ART/kernel.elf" || bad "cannot create oversized data fixture"
 expect_fail "data-over-budget" 'kernel data\+bss \(amd64\).*1048577 over budget 1048576'
-# Secondary architectures are checked when built.
 fresh 1; good
 AART=${ART%/amd64}/aarch64; mkdir -p "$AART"; cp "$ART/kernel.elf" "$AART/kernel.elf"
 expect_pass "aarch64-good"
 has 'kernel text\+rodata \(aarch64\): 220000/262144' || bad "aarch64-good: missing aarch64 measurement: $OUT"
 
-# ---- 4. fast path 32 KB, from M2 -----------------------------------------------
 fresh 2; mkelf 1000 1000 32768
 expect_pass "fast-at-budget"
 has 'IPC fast path.*: 32768/32768' || bad "fast-at-budget: wrong measurement: $OUT"
 fresh 2; mkelf 1000 1000 32769
 expect_fail "fast-over-budget-m2" 'IPC fast path.*32769 over budget 32768'
 fresh 1; mkelf 1000 1000 32769
-# Over budget fails before its milestone too: a measured artifact is never let through.
 expect_fail "fast-over-budget-m1" 'IPC fast path.*32769 over budget 32768'
 
-# ---- 5. kernel heap ceiling (linked allocator) ----------------------------------
 fresh 1; mkelf 1000 1000 0 alloc
 expect_fail "linked-allocator" 'kernel heap.*allocator'
 
-# ---- 6. images: required-from milestones and sizes ----------------------------------
-img() { truncate -s "$2" "$ART/$1"; [ "$1" != server.img ] || echo "$2" >"$ART/server.img.files"; }   # img <file> <bytes> (sparse; the server image with its files' size)
+img() { truncate -s "$2" "$ART/$1"; [ "$1" != server.img ] || echo "$2" >"$ART/server.img.files"; }
 for spec in "core-text.bin:2097152:5:kernel \+ core servers" "server.img:16777216:4:minimal server image" "desktop.img:134217728:6:desktop image"; do
   IFS=: read -r f lim from name <<<"$spec"
   fresh $((from - 1)); good
@@ -152,8 +135,6 @@ done
 fresh 9; good; img core-text.bin 2097152; img server.img 16777216; img desktop.img 134217728
 expect_pass "all-in-budget-m9" 0
 
-# ---- 7. structural TCB ceilings (enforced from M1, and so at M0 too) -------------------
-# Syscalls: 32. Object types: 10. Other enums do not count.
 fresh 1; good
 enum_of Syscall 32 "$K/kernel-core/src/syscall.rs"
 expect_pass "syscalls-at-limit"
@@ -167,7 +148,6 @@ has 'kernel object types: 10/10' || bad "object-types-at-limit: wrong count: $OU
 enum_of ObjectType 11 "$K/kernel-core/src/object.rs"
 expect_fail "object-types-over" 'kernel object types: 11 over budget 10'
 
-# Heap allocation in kernel source: ceiling 0.
 fresh 1; good
 expect_pass "no-heap-in-source"
 has 'kernel heap allocations: 0/0' || bad "no-heap-in-source: no 0/0 line: $OUT"
@@ -181,12 +161,10 @@ expect_fail "heap-in-arch-source" 'kernel heap: allocation in kernel source'
 fresh 1; good; lines 1 "$K/kernel-core/src/tests/h.rs"; printf 'extern crate alloc;\n' >>"$K/kernel-core/src/tests/h.rs"
 expect_pass "heap-in-tests-allowed"
 
-# No kernel sources at all: the counts are zero; the tool must not scan its current directory.
 fresh 1; good; rm -rf "${K:?}/kernel" "${K:?}/kernel-core"; mkdir -p "$K/kernel"; printf 'extern crate alloc;\n' >"$FX/stray.rs"
 expect_pass "no-sources"
 has 'syscalls: 0/32' && has 'kernel heap allocations: 0/0' || bad "no-sources: want 0 syscalls and 0 heap allocations: $OUT"
 
-# ---- 8. several failures: one ERROR line each, and the output stays short ----------------
 fresh 1; mkelf 200000 100000 0 alloc
 enum_of Syscall 40 "$K/kernel-core/src/syscall.rs"
 run
@@ -195,7 +173,6 @@ run
 [ "$(printf '%s\n' "$OUT" | wc -l)" -le 20 ] || bad "several: output longer than 20 lines"
 has '^SIZE: FAIL$' || bad "several: no SIZE: FAIL: $OUT"
 
-# ---- 9. idempotent and read-only -------------------------------------------------------
 fresh 1; good
 before=$(cd "$WS" && find . -type f -not -path './kernel/.git/*' | sort | xargs sha256sum | sha256sum)
 run; first=$OUT; run

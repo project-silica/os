@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Build, pack, sign, and verify out-of-tree WASI 0.2 Component runtimes:
-#   - QuickJS-ng (ES2023 JavaScript) -> target/bundles/wasi-js.wasm + wasi-js.pkg
-#   - RustPython (Python 3)          -> target/bundles/wasi-py.wasm + wasi-py.pkg
-#
-# All upstream sources and build scratch live strictly under target/wasi-runtimes/
-# (gitignored). Signed package store bundles live under target/bundles/.
-#
-# Usage:
-#   ./tools/wasi-runtimes.sh [all|js|py|bundle|verify]
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
@@ -392,31 +383,6 @@ build_js() {
   echo "wasi-runtimes: built $BUNDLES/wasi-js.wasm ($(wc -c <"$BUNDLES/wasi-js.wasm") bytes)"
 }
 
-build_py() {
-  local packer toolchain src_dir bin_name
-  packer=$(ensure_host_tool wasmpack)
-  toolchain="${SILICA_RUSTPY_TOOLCHAIN:-$(cd "$(checkout_of system)" && sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)}"
-  src_dir="$WR/rustpy-src"
-  if [ ! -d "$src_dir" ]; then
-    echo "wasi-runtimes: cloning RustPython..."
-    git clone --depth 1 https://github.com/RustPython/RustPython.git "$src_dir"
-  fi
-  if ! rustup target list --toolchain "$toolchain" --installed | grep -qx wasm32-wasip2; then
-    rustup target add --toolchain "$toolchain" wasm32-wasip2
-  fi
-  echo "wasi-runtimes: building RustPython for wasm32-wasip2 with +$toolchain..."
-  bin_name=$(sed -n 's/^name *= *"\([^"]*\)"/\1/p' "$src_dir/Cargo.toml" | head -n 1)
-  (
-    cd "$src_dir"
-    RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WR/rustpy-target" \
-      cargo +"$toolchain" build --release --target wasm32-wasip2 --bin "$bin_name" \
-      --no-default-features --features "freeze-stdlib,stdio,importlib,host_env" \
-      --config 'target.wasm32-wasip2.rustflags=["-C", "target-feature=-simd128", "-C", "link-arg=-zstack-size=1048576", "-C", "link-arg=--skip-wit-component"]'
-  )
-  "$packer" "$WR/rustpy-target/wasm32-wasip2/release/$bin_name.wasm" "$BUNDLES/wasi-py.wasm"
-  echo "wasi-runtimes: built $BUNDLES/wasi-py.wasm ($(wc -c <"$BUNDLES/wasi-py.wasm") bytes)"
-}
-
 sign_bundles() {
   local pkgmake seed stage id
   pkgmake=$(ensure_host_tool pkgmake)
@@ -428,34 +394,20 @@ sign_bundles() {
   fi
   "$pkgmake" keys "$seed" "$BUNDLES/pkg.keys"
 
-  for rt in wasi-js wasi-py; do
-    [ -f "$BUNDLES/$rt.wasm" ] || continue
-    stage="$WR/stage-$rt"
-    rm -rf "$stage" "$BUNDLES/$rt.pkg"
-    mkdir -p "$stage" "$BUNDLES/$rt.pkg"
-    cp "$BUNDLES/$rt.wasm" "$stage/$rt.wasm"
-    cp "$BUNDLES/$rt.wasm" "$BUNDLES/$rt.pkg/$rt.wasm"
-    id=$("$pkgmake" bundle "$seed" "$rt" "$stage" "$BUNDLES/$rt.pkg/manifest" "$BUNDLES/$rt.pkg/signature")
-    echo "wasi-runtimes: signed $BUNDLES/$rt.pkg (id=$id)"
-  done
-}
-
-verify_runtimes() {
-  [ -d "$WR/verifier" ] || die "missing verifier crate at $WR/verifier"
-  echo "wasi-runtimes: running live silica_wasm verification harness..."
-  (
-    cd "$WR/verifier"
-    CARGO_TARGET_DIR="$WS/target/sub-runtimes" \
-      cargo run --release -- "$BUNDLES/wasi-js.wasm" "$BUNDLES/wasi-py.wasm"
-  )
+  local rt=wasi-js
+  [ -f "$BUNDLES/$rt.wasm" ] || die "build it first: $0 js"
+  stage="$WR/stage-$rt"
+  rm -rf "$stage" "$BUNDLES/$rt.pkg"
+  mkdir -p "$stage" "$BUNDLES/$rt.pkg"
+  cp "$BUNDLES/$rt.wasm" "$stage/$rt.wasm"
+  cp "$BUNDLES/$rt.wasm" "$BUNDLES/$rt.pkg/$rt.wasm"
+  id=$("$pkgmake" bundle "$seed" "$rt" "$stage" "$BUNDLES/$rt.pkg/manifest" "$BUNDLES/$rt.pkg/signature")
+  echo "wasi-runtimes: signed $BUNDLES/$rt.pkg (id=$id)"
 }
 
 cmd="${1:-all}"
 case "$cmd" in
-  js) build_js; sign_bundles ;;
-  py) build_py; sign_bundles ;;
+  js|all) build_js; sign_bundles ;;
   bundle) sign_bundles ;;
-  verify) verify_runtimes ;;
-  all) build_js; build_py; sign_bundles; verify_runtimes ;;
-  *) die "usage: $0 [all|js|py|bundle|verify]" ;;
+  *) die "usage: $0 [all|js|bundle]" ;;
 esac

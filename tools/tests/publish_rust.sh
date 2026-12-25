@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Model x.py replacing its build directory during a rebuild. The installed
-# files must survive and an incomplete rebuild must never replace them.
 set -euo pipefail
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 tmp=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/publication.XXXXXX")
@@ -35,8 +33,6 @@ for destination in "$tmp/source" ../absent ../../outside; do
 done
 test "$(cat "$first/$lib/libstd-test.rlib")" = first
 test "$(rustup which --toolchain silica-native rustc)" -ef "$first/bin/rustc"
-# A library that names the workshop it was built in is not what the same
-# sources give elsewhere.
 ws=$(cd "$src/../.." && pwd -P)
 echo "assert $ws/mlibc/options/string.cpp" >"$stage/$lib/libnamed.rlib"
 if said=$(publish 2>&1); then
@@ -60,7 +56,6 @@ second=$(readlink -f "$tmp/installed/current")
 test "$first" != "$second"
 test "$(cat "$second/$lib/libstd-test.rlib")" = second
 test "$(rustup which --toolchain silica-native rustc)" -ef "$second/bin/rustc"
-# A generation with the right name but changed bytes must be rejected.
 echo stale >"$first/$lib/libstd-test.rlib"
 echo first >"$stage/$lib/libstd-test.rlib"
 if publish >/dev/null 2>&1; then

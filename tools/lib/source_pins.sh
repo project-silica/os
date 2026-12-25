@@ -1,12 +1,7 @@
-# shellcheck shell=bash
-# Compiler sources are optional siblings, separate from the image manifest.
-# Never take a checkout name or remote URL from an unvalidated lock file.
 source_repos=(toolchain llvm-project mlibc rust)
 rust_modules=(library/backtrace src/tools/cargo)
 declare -A source_pins=()
 
-# A detached repack in a shallow submodule can keep writing at the old
-# path after the tree is renamed. Complete maintenance inside the stage.
 source_git() {
   git -c maintenance.autoDetach=false -c gc.autoDetach=false "$@"
 }
@@ -24,8 +19,6 @@ source_revision() {
 
 read_source_pins() {
   local r count=0
-  # The optional lock augments a bootable image. A well-formed compiler
-  # section cannot compensate for a truncated or ambiguous image lock.
   for r in os $(manifest_repos); do
     if [ "$r" != os ] && [ "$(manifest_get "$r" milestone)" != 0 ]; then continue; fi
     source_revision "$r" >/dev/null || die "need exactly one valid $r revision in bootstrap.pins"
@@ -34,16 +27,12 @@ read_source_pins() {
     source_pins[$r]=$(source_revision "$r" optional) || die "need exactly one valid $r revision in bootstrap.pins"
     [ -z "${source_pins[$r]}" ] || count=$((count + 1))
   done
-  # Only an explicit first pin can start with no compiler entries. A
-  # truncated or mixed lock file must never be silently regenerated.
   if [ "${1:-}" = allow-absent ] && [ "$count" = 0 ]; then return 0; fi
   [ "$count" = "${#source_repos[@]}" ] || die "incomplete compiler revisions in bootstrap.pins"
 }
 
 check_rust_sources() {
   local dir=$1 path line rev
-  # The sibling LLVM supplies Rust's backend. The other two sources
-  # live in the Rust tree. An uninitialised gitlink looks clean to status.
   for path in src/llvm-project "${rust_modules[@]}"; do
     line=$(git -C "$dir" ls-tree HEAD -- "$path") || die "cannot read rust/$path"
     rev=${line#160000 commit }

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Compare the real scheduler's plans as multisets. Neither a missing test
-# nor a duplicate can hide behind a plausible total number of checks.
 set -euo pipefail
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 fx=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/system-shards.XXXXXX")

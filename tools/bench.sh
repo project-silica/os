@@ -1,46 +1,10 @@
 #!/usr/bin/env bash
-# Hardware-limit & self-ratchet benchmarks (spec/SPEC.md section 6.3).
-#   bench.sh [--runs <n>] [--only <prefix,...>] [--fresh] [--now] [--out <results.json>] [--update-ratchet]
-#   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] [--steps] --compare <kernel>[,<kernel>...]
-#   bench.sh [--runs <n>] [--only <prefix,...>] [--aa] --sweep NAME=value[,value...]
-#
-# Silica measures itself against the physical limits of the hardware given to
-# it and against its own best (bench/ratchet.tsv), never against Linux.
-#
-# - Instruction counts (insns_*) are a function of the kernel's source: counted
-#   when it changed, host-independent.
-# - Timed measurements come in four groups with their own boots: kernel paths,
-#   devices (blk_*, net_*, spawn*), server (http_*, tcp_*, boot_server), and
-#   filesystem (fs_*). A group whose inputs did not change is read back from
-#   evidence (lib/evidence.sh); --fresh measures again.
-# - --only <prefix,...> measures and judges those metrics alone.
-# - Timed boots are skipped when an active desktop session is present unless
-#   --now is passed.
-#
-# Each metric below has a hardware-limit gate (min/max, or none for pure
-# self-ratchet) and the milestone it applies from (MILESTONE in the workshop
-# root). Every metric is also held by bench/ratchet.tsv (Silica's own best
-# value per metric, host-aware for timings and "-" for instruction counts and
-# scaling factors): a regression worse than its best by more than noise +
-# repeat tolerance is an ERROR. --update-ratchet records improvements.
-#
-# Open gaps (bench/open.tsv): "<metric> <ratchet|limit> <bound> <host> <why>".
-# While no worse than its bound a miss is OPEN, not ERROR; with
-# SILICA_MILESTONE set, no milestone is declared over an open gap due by then.
-#
-# Exit: 0 pass, 1 a gate failed, 2 usage or setup error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 . "$TOOLS/lib/evidence.sh"
 start=$SECONDS
 export LC_ALL=C
 
-# name unit better gate limit from-milestone [repeat]
-#   repeat: how far, in percent of its best, a timing may sit from one session
-#   to the next on a host held still (default 1).
-#   gate: min  ours at least limit
-#         max  ours at most limit
-#         none ratchet only (held by Silica's own best in bench/ratchet.tsv)
 METRICS='ipc_roundtrip ns lower none 0 2
 ctx_switch ns lower none 0 2
 boot_userspace ms lower none 0 2
@@ -114,19 +78,12 @@ mkdir -p "$LOGS/bench"
 new_run
 evidence_init
 pass=0 fail=0 skipped=0
-# wanted <metric>: whether this run measures and judges it (--only).
 wanted() {
   local p
   [ -z "$only" ] && return 0
   for p in ${only//,/ }; do case "$1" in "$p"*) return 0 ;; esac; done
   return 1
 }
-# group_of <metric>: which of the run's parts reports it. Each part has its
-# own boots and its own inputs, and is measured when those changed: the
-# instruction counts (the kernel's source, emulated), the devices (the
-# system image, on the machines with and without an IOMMU), the kernel
-# paths (the benchmark image), the filesystem (the system image with fsbench,
-# on a data disk of its own, new each boot).
 group_of() { case "$1" in insns_*) echo counts ;; fs_*) echo fs ;; blk_*|net_*|spawn|spawn_*) echo io ;; http_*|tcp_*|boot_server) echo server ;; *) echo kernel ;; esac; }
 accel=tcg; have_kvm && accel=kvm
 SMP=${SILICA_BENCH_SMP:-8} MEM=${SILICA_BENCH_MEM:-512}
@@ -137,70 +94,36 @@ finish() {
   exit 0
 }
 ok() { echo "bench: $1"; pass=$((pass + 1)); }
-# Instruction counts (insns_*) do not depend on the accelerator: they are
-# gated under TCG as well.
 gated() { [ $accel = kvm ] || [ "${1#insns_}" != "$1" ]; }
-enforce() { # enforce <metric> <from-milestone> <message>: a metric not measured yet: ERROR from its milestone (under KVM), SKIP before
+enforce() {
   if [ "$ms" -ge "$2" ] && gated "$1"; then echo "ERROR: bench::$1: $3"; fail=$((fail + 1))
   else echo "SKIP: bench: $1: $3 (required from M$2 under KVM)"; skipped=$((skipped + 1)); fi
 }
-declare -A missed=()   # metrics that missed (miss): an open gap of one is not closed
-miss() { # miss <metric> <message>: a measured result that misses its gate or ratchet: ERROR at every milestone (under KVM)
+declare -A missed=()
+miss() {
   missed[$1]=1
   if gated "$1"; then echo "ERROR: bench::$1: $2"; fail=$((fail + 1))
   else echo "SKIP: bench: $1: $2 (timings are gated under KVM only)"; skipped=$((skipped + 1)); fi
 }
 fmt() { awk -v x="$1" 'BEGIN { printf "%.4g", x }'; }
 
-# Host processors for the guests: $SILICA_BENCH_CPUS, else one hardware thread
-# of each of the fastest cores, as many as the guest has processors.
 pin=${SILICA_BENCH_CPUS:-$(fastest_cpus "$SMP")}
-# The network benchmarks' other end: the host's echo (os/bench/net/echo.c)
-# on a tap interface with vhost-net, the same for both systems, spinning on
-# one more processor of the fastest kind, held like the guests'.
 tap=silica-bench0 netargs=() echo_pid=""
 echo_cpu=$(fastest_cpus "$((SMP + 1))" | tr , '\n' | grep -vxF -f <(echo "$pin" | tr , '\n') | head -n 1)
-# The emulator's own threads (qemu.sh --emulator), each where it neither
-# takes turns with a virtual processor on one host processor nor shares a
-# core with one that works: the disk's I/O thread on the other hardware
-# thread of the last virtual processor's core and the network's (vhost-net)
-# on the one before it, the cores of the processors both systems leave idle
-# longest; the rest (the main loop, its workers) on processors of no
-# virtual processor's core. Left to the host's scheduler, the I/O thread
-# sat beside whichever virtual processor it happened to land by, and a
-# guest spinning there for its next completion slowed the device by a
-# microsecond (host trace of the doorbell and the interrupt,
-# spec/SPEC.md section 5.3); a run's tail depended on where it landed.
 pins=$(echo "$pin" | tr , '\n')
 io_cpu=$(siblings_of "$(tail -n 1 <<<"$pins")")
 net_cpu=$(siblings_of "$(tail -n 2 <<<"$pins" | head -n 1)")
 rest=$(grep -vxF -f <(printf '%s\n' $pins $(siblings_of "$pin" | tr , ' ') "$echo_cpu") \
   <(ls -d /sys/devices/system/cpu/cpu[0-9]* | sed 's/.*cpu//' | sort -n) | paste -sd, -)
 emu=${SILICA_BENCH_EMULATOR_CPUS:-$(echo "$io_cpu,$net_cpu,${rest:-$(siblings_of "$pin")}" | sed 's/^,*//; s/,,*/,/g; s/,$//')}
-# The boot disk without event indices (VIRTIO_F_RING_EVENT_IDX): QEMU's I/O
-# thread, while it polls the ring, can say "no doorbell needed" only through
-# the ring's flag; with event indices every request rang it, a guest exit
-# each (host trace: 2,940 of 2,940). Off, depth-1 reads drop by a third.
 disk_props=event_idx=off
-# Those processors are held at one policy for both systems while the guests
-# run (host_tune), and put back afterwards, whichever way this script ends.
-# A host left on its power-saving default measures its own frequency ramps
-# and sleep states: the same kernel then reads several percent apart from
-# one session to the next. Where the policy cannot be set the results say so.
 policy=$LOGS/bench/host-policy tuned=no
 mkdir -p "$LOGS/bench"
-host_restore "$policy"   # left by a run that was killed
-# (The tool's own test boots nothing: there is no host to hold.)
+host_restore "$policy"
 [ -n "${SILICA_BENCH_IMG:-}" ] && tuned=stub
-# Whether the host can be held (and the network's other end set up): known
-# before anything is, because what a measurement was taken on is one of its
-# inputs, and a run that measures nothing leaves the host alone.
 can_sudo=no; sudo -n true 2>/dev/null && can_sudo=yes
 [ $accel = kvm ] && [ -n "$pin" ] && [ $tuned = no ] && [ $can_sudo = yes ] && tuned=yes
 held_host=0
-# Someone at the machine: any active graphical session (wayland or x11),
-# whether locked or unlocked — mutating host cgroups/governors underneath a
-# live compositor (e.g. kwin_wayland) can freeze or crash the desktop.
 desk_in_use() {
   local s
   command -v loginctl >/dev/null || return 1
@@ -210,7 +133,7 @@ desk_in_use() {
   done
   return 1
 }
-hold_host() { # hold the host still, once, before the first timed boot
+hold_host() {
   [ $held_host = 0 ] || return 0
   held_host=1
   if [ $tuned != stub ] && [ $now = 0 ] && desk_in_use; then
@@ -221,15 +144,11 @@ hold_host() { # hold the host still, once, before the first timed boot
   trap 'host_restore "$policy"; net_down' EXIT
   trap 'exit 130' INT TERM
   host_tune "$pin${echo_cpu:+,$echo_cpu}" "$policy" || { host_restore "$policy"; err "cannot hold the host still (host_tune failed)"; exit 2; }
-  # Cgroup cpuset shielding across all host services is opt-in only
-  # (SILICA_BENCH_SHIELD=1): rewriting cpuset.cpus underneath a live Wayland/X11
-  # compositor can hang or crash the desktop environment.
   if [ "${SILICA_BENCH_SHIELD:-0}" = 1 ]; then
     host_shield "$pin${echo_cpu:+,$echo_cpu}" "$policy" || { host_restore "$policy"; err "cannot keep the host's other programs off the timed processors (host_shield failed)"; exit 2; }
   fi
 }
 
-# net_up: the tap and the echo, or return 1 (no sudo, no spare processor).
 net_ok=no; [ -z "${SILICA_BENCH_IMG:-}" ] && [ -n "$echo_cpu" ] && [ $can_sudo = yes ] && net_ok=yes
 net_up() {
   [ $net_ok = yes ] || return 1
@@ -244,19 +163,7 @@ net_down() { [ -z "$echo_pid" ] || sudo -n pkill -P "$echo_pid" 2>/dev/null; ech
 [ $net_ok = yes ] && netargs=(--net "tap:$tap")
 quit() { echo "RESULT: pass=$pass fail=1 skipped=$skipped time=$((SECONDS - start))"; exit "$1"; }
 
-# What else the host did while the timed boots ran: the processors' busy
-# time over the whole machine (/proc/stat) less this run's own (its
-# emulators, as the shell accounts its children, and the network's echo,
-# which spins on its processor by design), per second of the timed boots: how
-# many processors other programs kept busy, on average. A timing shares the
-# host's caches, memory and hardware threads with whatever else runs, so
-# this is measured, reported with the results and kept beside them.
 busy_now() { awk '$1 == "cpu" { printf "%.2f", ($2 + $3 + $4 + $7 + $8 + $9) / 100; exit }' /proc/stat; }
-# ours_now: sets $ours, the processor seconds this tool and what it ran used
-# so far. `times` runs in this shell, not in a $( ) subshell: there it
-# reports the subshell's own children, none, and every benchmark guest
-# counted as another program's load (2026-11-23: "7.72 processors busy"
-# while top showed QEMU at 797% and the echo at 99%, and nothing else).
 ours_now() {
   local e=0
   [ -z "$echo_pid" ] || e=$(ps -o cputimes= --ppid "$echo_pid" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
@@ -264,32 +171,17 @@ ours_now() {
   ours=$(awk -v e="$e" '{ for (i = 1; i <= NF; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } } END { printf "%.2f", s + e }' "$RUN/times")
 }
 watch_start() { ours_now; w_busy=$(busy_now) w_ours=$ours w_at=$EPOCHREALTIME; }
-watch_end() { # sets host_other
+watch_end() {
   ours_now
   host_other=$(awk -v b0="$w_busy" -v b1="$(busy_now)" -v o0="$w_ours" -v o1="$ours" -v t0="$w_at" -v t1="$EPOCHREALTIME" \
     'BEGIN { d = t1 - t0; x = (d > 0) ? ((b1 - b0) - (o1 - o0)) / d : 0; printf "%.2f", (x > 0 ? x : 0) }')
 }
 
-# The machines: kernel paths and boot measure Silica with its devices confined
-# by the IOMMU; the block and network paths measure both bare (blk_*, net_*)
-# and IOMMU-confined (blk_*_confined, net_*_confined) to keep confinement
-# overhead visible against the hardware floor.
-# boot <system> <image> <run> [<values> [<machine> [<keep>]]]: one boot;
-# appends "<metric> <value> <unit>" lines to $RUN/<values>.values (default:
-# <system>), and its boot time and the firmware's when <keep> is "all" (the
-# default). <machine>:
-# "iommu" (the default) or "plain". <keep> "blk" keeps only the device
-# metrics (blk_, net_), "confined" keeps them as *_confined, "fs" the
-# filesystem's (fs_). $bootdisk, if set, is the machine's data disk.
 boot() {
   local sys=$1 img=$2 i=$3 vals=${4:-$1} machine=${5:-iommu} keep=${6:-all} ser=$RUN/$1.$3.serial st=$RUN/$1.$3.stamp qlog=$LOGS/bench/$1.$3.log rc t0 t1
   local -a margs=()
   [ "$machine" = plain ] && margs=(--no-iommu)
-  # The system image runs netcheck even on a host without a spare core
-  # for the TAP echo. Its functional ARP and ping checks need a NIC.
-  # Only the benchmark echo can produce net_rtt and net_tx.
   if [ "$keep" != all ] && [ "$net_ok" = no ]; then margs+=(--net user); fi
-  # $SILICA_BENCH_MACHINE: further qemu.sh arguments, the same for every boot.
   "$TOOLS/qemu.sh" --image "$img" --serial "$ser" --stamp "$st" --timeout "${SILICA_BENCH_TIMEOUT:-300}" \
     --smp "$SMP" --mem "$MEM" ${pin:+--pin "$pin"} ${pin:+${emu:+--emulator "$emu"}} --disk-props "$disk_props" "${margs[@]+"${margs[@]}"}" "${netargs[@]+"${netargs[@]}"}" ${bootdisk:+--disk "$bootdisk"} ${SILICA_BENCH_MACHINE:-} >"$qlog" 2>&1
   rc=$?
@@ -304,26 +196,12 @@ boot() {
       if (k == "fs" && $2 !~ /^fs_/) next
       print (k == "confined" ? $2 "_confined" : $2), $3, $4 }' >>"$RUN/$vals.values"
   [ "$keep" = all ] || return 0
-  # Boot time, by the host's clock: from the firmware starting the boot
-  # option (the operating system's loader) to the first line from userspace.
-  # The firmware before that is the same code for both systems and moves by
-  # tens of milliseconds from boot to boot, more than the operating system's
-  # own boot takes; it is printed for context, not gated.
   t0=$(tr -d '\r' <"$st" | awk '/BdsDxe: starting/ { print $1; exit }')
   tq=$(awk '$2 == "QEMU" && $3 == "START" { print $1; exit }' "$st")
   t1=$(tr -d '\r' <"$st" | awk '$2 == "BENCH" && $3 == "MARK" { print $1; exit }')
   [ -n "$t0" ] && [ -n "$t1" ] && awk -v a="$t0" -v b="$t1" 'BEGIN { printf "boot_userspace %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"
   [ -n "$tq" ] && [ -n "$t0" ] && awk -v a="$tq" -v b="$t0" 'BEGIN { printf "firmware %.3f ms\n", (b - a) * 1000 }' >>"$RUN/$vals.values"
 }
-# boot_server <system> <image> <run> <values>: one boot of Silica's server
-# image with httpd on a tap of its own, measured from the host by host-tools'
-# tcpbench (spec/SPEC.md §6.3):
-# boot_server, the first HTTP answer from the firmware starting the boot
-# option (as boot_userspace is taken); http_p50 and http_p99, 64 kept-alive
-# connections asking 1 KiB at 5,000 a second for 10 s, open loop; tcp_cpu_gb,
-# the guest's processors per GiB read at a fixed 200 MB/s, KVM's halt polling
-# off meanwhile so that only the guest's own time is counted. The host's end
-# runs on a processor of its own ($srv_cpu).
 srvtap=silica-srv0 srvhost=10.214.15.1 srvguest=10.214.15.2
 srv_cpu=$(fastest_cpus "$((SMP + 2))" | tr , '\n' | grep -vxF -f <(printf '%s\n' $pins "$echo_cpu") | head -n 1)
 boot_server() {
@@ -359,32 +237,10 @@ boot_server() {
   echo "$poll" | sudo -n tee /sys/module/kvm/parameters/halt_poll_ns >/dev/null
   [ $rc = 0 ] || fail_run "$(grep -m1 ERROR <<<"$out")"
   awk '$1 == "BENCH" { print $2, $3, $4 }' <<<"$out" >>"$RUN/$vals.values"
-  # Asked to end: its answer, then the machine turns off.
   { exec 3<>"/dev/tcp/$srvguest/80" && printf 'GET /quit HTTP/1.1\r\nHost: guest\r\n\r\n' >&3 && timeout 5 cat <&3 >/dev/null; exec 3>&-; } 2>/dev/null
   wait "$q"
 }
-# Kernel instructions per operation of the fixed paths (spec/SPEC.md
-# section 6.3), counted under TCG with icount by tools/profile.sh: a boot running
-# the benchmark twice minus one running it once is exactly one benchmark.
-# A boot's count moves by up to 4,000 instructions with the other
-# processor's timing (measured over repeated boots), under 0.5 per
-# operation over the 8,192 or more operations of the difference, so a
-# tolerance of one instruction per operation is added in the ratchet check.
-# The count is a property of the kernel's source and has no noise worth a
-# second sample: one line per count, kept until the kernel changes. The
-# images are assembled from one build and the eight boots run at once
-# (emulated, one host processor each: nothing here is a timing).
-# $SILICA_BENCH_COUNTS names a file of ready "insns_<metric> <n> insns"
-# lines instead (the tool's own test).
-# The second boot of a pair runs the benchmark `more` times more than the
-# first: a benchmark of few operations (2048 page faults) takes four more,
-# so that what the boot itself varies by is spread over as many operations
-# as the others have.
 COUNT_SPECS=("null null_syscall 22000 1" "ipc ipc_roundtrip 22000 1" "ctx ctx_switch 44000 1" "notify notify_roundtrip 22000 1" "fault page_fault 2048 16")
-# count_start <label>: builds the counting images of the kernel selected now
-# (the working tree, or SRC[kernel] and SILICA_TUNE_*: a variant) and starts
-# their boots, as many at once as the host has processors; `wait`, then
-# count_finish <label> <values file>.
 count_start() {
   local label=$1 spec b name per more n img
   [ -z "${SILICA_BENCH_COUNTS:-}" ] || return 0
@@ -420,17 +276,9 @@ count_finish() {
   return "$failed"
 }
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
-# What a count is a function of: the kernel's source (and a constant it was
-# built with), the image, and the tools that count.
-# (COUNT_SPECS by its text: the functions' text does not hold the variable's.)
 IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.sh path:os:tools/profile host:qemu-amd64 fn:count_start fn:count_finish
   "specs:$(IFS='|'; echo "${COUNT_SPECS[*]}" | tr ' ' _)" "file:${SILICA_BENCH_COUNTS:-}")
 
-# ---- what to measure: what its inputs changed for -----------------------------
-# Three parts, each kept under its inputs: Silica's kernel paths, Silica's
-# devices/server/storage, and the instruction counts. What a timing was taken
-# on (the host, its policy, the virtual machine, the function that boots it)
-# is one of its inputs.
 if [ -z "$compare$sweep" ]; then
   stubbed=${SILICA_BENCH_IMG:+1}
   need_kernel=0 need_io=0 need_counts=0 need_server=0 need_fs=0
@@ -438,11 +286,8 @@ if [ -z "$compare$sweep" ]; then
     wanted "$name" || continue
     eval "need_$(group_of "$name")=1"
   done <<<"$METRICS"
-  [ -z "$stubbed" ] || { need_io=0; need_server=0; need_fs=0; }   # the tool's own test has no system image
+  [ -z "$stubbed" ] || { need_io=0; need_server=0; need_fs=0; }
   [ $((need_kernel + need_io + need_counts + need_server + need_fs)) -gt 0 ] || die "--only $only names no metric"
-  # The build-time constants set in the environment (SILICA_TUNE_*) are an
-  # input of every group: a tuned kernel's results once stood in, read
-  # back, for the untuned kernel's (2026-11-24).
   MACHINE=("${LIB[@]}" path:os:tools/qemu.sh host:qemu-amd64 host:cpu fn:boot env:SILICA_BENCH_MACHINE
     "machine:accel=$accel smp=$SMP mem=$MEM pin=$pin tuned=$tuned net=$net_ok"
     "tune:$(env | grep '^SILICA_TUNE_' | sort | paste -sd, -)")
@@ -460,32 +305,24 @@ if [ -z "$compare$sweep" ]; then
   silica="" silica_sys=""
   if [ $do_kernel = 1 ]; then
     log=$LOGS/bench/build.silica.log
-    # $SILICA_BENCH_IMG names a ready-made Silica image (used by the tool's own test).
     silica=${SILICA_BENCH_IMG:-$(build_image amd64 "$log" bench)} && [ -f "$silica" ] || { err "cannot build the Silica benchmark image (log: $log)"; quit 2; }
   fi
   if [ $do_io = 1 ]; then
-    # The device benchmarks run in the system image: the device manager, the
-    # drivers confined by the IOMMU, and blkcheck and netcheck as the clients.
     log=$LOGS/bench/build.silica-system.log
     silica_sys=$(build_system_image amd64 "$log" "checks=spawn,block,net off=netd bench") && [ -f "$silica_sys" ] || { err "cannot build the Silica system image (log: $log)"; quit 2; }
   fi
   if [ $do_server = 1 ]; then
-    # The server benchmarks: httpd on the stack, measured from the host by tcpbench.
     log=$LOGS/bench/build.silica-server.log
     silica_srv=$(build_system_image amd64 "$log" "checks=http httpd.quit=allowed netd.address=$srvguest/24 netd.router=$srvhost") && [ -f "$silica_srv" ] \
       || { err "cannot build the Silica server image (log: $log)"; quit 2; }
     tcpbench=$(host_tool tcpbench "$log") || { err "cannot build tcpbench (log: $log)"; quit 2; }
   fi
   if [ $do_fs = 1 ]; then
-    # The filesystem benchmarks: fsbench (system/fsbench) on a data disk
-    # made new for each boot, Silica's by host-tools' gptdisk (one empty
-    # partition of the data type).
     log=$LOGS/bench/build.silica-fs.log
     silica_fs=$(build_system_image amd64 "$log" "checks=fsbench off=netd bench") && [ -f "$silica_fs" ] \
       || { err "cannot build the Silica filesystem image (log: $log)"; quit 2; }
     gptdisk=$(host_tool gptdisk "$log") || { err "cannot build gptdisk (log: $log)"; quit 2; }
   fi
-  # The counts first: they are not timings, and use every processor.
   [ $do_counts = 0 ] || { count_start silica; wait; count_finish silica "$RUN/counts.values" || quit 1; keep bench.counts "$k_counts" "$t_counts" "$RUN/counts.values"; }
   if [ $((do_kernel + do_io + do_server + do_fs)) -gt 0 ]; then
     hold_host
@@ -511,7 +348,6 @@ if [ -z "$compare$sweep" ]; then
     [ $do_server = 0 ] || keep bench.server "$k_server" "$t_server" "$RUN/server.values"
     [ $do_fs = 0 ] || keep bench.fs "$k_fs" "$t_fs" "$RUN/fs.values"
   fi
-  # What was not measured is read back; the run says which, and from when.
   : >"$RUN/silica.values"; note=""
   for part in kernel io counts server fs; do
     eval "f=\$f_$part do=\$do_$part need=\$need_$part"
@@ -522,7 +358,6 @@ if [ -z "$compare$sweep" ]; then
   [ -z "$note" ] || echo "bench: not measured again, their inputs being what they were when measured -$note"
 fi
 
-# stat <system> <metric>: "<median> <mad>" over the runs, empty when never reported.
 stat() {
   awk -v m="$2" '$1 == m { print $2 }' "$RUN/$1.values" | sort -g | awk '
     { v[NR] = $1 }
@@ -531,37 +366,6 @@ stat() {
       n = asort(d); mad = (n % 2) ? d[(n + 1) / 2] : (d[n / 2] + d[n / 2 + 1]) / 2
       print med, mad }'
 }
-# ---- variants: the same benchmarks on several kernels, side by side -----------
-# --compare <kernel>[,<kernel>...]: each a commit of the kernel repository,
-# a range of commits (a..b: every commit of it, oldest first) or a
-# directory holding a kernel checkout (another worktree: another design),
-# and after them the working tree ("new"). --sweep NAME=v1,v2,...: the
-# working tree built once per value of the build-time constant
-# SILICA_TUNE_<NAME> (kernel_core::tuned). An instrument: nothing is gated.
-# The devices' metrics (blk_*, net_* and their *_confined) come from each
-# variant's kernel under the same system image, booted on the machine
-# without an IOMMU and on the one with, interleaved as the kernel's are.
-#
-# Two measurements, and how each stays clean with many variants at once:
-# - Instruction counts are emulated and exact, so nothing one boot does can
-#   reach another: every variant's are taken at the same time, on every
-#   processor the host has, and kept per kernel source (a commit counted
-#   once is never counted again). Seven kernels cost what one does. This is
-#   the first question to ask of a change to a fixed path, and often the
-#   last: --only insns asks nothing else and holds no host.
-# - Timings share the host's caches and memory with whatever runs beside
-#   them, so they are never taken two at a time. The variants' boots are
-#   interleaved on the held host, in an order that rotates every round (A B
-#   C, then B C A, then C A B), so what the host does meanwhile, and what a
-#   boot leaves behind for the next, falls on each variant alike.
-# The first column is the reference, each other column shows its change
-# from it (--steps: from the column before it, which is how the commit of a
-# range that cost something is found). A change is marked "~" when it is
-# inside the noise of the runs (three times the two deviations; one
-# instruction for a count). --aa measures the reference twice, as a variant
-# of its own ("again"): what that column shows as a change is what this
-# instrument reports when nothing changed, and a difference between real
-# variants no larger than it is not one.
 if [ -n "$compare$sweep" ]; then
   labels=() vdirs=() vtunes=() legend=()
   add_variant() { labels+=("$1"); vdirs+=("$2"); vtunes+=("${3:-}"); }
@@ -591,8 +395,6 @@ if [ -n "$compare$sweep" ]; then
     for v in $(echo "${sweep#*=}" | tr , ' '); do add_variant "${sweep%%=*}-$v" "" "${sweep%%=*}=$v"; done
   fi
   [ $aa = 0 ] || { add_variant again "${vdirs[0]}" "${vtunes[0]}"; legend+=("again is ${labels[0]} measured a second time (what the instrument shows when nothing changed)"); }
-  # select <n>: variant n becomes the checkout the build functions and
-  # evidence keys see; deselect puts the working tree back.
   tree_here=${TREE[$cmp_repo]:-} objects_here=${EV_OBJECTS[$cmp_repo]:-}
   select_variant() {
     deselect_variant
@@ -615,10 +417,9 @@ if [ -n "$compare$sweep" ]; then
     case "$name" in insns_*) want_counts=1 ;; blk_*|net_*) want_io=1 ;; fs_*) want_fs=1 ;; *) want_timings=1 ;; esac
   done <<<"$METRICS"
   [ $((want_counts + want_timings + want_io + want_fs)) -gt 0 ] || die "--only $only names no metric to measure"
-  # The counts: every variant not counted before, all at once.
   if [ $want_counts = 1 ]; then
     counting=() ckey=() ctext=()
-    declare -A first_with=()   # two variants of one source (a commit, and the working tree at it) are counted once
+    declare -A first_with=()
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
       if kept bench.counts "${IN_COUNTS[@]}" "tune:${vtunes[$n]}"; then grep -v '^#' "$EV_FILE" >"$RUN/$v.values"
@@ -637,8 +438,6 @@ if [ -n "$compare$sweep" ]; then
     done
     echo "bench: instruction counts of ${#labels[@]} kernels, ${#counting[@]} counted now and the rest kept from when they were"
   fi
-  # The timings: built side by side (a constant's values one after another:
-  # they share a build directory), booted one at a time.
   if [ $want_timings = 1 ]; then
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
@@ -654,9 +453,6 @@ if [ -n "$compare$sweep" ]; then
       for ((j = 0; j < ${#labels[@]}; j++)); do v=${labels[$(((i - 1 + j) % ${#labels[@]}))]}; boot "$v" "$RUN/$v.img" "$i"; done
     done
   fi
-  # The devices' metrics come from the system image: each variant's kernel
-  # under the same system, booted on the machine without an IOMMU and on
-  # the one with (blk_*, and *_confined), as the main run boots them.
   if [ $want_io = 1 ]; then
     for n in "${!labels[@]}"; do
       v=${labels[$n]}; select_variant "$n"
@@ -740,29 +536,22 @@ fi
 
 ratchet_row() { [ -f "$RATCHET" ] && awk -F'\t' -v m="$1" '$1 == m { print; exit }' "$RATCHET"; }
 roofline_floor() { [ -f "$ROOFLINE" ] && awk -F'\t' -v m="$1" '$1 == m && $3 ~ /^[0-9]+([.][0-9]+)?$/ { print $3; exit }' "$ROOFLINE"; }
-# The host a value was measured on: its processor model ($SILICA_BENCH_HOST
-# overrides, for the tool's own test).
 host=${SILICA_BENCH_HOST:-$(LC_ALL=C lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1 | tr -s ' ' '_')}
 host=${host:-unknown}
-# Values measured with the host held still do not compare with values from
-# the same machine left to its own frequency policy: a different host.
 [ "$tuned" = yes ] && host=$host+tuned
 [ "$tuned" = yes ] && [ "${SILICA_BENCH_SHIELD:-0}" = 1 ] && host=$host+shielded
 
-# open_row <metric> <ratchet|limit>: "<bound> <host>" of an open gap, if there is one.
 open_row() { [ -f "$OPEN" ] && awk -F'\t' -v m="$1" -v k="$2" '$1 == m && $2 == k { print $3, $4; exit }' "$OPEN"; }
-# A milestone is not declared over an open gap of a metric due by then.
 declaring() { [ -n "${SILICA_MILESTONE:-}" ] && [ "$ms" -ge "$1" ]; }
 declare -A open_now=() judged=()
-opened() { # opened <metric> <kind> <now> <bound> <message>: a known gap, no worse than recorded
+opened() {
   echo "OPEN: bench: $1: $5 (open gap, bench/open.tsv: recorded at $(fmt "$4"))"
   open_now[$1,$2]=$3; skipped=$((skipped + 1)); openlist="$openlist $1"
 }
 
 openlist="" results=() newratchet=$RUN/ratchet.tsv
-printf '# Best Silica result per metric (tools/bench.sh --update-ratchet).\n# Columns (tab-separated): metric  best_value  value  host\n# host is "-" for host-independent metrics (instruction counts, scaling ratios),\n# or the tuned host model for timed hardware measurements.\n' >"$newratchet"
+: >"$newratchet"
 while read -r name unit better gate limit from repeat; do
-  # A metric this run does not judge keeps the ratchet it has.
   wanted "$name" || { ratchet_row "$name" >>"$newratchet"; continue; }
   read -r o omad <<<"$(stat silica "$name")"
   if [ -z "${o:-}" ]; then ratchet_row "$name" >>"$newratchet"; enforce "$name" "$from" "Silica reported no value"; continue; fi
@@ -777,7 +566,6 @@ while read -r name unit better gate limit from repeat; do
     fi
   fi
   IFS=$'\t' read -r _ rbest rkind rhost _ <<<"$(ratchet_row "$name")"
-  # Host-independent metrics (instruction counts and scaling ratios) use "-".
   mhost=$host; [ "$unit" = insns ] || [ "$unit" = x ] && mhost="-"
   results+=("$(jq -cn --arg n "$name" --arg u "$unit" --argjson o "$o" --argjson mad "$omad" --arg r "${rbest:-}" \
     '{key: $n, value: {unit: $u, silica: $o, noise: $mad, ratchet: (if $r == "" then null else ($r | tonumber) end)}}')")
@@ -826,12 +614,8 @@ med() { awk -v m=firmware '$1 == m { print $2 }' "$1" 2>/dev/null | sort -g | aw
 fs=$(med "$RUN/silica.values")
 [ -n "$fs" ] && echo "bench: firmware before the boot option (not Silica's, not gated) $fs ms"
 if [ $update = 1 ]; then
-  # A metric that failed keeps its previous best in the new file, so writing
-  # it never loosens anything; it only records what the others improved.
   if [ $accel = kvm ] && [ $tuned != no ]; then
     cp "$newratchet" "$RATCHET" && echo "bench: ratchet updated: $RATCHET"
-    # The open gaps: one that was judged and is no longer a miss has
-    # closed; one that improved keeps its better bound; never a worse one.
     if [ -f "$OPEN" ]; then
       while IFS= read -r line; do
         IFS=$'\t' read -r m k b h why <<<"$line"
@@ -839,8 +623,6 @@ if [ $update = 1 ]; then
         [ -n "${judged[$m]:-}" ] || { printf '%s\n' "$line"; continue; }
         now=${open_now[$m,$k]:-}
         if [ -z "$now" ] && [ -n "${missed[$m]:-}" ]; then
-          # Worse than its bound: still owed, and worse; the line stays as
-          # it was (its run said ERROR), with what it says of the cause.
           echo "bench: open gap worse than recorded, kept: $m ($k)" >&2; printf '%s\n' "$line"; continue
         fi
         [ -n "$now" ] || { echo "bench: open gap closed, $m ($k)" >&2; continue; }

@@ -1,19 +1,9 @@
-//! Pure-Rust RFC 8536 (TZif v2/v3) IANA timezone compiler.
-//!
-//! Reads canonical IANA zoneinfo files from `/usr/share/zoneinfo` (or `--zoneinfo <dir>`)
-//! and generates a compact `#![no_std]` Rust table (`system/desktop/ui/src/tzdata.rs`)
-//! containing real UTC offset and DST transitions for 2020..=2045 plus baseline offsets.
-//!
-//! Usage:
-//!   tzgen [--zoneinfo /usr/share/zoneinfo] <out.rs>
-
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
-/// Canonical IANA timezones compiled into the system image (grouped geographically).
 const ZONES: &[(&str, &str)] = &[
     ("UTC", "Coordinated Universal Time"),
     ("Pacific/Honolulu", "Honolulu"),
@@ -67,7 +57,6 @@ const ZONES: &[(&str, &str)] = &[
     ("Pacific/Auckland", "Auckland"),
 ];
 
-/// Window of Unix seconds kept in the compact transition table (2020-01-01 to 2046-01-01).
 const MIN_UNIX: i64 = 1_577_836_800;
 const MAX_UNIX: i64 = 2_398_377_600;
 

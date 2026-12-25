@@ -1,41 +1,3 @@
-//! `silica-remote`: manage a Silica machine from another one.
-//!
-//! ```text
-//! silica-remote keygen <key file>       make an owner's key; print its public half
-//! silica-remote public <key file>       print the public half of a key
-//! silica-remote hash <program>          the BLAKE2s-256 of a program, as `services` shows it
-//! silica-remote -i <key file> -m <machine key> <host>[:<port>] <command>...
-//!
-//!   services                  every service: state, failures, provides, program
-//!   describe <service>        what it holds and what its threads are doing
-//!   log <service>             its log;  logs: every log there is
-//!   memory                    the machine's memory, free and held
-//!   start|stop|restart <service>
-//!   update <service> <program> run the service on a new program (an ELF file)
-//!   revert <service>          back to the program the machine booted with
-//!   system                    the system as it is installed: its two slots
-//!   update-system <slot image> a new system (`silica-image --slot`) into the
-//!                             slot that does not run, on trial from the next
-//!                             boot: kept if it comes up, else the one before
-//!   revert-system             the system before the last update, on trial
-//!   install <bundle>          a signed bundle (a `silica-pkg` directory: manifest,
-//!                             sig, files/) into the package store; only the
-//!                             files it lacks are sent; it replaces the bundles
-//!                             of its name (an earlier build) (a line naming `packages`)
-//!   packages                  the bundles the package store holds
-//!   shutdown | reboot
-//! ```
-//!
-//! The owner's key is a file of 64 hexadecimal digits (`keygen` makes one,
-//! readable by its owner alone); the machine's public key is given as its
-//! 64 digits or a file holding them (the machine prints it when its remote
-//! service starts). A session is a Noise IK handshake to that key and then
-//! the machine's own protocols (`silica.remote.Session`'s page): this tool
-//! is one client of them, written on the generated bindings, as the
-//! machine's shell is another.
-//!
-//! Exit status: 0 done, 1 refused or failed (said on stderr), 2 usage.
-
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
@@ -67,7 +29,6 @@ fn usage() -> ! {
     exit(2)
 }
 
-/// The bytes of a new system sent before each `write` of them.
 const CHUNK: usize = 1 << 20;
 
 fn text(key: &[u8; 32]) -> String {
@@ -136,7 +97,6 @@ fn main() {
         conn: conn.clone(),
         channel,
     };
-    // Which channel carries which protocol: the machine says.
     let names: Vec<String> = {
         let mut s = session::Client::<Channel, NoCap>::from(channel(silica_remote::SESSION));
         let reply = or_fail("protocols", s.protocols());
@@ -236,8 +196,6 @@ fn main() {
             or_fail("send", wire::send_program(&conn, &program));
             match mgr.update(name, program.len() as u64) {
                 Ok(_) => {}
-                // Updating the session's own service, or the network stack,
-                // ends this session with it: a new one asks what runs.
                 Err(CallError::Transport(TransportError::PeerGone)) => {
                     eprintln!("update: session ended, reconnecting to verify the running program");
                     let started = std::time::Instant::now();
@@ -254,7 +212,6 @@ fn main() {
                 }
                 Err(e) => or_fail("update", Err::<(), _>(e)),
             }
-            // What runs now is what was sent: the machine's hash of it.
             let want = silica_crypto::blake2s::hash(&[&program]);
             let mut part = 0;
             let (runs, updated) = loop {
@@ -348,9 +305,6 @@ fn main() {
             println!("the system before is on trial from the next boot");
         }
         ["shutdown"] | ["reboot"] => match mgr.shutdown(command[0] == "reboot") {
-            // Answered once accepted; the machine then goes down (and the
-            // session with it). An older machine answered only a refusal,
-            // and the session ended as it went: the same news.
             Ok(_) | Err(CallError::Transport(TransportError::PeerGone)) => println!("the machine is going down"),
             Err(e) => fail(format!("{}: {e:?}", command[0])),
         },
@@ -358,13 +312,6 @@ fn main() {
     }
 }
 
-/// `install <bundle>`: take the signed bundle in directory `dir` (its
-/// `manifest`, `sig`, and `files/`, as `silica-pkg` packs it) into the
-/// machine's package store, sending only the files it lacks. The machine
-/// checks the signature against its own keys and every file against the
-/// manifest; this side is trusted with nothing. A bundle the store holds
-/// already is taken in again at no cost (no file is missing). It replaces
-/// every other bundle of its name.
 fn install(conn: &Rc<RefCell<Conn>>, store: u8, dir: &Path) {
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
     let manifest = read(&dir.join("manifest"));
@@ -429,9 +376,6 @@ fn install(conn: &Rc<RefCell<Conn>>, store: u8, dir: &Path) {
         hex(&id),
         files.len()
     );
-    // It replaces any other bundle of its name (an earlier build of it), so
-    // what the machine runs under that name is the one just installed; the
-    // files only those named are then freed.
     let mut older = Vec::new();
     let mut from = 0;
     loop {

@@ -1,16 +1,3 @@
-//! `silica`: unified, agent-first CLI for operating Silica machines and the workshop.
-//!
-//! Defaults to structured JSON (`--format json`) whenever stdout is not a TTY or
-//! `SILICA_AGENT=1`, and human tables (`--format table`) on an interactive TTY.
-//! Zero external runtime crates, `#![forbid(unsafe_code)]`.
-//!
-//! Exit codes:
-//! - 0: success
-//! - 1: operational or service error
-//! - 2: usage / argument error
-//! - 3: permission or policy refused (missing scope, read-only policy, frozen)
-//! - 4: transport, connection, or timeout error
-//! - 5: human approval required (`approve-mutations` policy)
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -235,7 +222,6 @@ fn parse_globals(raw: &[String]) -> Result<(Globals, Vec<String>), CliError> {
             i += 1;
             continue;
         }
-        // Stop stripping global flags inside `dev <tool> ...` so tool flags pass through.
         if rest.first().is_some_and(|s| s == "dev") && rest.len() >= 2 {
             rest.push(raw[i].clone());
             i += 1;

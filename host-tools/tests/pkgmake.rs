@@ -1,4 +1,3 @@
-//! Exercise the installed command interface, including its failure status.
 use std::fs;
 use std::process::Command;
 

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# init and remote drain independently. A later test by the same owner
-# deliberately attempts the operation again while management is frozen.
 set -eu
 source "$(dirname "$(readlink -f "$0")")/../lib/tests.sh"
 init='init: logd restarted, as asked'

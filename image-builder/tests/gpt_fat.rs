@@ -1,5 +1,3 @@
-//! Host tests for the image builder: the GPT is self-consistent and every file
-//! reads back byte for byte through an independent FAT walk.
 use silica_image::{ESP_START, ESP_TYPE, Image, Layout, SECTOR, crc32, read_file};
 
 fn u32at(b: &[u8], o: usize) -> u32 {

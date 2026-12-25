@@ -1,47 +1,9 @@
-//! TCP measured from the host against a guest's HTTP server: M4's gates of
-//! spec/SPEC.md section 6.3, taken the same way of both systems (Silica's
-//! `httpd`, the Linux baseline's server in bench/linux/init.c), so that the
-//! instrument is the host's and not either guest's.
-//!
-//! `tcpbench <address:port> ready <seconds>`
-//!
-//! Asks `GET /1` until it is answered, at most `<seconds>`; prints
-//! `ready <time>`, the first answer's arrival by the host's realtime clock in
-//! seconds (what `qemu.sh --stamp` writes), for boot to a network-ready
-//! server.
-//!
-//! `tcpbench <address:port> http <connections> <rate> <seconds>`
-//!
-//! Opens `<connections>` kept-alive connections, then asks `GET /1024` at
-//! `<rate>` a second in all for `<seconds>`, open loop: request k is due at
-//! k / rate on connection k mod connections, and its latency runs from when
-//! it was due to its answer's last byte. An answer late enough to hold up
-//! the next request on its connection counts against that one too, as a
-//! client of a slow server would see it, not only against itself.
-//! Prints `BENCH http_p50 <ns> ns` and `BENCH http_p99 <ns> ns`.
-//!
-//! `tcpbench <address:port> bulk <MiB> <MB/s> <qemu pid>`
-//!
-//! One connection reads `<MiB>` in answers of 16 MiB, its reads paced to
-//! `<MB/s>` (the fixed rate: a system that could go faster does the same
-//! work as one that could not). The guest's processors' time over it is the
-//! time on a host processor of the QEMU process's virtual processor threads
-//! (`/proc/<pid>/task/*/schedstat`, nanoseconds), so what the guest spends
-//! is counted whatever it is doing, polling included. KVM's halt polling
-//! would add the host's own spinning after each halt: the caller turns it
-//! off (`halt_poll_ns` 0). Prints `BENCH tcp_cpu_gb <ms> ms`, milliseconds
-//! of guest processor per GiB.
-//!
-//! Every body is checked (byte i is i % 251, the length Content-Length's);
-//! a failure prints `ERROR: tcpbench: ...` and exits 1.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::exit;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// Bytes of each answer in `bulk`.
 const ANSWER: u64 = 16 << 20;
 
 fn fail(why: String) -> ! {
@@ -64,8 +26,6 @@ fn ask(s: &mut BufReader<TcpStream>, n: u64) -> Result<(), String> {
         .map_err(|e| format!("sending a request: {e}"))
 }
 
-/// Read one answer of `n` bytes, checking its head and every byte of its
-/// body. `pace`: called with the bytes read so far after each read.
 fn answer(s: &mut BufReader<TcpStream>, n: u64, mut pace: impl FnMut(u64)) -> Result<(), String> {
     let mut line = String::new();
     let mut length = None;
@@ -138,7 +98,6 @@ fn ready(addr: SocketAddr, seconds: u64) {
 }
 
 fn http(addr: SocketAddr, connections: usize, rate: u64, seconds: u64) {
-    // Each connection through its first answer before the clock starts.
     let mut conns = Vec::new();
     for _ in 0..connections {
         let mut c = connect(addr).unwrap_or_else(|e| fail(e));
@@ -191,7 +150,6 @@ fn http(addr: SocketAddr, connections: usize, rate: u64, seconds: u64) {
     println!("BENCH http_p99 {} ns", at(990));
 }
 
-/// Nanoseconds the virtual processor threads of QEMU process `pid` have run.
 fn vcpu_ns(pid: u32) -> u64 {
     let tasks =
         std::fs::read_dir(format!("/proc/{pid}/task")).unwrap_or_else(|e| fail(format!("QEMU process {pid}: {e}")));
@@ -229,8 +187,6 @@ fn bulk(addr: SocketAddr, mib: u64, mb_per_s: u64, pid: u32) {
         ask(&mut c, n).unwrap_or_else(|e| fail(e));
         let base = done;
         answer(&mut c, n, |at| {
-            // Read no faster than the fixed rate: sleep until the bytes
-            // read so far are due.
             let due = start + Duration::from_nanos((base + at) * 1000 / mb_per_s);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);

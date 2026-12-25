@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Reusing a result after a compiler or target library changed is a false pass.
 set -euo pipefail
 tools=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 WS=$(mktemp -d "${TMPDIR:-/tmp}/native-targets.XXXXXXXX")
@@ -22,10 +21,8 @@ for spec in --target=amd64-silica.json --target=amd64-silica-user.json; do
   grep -q 'unsupported Silica target' "$WS/results" || bad "did not reject $spec before compilation"
 done
 
-# Only the kernel is built for a machine without a system, and only as itself.
 none=$(. "$tools/lib/common.sh"; kernel_target amd64)
 for mode in "--freestanding build --target $none" "build --target $none"; do
-  # shellcheck disable=SC2086
   if CARGO_TARGET_DIR="$WS/cargo" "$tools/silica-cargo.sh" $mode >"$WS/results" 2>&1; then
     bad "built a program for $none"
   fi
@@ -36,7 +33,6 @@ if CARGO_TARGET_DIR="$WS/cargo" "$tools/silica-cargo.sh" --kernel build --target
 fi
 grep -q "not the kernel's" "$WS/results" || bad 'did not refuse a program'"'"'s target for the kernel'
 
-# Exercise host_hash with a small, isolated installation.
 OUTBASE=$WS/target
 source "$tools/lib/evidence.sh"
 rustc() { test "$*" = '+silica-native --print sysroot'; echo "$WS/compiler"; }
@@ -63,8 +59,6 @@ for file in "${files[@]}"; do
   before=$after
 done
 
-# C in a program is compiled for Silica by Silica's compiler, and what a build
-# script compiles for itself is not. Another compiler starts over.
 mkdir -p "$WS/bin" "$WS/system" "$WS/compiler/lib/rustlib/$triple/lib/self-contained" "$WS/target/llvm-silica/bin"
 echo 'channel = "1.0.0"' >"$WS/system/rust-toolchain.toml"
 printf '#!/bin/sh\necho %q\n' "$WS/compiler" >"$WS/bin/rustc"

@@ -1,27 +1,3 @@
-//! The desktop VM's window on a Wayland desktop (`boot.sh --desktop --gui`).
-//!
-//! QEMU draws the machine's screen headlessly (`-display egl-headless`, the
-//! GL path the GPU tests take, or no display without 3D) and serves it on a
-//! VNC socket in its run. This window shows that screen at the machine's own
-//! resolution and gives the machine the host's keyboard, as scancodes (QEMU's
-//! extended key events), and its pointer, as absolute positions for the USB
-//! tablet.
-//!
-//! QEMU's own GTK window is not used on Wayland desktops. Its GL output fails
-//! there on NVIDIA's driver: virglrenderer's sync thread makes GTK's GL
-//! contexts current off GTK's thread, so GTK's own draw fails with
-//! `EGL_BAD_ACCESS` and the window stays empty. Under XWayland the driver
-//! refuses QEMU's EGL window surface (`EGL_BAD_CONFIG`) and QEMU aborts.
-//!
-//! Wayland and RFB are spoken here directly, as `vmwindow` speaks X11: no
-//! client library. Frames go into two shared-memory buffers, and the
-//! compositor's frame callbacks pace presentation. File descriptors the
-//! compositor sends (keyboard maps) are never received, so the kernel closes
-//! them.
-//!
-//! `vmview <ready file> <vnc socket> <title>`: the ready file is the one
-//! `qemu.sh --ready` writes (QEMU's pid and monitor). Closing the window quits
-//! QEMU, as closing QEMU's own window does. Exits 0 when QEMU ends.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -37,9 +13,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// ---- Wayland wire ----------------------------------------------------------
-
-/// One argument of a Wayland request.
 enum Arg<'a> {
     U(u32),
     I(i32),
@@ -47,7 +20,6 @@ enum Arg<'a> {
     Fd(RawFd),
 }
 
-/// Requests waiting to go to the compositor, and the object ids.
 struct Wire {
     sock: UnixStream,
     out: Vec<u8>,
@@ -67,7 +39,6 @@ impl Wire {
         }
     }
 
-    /// A new object id: one the compositor gave back (`delete_id`) first.
     fn id(&mut self) -> u32 {
         self.free.pop().unwrap_or_else(|| {
             self.next += 1;
@@ -114,7 +85,6 @@ fn encode(out: &mut Vec<u8>, fds: &mut Vec<RawFd>, obj: u32, op: u16, args: &[Ar
     out[start + 4..start + 8].copy_from_slice(&((size << 16) | u32::from(op)).to_ne_bytes());
 }
 
-/// The arguments of one event, read in order.
 struct Args<'a>(&'a [u8]);
 
 impl Args<'_> {
@@ -128,7 +98,6 @@ impl Args<'_> {
     fn i(&mut self) -> i32 {
         self.u() as i32
     }
-    /// A `fixed` (24.8) value.
     fn f(&mut self) -> f64 {
         f64::from(self.i()) / 256.0
     }
@@ -142,7 +111,6 @@ impl Args<'_> {
     }
 }
 
-/// Splits whole messages off the front of `buf`: (object, opcode, arguments).
 fn next_message(buf: &[u8]) -> Option<(u32, u16, &[u8], usize)> {
     let obj = u32::from_ne_bytes(buf.get(0..4)?.try_into().ok()?);
     let word = u32::from_ne_bytes(buf.get(4..8)?.try_into().ok()?);
@@ -152,8 +120,6 @@ fn next_message(buf: &[u8]) -> Option<(u32, u16, &[u8], usize)> {
     }
     Some((obj, word as u16, &buf[8..size], size))
 }
-
-// ---- The window ------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Obj {
@@ -193,7 +159,6 @@ impl Rect {
     }
 }
 
-/// Adds `r` to a damage list, keeping the list short.
 fn add_damage(list: &mut Vec<Rect>, r: Rect) {
     if r.w == 0 || r.h == 0 {
         return;
@@ -209,11 +174,9 @@ fn add_damage(list: &mut Vec<Rect>, r: Rect) {
 struct Buf {
     id: u32,
     busy: bool,
-    /// What changed on the screen since this buffer last got it.
     stale: Vec<Rect>,
 }
 
-/// The screen as QEMU sent it: BGRX, 4 bytes a pixel, rows `w * 4` apart.
 struct Screen {
     w: u32,
     h: u32,
@@ -229,7 +192,6 @@ impl Screen {
         }
     }
 
-    /// Puts a raw rectangle in place; false if it does not fit.
     fn put(&mut self, r: Rect, data: &[u8]) -> bool {
         if r.x + r.w > self.w || r.y + r.h > self.h || data.len() != r.w as usize * r.h as usize * 4 {
             return false;
@@ -242,7 +204,6 @@ impl Screen {
         true
     }
 
-    /// Copies the rectangle at (`sx`, `sy`) to `r` (RFB CopyRect).
     fn copy(&mut self, r: Rect, sx: u32, sy: u32) -> bool {
         if r.x + r.w > self.w || r.y + r.h > self.h || sx + r.w > self.w || sy + r.h > self.h {
             return false;
@@ -284,8 +245,6 @@ struct View {
     seat_version: u32,
     pointer: Option<u32>,
     keyboard: Option<u32>,
-    /// The surface the pointer shows, its shape (buffer, hotspot), and the
-    /// serial of the pointer's entering the window, which shows it.
     cursor_surface: u32,
     cursor: Option<(u32, i32, i32)>,
     enter_serial: Option<u32>,
@@ -294,14 +253,11 @@ struct View {
     monitor: PathBuf,
 }
 
-/// Pointer and keyboard state, and what it sends QEMU.
 #[derive(Default)]
 struct Input {
     x: u16,
     y: u16,
     buttons: u8,
-    /// Scrolling seen in this pointer frame: continuous, and in 120ths of a
-    /// wheel step; and the steps not yet sent.
     scroll: [f64; 2],
     scroll120: [i32; 2],
     stepped: [bool; 2],
@@ -324,7 +280,6 @@ impl View {
         id
     }
 
-    /// Binds a global the compositor announced, at most at `max` version.
     fn bind(&mut self, iface: &str, max: u32, kind: Obj) -> Option<(u32, u32)> {
         let (name, version) = self
             .globals
@@ -340,9 +295,6 @@ impl View {
         Some((id, version))
     }
 
-    /// Shared memory for two buffers of the screen's size, made anew when the
-    /// size changes. The file is unlinked at once: the compositor and this
-    /// process hold it through descriptors only.
     fn make_buffers(&mut self) -> io::Result<()> {
         for b in std::mem::take(&mut self.bufs) {
             self.send(b.id, 0, &[]);
@@ -368,7 +320,6 @@ impl View {
         );
         for i in 0..2 {
             let id = self.new_obj(Obj::Buffer(i));
-            // wl_shm_pool.create_buffer: XRGB8888 (format 1).
             self.send(
                 self.pool,
                 0,
@@ -388,15 +339,12 @@ impl View {
                 stale: vec![all],
             });
         }
-        // The window is the machine's screen: exactly its size.
         self.send(self.toplevel, 7, &[Arg::I(w as i32), Arg::I(h as i32)]);
         self.send(self.toplevel, 8, &[Arg::I(w as i32), Arg::I(h as i32)]);
         self.file = Some(file);
         self.wl.flush()
     }
 
-    /// A new shape for the pointer, from the machine. Each shape gets memory
-    /// of its own, which the compositor holds once the buffer exists.
     fn set_cursor(&mut self, hx: u32, hy: u32, w: u32, h: u32, argb: &[u8]) -> io::Result<()> {
         let old = self.cursor.take();
         if w > 0 && h > 0 {
@@ -414,7 +362,6 @@ impl View {
                 &[Arg::U(pool), Arg::Fd(file.as_raw_fd()), Arg::I(argb.len() as i32)],
             );
             let buf = self.new_obj(Obj::Other);
-            // wl_shm_pool.create_buffer: ARGB8888 (format 0); then the pool goes.
             self.send(
                 pool,
                 0,
@@ -433,7 +380,6 @@ impl View {
             self.send(surface, 9, &[Arg::I(0), Arg::I(0), Arg::I(w as i32), Arg::I(h as i32)]);
             self.send(surface, 6, &[]);
             self.cursor = Some((buf, hx as i32, hy as i32));
-            // The descriptor goes with this flush, before the file closes.
             self.wl.flush()?;
         }
         if let Some((buf, _, _)) = old {
@@ -445,8 +391,6 @@ impl View {
         }
     }
 
-    /// Shows the machine's pointer shape while the pointer is in the window
-    /// (no shape: the machine hides its pointer).
     fn show_cursor(&mut self, pointer: u32) -> io::Result<()> {
         let Some(serial) = self.enter_serial else {
             return self.wl.flush();
@@ -459,9 +403,6 @@ impl View {
         self.wl.flush()
     }
 
-    /// Shows what changed, if the compositor is ready for a frame and a
-    /// buffer is free; otherwise the next frame callback or buffer release
-    /// shows it.
     fn present(&mut self) -> io::Result<()> {
         if !self.configured || self.frame_pending || self.damage.is_empty() {
             return Ok(());
@@ -513,7 +454,6 @@ impl View {
         self.wl.flush()
     }
 
-    /// One event from the compositor. `Err` ends the window.
     fn event(&mut self, obj: u32, op: u16, mut a: Args) -> Result<(), String> {
         if obj == 1 {
             match op {
@@ -608,7 +548,6 @@ impl View {
         };
         let p = &mut self.input;
         match op {
-            // enter: the pointer takes the machine's shape.
             0 => {
                 let serial = a.u();
                 let _surface = a.u();
@@ -636,14 +575,12 @@ impl View {
                 }
                 send_pointer(&self.vnc, p.buttons, p.x, p.y)?;
             }
-            // axis: continuous scrolling (touchpads).
             4 => {
                 let (_time, axis, value) = (a.u(), a.u() as usize, a.f());
                 if axis < 2 {
                     p.scroll[axis] += value;
                 }
             }
-            // frame: the steps of this frame go out.
             5 => {
                 for axis in 0..2 {
                     let steps = if p.stepped[axis] {
@@ -669,7 +606,6 @@ impl View {
                     p.stepped[axis] = false;
                 }
             }
-            // axis_discrete (seat versions 5 to 7): whole wheel steps.
             8 if self.seat_version < 8 => {
                 let (axis, steps) = (a.u() as usize, a.i());
                 if axis < 2 {
@@ -677,7 +613,6 @@ impl View {
                     p.stepped[axis] = true;
                 }
             }
-            // axis_value120 (version 8): wheel steps in 120ths.
             9 => {
                 let (axis, v) = (a.u() as usize, a.i());
                 if axis < 2 {
@@ -692,7 +627,6 @@ impl View {
 
     fn keyboard_event(&mut self, op: u16, mut a: Args) {
         match op {
-            // leave: the keys held go up, so none stays down in the machine.
             2 => {
                 for key in std::mem::take(&mut self.input.keys) {
                     let _ = send_key(&self.vnc, key, false);
@@ -715,21 +649,18 @@ impl View {
     }
 }
 
-/// Continuous scroll distance (in surface units) that makes one wheel step.
 const CONTINUOUS_STEP: f64 = 15.0;
 
 fn button_bit(button: u32) -> Option<u8> {
     Some(match button {
-        0x110 => 0x01, // BTN_LEFT
-        0x112 => 0x02, // BTN_MIDDLE
-        0x111 => 0x04, // BTN_RIGHT
-        0x113 => 0x80, // BTN_SIDE
+        0x110 => 0x01,
+        0x112 => 0x02,
+        0x111 => 0x04,
+        0x113 => 0x80,
         _ => return None,
     })
 }
 
-/// QEMU's key number (the PC scancode; 0x80 set for 0xE0-prefixed codes) of
-/// a Linux input key code, as the host's compositor reports keys.
 fn scancode(key: u32) -> Option<u32> {
     Some(match key {
         1..=83 => key,
@@ -795,8 +726,6 @@ fn scancode(key: u32) -> Option<u32> {
     })
 }
 
-// ---- RFB (QEMU's VNC server) ------------------------------------------------
-
 fn send_pointer(vnc: &Mutex<UnixStream>, buttons: u8, x: u16, y: u16) -> io::Result<()> {
     let mut m = [5u8, buttons, 0, 0, 0, 0];
     m[2..4].copy_from_slice(&x.to_be_bytes());
@@ -804,8 +733,6 @@ fn send_pointer(vnc: &Mutex<UnixStream>, buttons: u8, x: u16, y: u16) -> io::Res
     lock(vnc).write_all(&m)
 }
 
-/// QEMU's extended key event: the scancode alone, no keysym, so the machine
-/// applies its own keyboard layout.
 fn send_key(vnc: &Mutex<UnixStream>, key: u32, down: bool) -> io::Result<()> {
     let Some(code) = scancode(key) else { return Ok(()) };
     let mut m = [255u8, 0, 0, u8::from(down), 0, 0, 0, 0, 0, 0, 0, 0];
@@ -844,9 +771,6 @@ fn read_u32<R: Read>(r: &mut R) -> io::Result<u32> {
     Ok(u32::from_be_bytes(b))
 }
 
-/// RFB 3.8 without authentication (the socket is in the run's private
-/// directory), then the pixel format and encodings this window takes.
-/// Returns the screen's size.
 fn rfb_handshake<S: Read + Write>(s: &mut S) -> io::Result<(u32, u32)> {
     let version = read_n(s, 12)?;
     if !version.starts_with(b"RFB 003.") {
@@ -869,17 +793,12 @@ fn rfb_handshake<S: Read + Write>(s: &mut S) -> io::Result<(u32, u32)> {
     if read_u32(s)? != 0 {
         return Err(io::Error::other("VNC security handshake failed"));
     }
-    s.write_all(&[1])?; // shared
+    s.write_all(&[1])?;
     let (w, h) = (read_u16(s)?, read_u16(s)?);
     let _format = read_n(s, 16)?;
     let name_len = read_u32(s)? as usize;
     let _name = read_n(s, name_len.min(4096))?;
-    // 32 bits a pixel, little-endian, red at bit 16: BGRX in memory, which is
-    // Wayland's XRGB8888.
     s.write_all(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])?;
-    // Raw, CopyRect, DesktopSize (-223), QEMU extended key events (-258), and
-    // the pointer's shape (Cursor, -239): the machine's pointer is a plane of
-    // its own, not in the screen's pixels, and is drawn as the host's pointer.
     let encodings: [i32; 5] = [0, 1, -223, -258, -239];
     let mut m = vec![2u8, 0];
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
@@ -894,12 +813,9 @@ enum Update {
     Raw(Rect, Vec<u8>),
     Copy(Rect, u32, u32),
     Size(u32, u32),
-    /// The machine's pointer: hotspot, size, premultiplied ARGB8888.
     Cursor(u32, u32, u32, u32, Vec<u8>),
 }
 
-/// The RFB cursor (pixels in this window's BGRX format, and a bitmask of
-/// those shown, rows padded to bytes) as premultiplied ARGB8888.
 fn cursor_argb(w: u32, h: u32, px: &[u8], mask: &[u8]) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
     let row = w.div_ceil(8);
@@ -916,7 +832,6 @@ fn cursor_argb(w: u32, h: u32, px: &[u8], mask: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Reads one server message; `Ok(None)` for those that change nothing shown.
 fn read_message<R: Read>(r: &mut R) -> io::Result<Option<Vec<Update>>> {
     match read_u8(r)? {
         0 => {
@@ -973,7 +888,6 @@ fn read_message<R: Read>(r: &mut R) -> io::Result<Option<Vec<Update>>> {
     }
 }
 
-/// QEMU's screen updates, for as long as QEMU runs.
 fn vnc_loop(mut rd: BufReader<UnixStream>, view: Arc<Mutex<View>>) -> io::Result<()> {
     let vnc = lock(&view).vnc.clone();
     let (w, h) = {
@@ -1013,8 +927,6 @@ fn vnc_loop(mut rd: BufReader<UnixStream>, view: Arc<Mutex<View>>) -> io::Result
     }
 }
 
-// ---- QEMU ------------------------------------------------------------------
-
 fn parse_ready_file(path: &Path) -> Option<(u32, PathBuf)> {
     let text = fs::read_to_string(path).ok()?;
     let mut pid = None;
@@ -1047,7 +959,6 @@ fn wayland_socket() -> Result<UnixStream, String> {
     UnixStream::connect(&path).map_err(|e| format!("cannot reach the Wayland compositor at {}: {e}", path.display()))
 }
 
-/// Reads compositor events and handles them until `done` says so.
 fn pump(
     view: &Mutex<View>,
     rd: &mut UnixStream,
@@ -1064,8 +975,6 @@ fn pump(
         if done(&lock(view)) {
             return Ok(());
         }
-        // A plain read: descriptors the compositor attaches are not taken,
-        // and the kernel closes them.
         let n = rd
             .read(&mut chunk)
             .map_err(|e| format!("the compositor's connection: {e}"))?;
@@ -1136,7 +1045,6 @@ fn run() -> Result<(), String> {
     let mut buf = Vec::new();
     {
         let mut v = lock(&view);
-        // wl_display.get_registry, then a sync to learn every global.
         v.registry = v.new_obj(Obj::Registry);
         let registry = v.registry;
         v.send(1, 1, &[Arg::U(registry)]);
@@ -1174,7 +1082,6 @@ fn run() -> Result<(), String> {
         v.send(xdg_surface, 1, &[Arg::U(toplevel)]);
         v.send(toplevel, 2, &[Arg::S(title)]);
         v.send(toplevel, 3, &[Arg::S("silica-vm")]);
-        // The compositor's own title bar and frame, where it draws them.
         if let Some((mgr, _)) = v.bind("zxdg_decoration_manager_v1", 1, Obj::Other) {
             let deco = v.new_obj(Obj::Other);
             v.send(mgr, 1, &[Arg::U(deco), Arg::U(toplevel)]);
@@ -1187,7 +1094,6 @@ fn run() -> Result<(), String> {
     let screen_view = view.clone();
     thread::spawn(move || {
         let why = vnc_loop(vnc_rd, screen_view);
-        // QEMU closing its screen is QEMU ending: the window goes with it.
         match why {
             Err(e) if e.kind() != io::ErrorKind::UnexpectedEof && e.kind() != io::ErrorKind::ConnectionReset => {
                 eprintln!("vmview: QEMU's screen: {e}");
@@ -1218,7 +1124,6 @@ mod tests {
     fn requests_are_encoded_with_padded_strings() {
         let (mut out, mut fds) = (Vec::new(), Vec::new());
         encode(&mut out, &mut fds, 7, 2, &[Arg::S("Silica"), Arg::U(5), Arg::Fd(9)]);
-        // 8 header + 4 length + "Silica\0" padded to 8 + 4.
         assert_eq!(out.len(), 24);
         assert_eq!(u32::from_ne_bytes(out[0..4].try_into().unwrap()), 7);
         assert_eq!(u32::from_ne_bytes(out[4..8].try_into().unwrap()), (24 << 16) | 2);
@@ -1239,14 +1144,14 @@ mod tests {
 
     #[test]
     fn keys_become_pc_scancodes() {
-        assert_eq!(scancode(30), Some(0x1e)); // A
-        assert_eq!(scancode(28), Some(0x1c)); // Enter
-        assert_eq!(scancode(96), Some(0x9c)); // keypad Enter
-        assert_eq!(scancode(97), Some(0x9d)); // right Ctrl
-        assert_eq!(scancode(100), Some(0xb8)); // right Alt
-        assert_eq!(scancode(103), Some(0xc8)); // Up
-        assert_eq!(scancode(111), Some(0xd3)); // Delete
-        assert_eq!(scancode(125), Some(0xdb)); // left Meta
+        assert_eq!(scancode(30), Some(0x1e));
+        assert_eq!(scancode(28), Some(0x1c));
+        assert_eq!(scancode(96), Some(0x9c));
+        assert_eq!(scancode(97), Some(0x9d));
+        assert_eq!(scancode(100), Some(0xb8));
+        assert_eq!(scancode(103), Some(0xc8));
+        assert_eq!(scancode(111), Some(0xd3));
+        assert_eq!(scancode(125), Some(0xdb));
         assert_eq!(scancode(84), None);
         assert_eq!(scancode(0), None);
     }
@@ -1257,10 +1162,10 @@ mod tests {
         for (i, p) in s.px.chunks_mut(4).enumerate() {
             p[0] = i as u8;
         }
-        assert!(s.copy(Rect { x: 0, y: 1, w: 4, h: 3 }, 0, 0)); // scroll down
+        assert!(s.copy(Rect { x: 0, y: 1, w: 4, h: 3 }, 0, 0));
         let col: Vec<u8> = (0..4).map(|y| s.px[y * 16]).collect();
         assert_eq!(col, vec![0, 0, 4, 8]);
-        assert!(s.copy(Rect { x: 0, y: 0, w: 4, h: 3 }, 0, 1)); // and back up
+        assert!(s.copy(Rect { x: 0, y: 0, w: 4, h: 3 }, 0, 1));
         let col: Vec<u8> = (0..4).map(|y| s.px[y * 16]).collect();
         assert_eq!(col, vec![0, 4, 8, 8]);
         assert!(!s.copy(Rect { x: 2, y: 0, w: 4, h: 1 }, 0, 0), "outside the screen");
@@ -1288,11 +1193,8 @@ mod tests {
     #[test]
     fn rfb_update_messages_parse() {
         let mut m = vec![0u8, 0, 0, 3];
-        // raw 1x1 at (2, 3)
         m.extend_from_slice(&[0, 2, 0, 3, 0, 1, 0, 1, 0, 0, 0, 0, 9, 8, 7, 0]);
-        // copy 1x1 at (0, 0) from (2, 3)
         m.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 2, 0, 3]);
-        // new size 800x600
         m.extend_from_slice(&[0, 0, 0, 0, 3, 32, 2, 88]);
         m.extend_from_slice(&(-223i32).to_be_bytes());
         let u = read_message(&mut &m[..]).unwrap().unwrap();
@@ -1310,7 +1212,6 @@ mod tests {
     #[test]
     fn the_pointer_shape_keeps_only_its_masked_pixels() {
         let mut m = vec![0u8, 0, 0, 1];
-        // a 2x1 cursor, hotspot (1, 0): one pixel shown (mask 0b1000_0000)
         m.extend_from_slice(&[0, 1, 0, 0, 0, 2, 0, 1]);
         m.extend_from_slice(&(-239i32).to_be_bytes());
         m.extend_from_slice(&[10, 20, 30, 0, 40, 50, 60, 0, 0x80]);

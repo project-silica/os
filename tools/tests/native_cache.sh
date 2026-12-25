@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Simulate Cargo retaining a successful link. A changed installed libc with
-# the same timestamp must invalidate just the matching architecture.
 set -euo pipefail
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 tmp=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/native-cache.XXXXXX")

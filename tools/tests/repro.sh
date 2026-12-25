@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/repro.sh (component A10; spec/SPEC.md
-# section 6.2): the kernel, the loader and the disk
-# image are built twice in different directories (copies of the checkouts, own
-# caches, original untouched, uncommitted work included, ignored files not),
-# and the tool fails with the first differing artifact unless every artifact
-# is byte-identical. Also checks that build_loader makes the PE header
-# deterministic without losing the caller's flags.
-#
-# Runs a private copy of the tool suite in a disposable fake workshop whose
-# lib/build.sh is replaced by fakes that record where they ran and write
-# artifacts that differ on request. Nothing real is built. One "ERROR:" line
-# per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -29,17 +17,12 @@ echo "fn main() {}" >"$K/kernel/src/main.rs"; echo "target/" >"$K/.gitignore"
 echo "ignored build output" >"$K/target/junk.bin"
 echo "fn tool() {}" >"$OS/tool.rs"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
-# idl and system: every build copies them (the os workspace names their crates).
 mkdir -p "$WS/idl" "$WS/system"; echo service >"$WS/system/input"; echo protocol >"$WS/idl/input"
 for r in "$K" "$OS" "$WS/idl" "$WS/system"; do
   (cd "$r" && git init -q . && git add -A && git commit -qm fake) || { echo "ERROR: repro-test: cannot create the fake repositories"; exit 2; }
 done
 printf '#!/bin/sh\necho /fake/sysroot\n' >"$FX/bin/rustc"; chmod +x "$FX/bin/rustc"
 
-# Fakes: every build records "<what> <n> kernel=<dir> os=<dir> cache=<dir> flags=<RUSTFLAGS>" and writes an
-# artifact whose content is the same for every run, except as told by FAKE_DIFF (a space separated list of
-# kernel, loader, image: that artifact embeds the directory it was built in) and FAKE_FAIL (<stage>:<n>:
-# that stage fails in build number n, stage kernel, loader or image).
 cat >"$OS/tools/lib/build.sh" <<'EOF2'
 art_dir() { local d; d=$(cache_of kernel)/artifacts/$1; mkdir -p "$d"; echo "$d"; }
 fake_build() { # fake_build <stage> <log> <file> <content-extra>
@@ -69,7 +52,7 @@ EOF2
 
 ORIG_STATUS=$(cd "$K" && git status --porcelain --ignored; cd "$OS" && git status --porcelain --ignored)
 
-run() { # run <args...>: repro.sh in the fake workshop; output in $OUT, status in $RC
+run() {
   : >"$CALLS"
   OUT=$(cd "$FX" && env -i PATH="$FX/bin:${PATH:-/usr/bin:/bin}" HOME="$FX/home" TMPDIR="$FX" SILICA_WS="$WS" FAKE_FX="$FX" \
     "${ENVX[@]+"${ENVX[@]}"}" bash "$OS/tools/repro.sh" "$@" 2>&1)
@@ -77,12 +60,11 @@ run() { # run <args...>: repro.sh in the fake workshop; output in $OUT, status i
 }
 ENVX=()
 errs() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-field() { # field <stage> <n> <name>: value recorded for that build
+field() {
   if [ "$3" = flags ]; then grep "^$1 $2 " "$CALLS" | sed -n 's/^.* flags=//p'; return; fi
   grep "^$1 $2 " "$CALLS" | sed -n "s/^.* $3=\([^ ]*\).*/\1/p"
 }
 
-# ---- 1. identical builds -----------------------------------------------------
 run
 [ $RC = 0 ] || bad "reproducible: exit $RC, want 0: $OUT"
 [ "$(errs)" = 0 ] || bad "reproducible: unexpected ERROR: $OUT"
@@ -97,7 +79,6 @@ for s in kernel loader image; do
   [ "$(grep -c "^$s " "$CALLS")" = 2 ] || bad "reproducible: $s built $(grep -c "^$s " "$CALLS") times, want 2"
 done
 
-# ---- 2. the two builds run in different directories, never in the original ---------
 for s in kernel loader image; do
   k1=$(field $s 1 kernel); k2=$(field $s 2 kernel)
   o1=$(field $s 1 os); o2=$(field $s 2 os)
@@ -117,7 +98,6 @@ done
 AFTER_STATUS=$(cd "$K" && git status --porcelain --ignored; cd "$OS" && git status --porcelain --ignored)
 [ "$AFTER_STATUS" = "$ORIG_STATUS" ] || bad "the original checkouts were changed: $AFTER_STATUS"
 
-# ---- 3. the copies hold the working tree: uncommitted edits yes, ignored files no ---
 echo "fn main() { edited(); }" >"$K/kernel/src/main.rs"; echo "fn untracked() {}" >"$K/kernel/src/new.rs"
 : >"$FX/seen.log"
 run
@@ -127,8 +107,6 @@ grep -q '^new.rs$' "$FX/seen.log" || bad "the build did not see an untracked, no
 grep -q 'junk.bin' "$FX/seen.log" && bad "an ignored file (target/junk.bin) was copied into the build directory"
 (cd "$K" && git checkout -q -- kernel/src/main.rs && rm -f kernel/src/new.rs)
 
-# ---- 4. what is compared is what ships: the build gets no flags of its own -----------
-# (lib/rustc.sh keeps the paths out of every image; tests/rustc_paths.sh.)
 run
 for s in kernel loader image; do
   for n in 1 2; do
@@ -136,8 +114,7 @@ for s in kernel loader image; do
   done
 done
 
-# ---- 5. a differing artifact: exit 1, one ERROR naming the first one ----------------------
-expect_diff() { # expect_diff <case> <FAKE_DIFF> <artifact that must be named> <artifacts that must not be named>
+expect_diff() {
   local c=$1 want=$3 a
   ENVX=(FAKE_DIFF="$2"); run "${@:5}"; ENVX=()
   [ $RC = 1 ] || bad "$c: exit $RC, want 1: $OUT"
@@ -160,11 +137,9 @@ run --system
 [ $RC = 2 ] && [ ! -s "$CALLS" ] || bad "a missing checkout did not stop the check before building"
 mv "$FX/system.away" "$WS/system" || exit 2
 expect_diff "only-system-differs" "system" "system.img" "kernel.elf BOOTX64.EFI disk.img" --system
-# The pass and the failure leave no stale copies of an earlier failure.
 run
 [ $RC = 0 ] && [ ! -e "$WS/target/logs/repro/kernel.elf" ] || bad "a later passing run keeps the earlier failure's artifacts"
 
-# ---- 6. a build that fails: exit 1, one ERROR naming build and stage ----------------------
 for spec in kernel:1 kernel:2 loader:1 loader:2 image:1 image:2; do
   st=${spec%:*}; n=${spec#*:}
   ENVX=(FAKE_FAIL="$spec"); run; ENVX=()
@@ -179,20 +154,13 @@ done
 ENVX=(FAKE_NOFILE="kernel:2"); run; ENVX=()
 [ $RC = 1 ] && [ "$(errs)" = 1 ] && grep -q 'kernel.elf' <<<"$OUT" || bad "missing artifact: want exit 1 and one ERROR naming kernel.elf, got exit $RC: $OUT"
 
-# ---- 7. usage errors: exit 2, one ERROR line, nothing built ---------------------------------
 for args in "--bogus" "extra"; do
-  # shellcheck disable=SC2086
   run $args
   [ $RC = 2 ] || bad "usage '$args': exit $RC, want 2: $OUT"
   grep -q '^ERROR: repro: ' <<<"$OUT" || bad "usage '$args': no ERROR: repro: line: $OUT"
   [ ! -s "$CALLS" ] || bad "usage '$args': something was built"
 done
 
-# ---- 9. build_loader: reproducible PE header, caller's flags kept; `harness` in test images only ----
-# The workspace the probe's cargo describes: boot-uefi and kernel define a
-# `harness` feature, another package does not. A test image's loader is built
-# with boot-uefi's (and no other package's); a server image's
-# (IMAGE_PROFILE=server) with none, in a target directory of its own.
 cp "$SRC/lib/build.sh" "$OS/tools/lib/build.sh"
 cat >"$OS/tools/probe-loader.sh" <<'EOF2'
 #!/usr/bin/env bash
@@ -215,7 +183,6 @@ for mode in none caller server; do
   grep -q -- '-C link-arg=/debug:none' <<<"$rf" || bad "build_loader ($mode): no /debug:none in RUSTFLAGS: $PL"
   grep -q -- '-C link-arg=/timestamp:' <<<"$rf" || bad "build_loader ($mode): no fixed /timestamp in RUSTFLAGS: $PL"
   grep -q 'ARG boot-uefi' <<<"$PL" || bad "build_loader ($mode): cargo was not asked for boot-uefi: $PL"
-  # A loader without keys boots nothing: every build is given them.
   grep -qx 'ENV SILICA_BOOT_KEYS=/the/boot.keys' <<<"$PL" || bad "build_loader ($mode): not built with the boot keys: $PL"
   after=$(printf '%s\n' "$PL" | sed -n 's/^BEFORE=\([0-9]*\) AFTER=\([0-9]*\).*/\1 \2/p')
   [ "${after% *}" = "${after#* }" ] && [ -n "$after" ] || bad "build_loader ($mode): the caller's CARGO_ENV changed ($after)"

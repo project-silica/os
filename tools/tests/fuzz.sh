@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/fuzz.sh (component A07; spec/SPEC.md
-# section 6.2): target discovery, time-boxed runs, reproducers kept under
-# target/fuzz/, replay of stored reproducers, coverage report, the hard time
-# limit, build failures, usage errors, and `test.sh --deep` calling it.
-#
-# Runs a private copy of the tool suite in a disposable fake workshop. The
-# libFuzzer side is faked: a `cargo-fuzz` whose `build` writes a stand-in fuzz
-# binary that prints libFuzzer-style progress lines, writes a reproducer on
-# demand, hangs on demand or replays a file; `rustc` and `cargo` are shims. The
-# real libFuzzer needs the vendored libfuzzer-sys crate. One "ERROR:" line per
-# failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -32,6 +21,7 @@ cat >"$BIN/rustc" <<'EOF'
 case "$*" in
   *-vV*) printf 'rustc 1.0.0\nhost: aarch64-unknown-linux-gnu\n' ;;
   *"--print sysroot"*) echo "$FAKE_FX/sysroot" ;;
+  *rules.rs*) while [ "$1" != -o ]; do shift; done; printf "#!/bin/bash\n" >"$2"; chmod +x "$2" ;;
 esac
 EOF
 cat >"$BIN/cargo" <<'EOF'
@@ -40,8 +30,6 @@ printf '%s\n' "$*" >>"$FAKE_FX/cargo.argv"
 exit 0
 EOF
 
-# The fake cargo-fuzz: `build` records its arguments and the CARGO it was given
-# and writes the stand-in fuzz binary at <target-dir>/<triple>/release/<name>.
 cat >"$BIN/cargo-fuzz" <<'EOF'
 #!/bin/bash
 sub=$1; shift
@@ -63,8 +51,6 @@ mkdir -p "$tdir/$triple/release"
 cp "$FAKE_FX/fuzzbin" "$tdir/$triple/release/$name"
 chmod +x "$tdir/$triple/release/$name"
 EOF
-# The stand-in fuzz binary: libFuzzer's command line (corpus directories or
-# files, then -flags). A file argument is a replay.
 cat >"$FX/fuzzbin" <<'EOF'
 #!/bin/bash
 name=$(basename "$0")
@@ -115,14 +101,14 @@ exit 0
 EOF
 chmod +x "$BIN"/* "$FX/fuzzbin"
 
-mk_crate() { # mk_crate <repo dir> <crate rel path or .> <libfuzzer-sys|none> <target names...>
+mk_crate() {
   local d=$1/$2/fuzz r=$1 c=$2; shift 3
   [ "$c" = . ] && d=$r/fuzz
   mkdir -p "$d/fuzz_targets"
   printf '[package]\nname = "x-fuzz"\nversion = "0.0.0"\n[dependencies]\n%s\n' "$([ "$LIBF" = none ] || echo 'libfuzzer-sys = "0.4"')" >"$d/Cargo.toml"
   local t; for t in "$@"; do echo "fn main() {}" >"$d/fuzz_targets/$t.rs"; seed "$d" "$t"; done
 }
-seed() { # seed <fuzz dir> <target>: one committed seed and its floor (5 edges)
+seed() {
   mkdir -p "$1/corpus/$2"; echo "seed $2" >"$1/corpus/$2/seed-$2"
   [ -f "$1/coverage-floor.tsv" ] || printf 'target\tedges\n' >"$1/coverage-floor.tsv"
   printf '%s\t5\n' "$2" >>"$1/coverage-floor.tsv"
@@ -130,8 +116,6 @@ seed() { # seed <fuzz dir> <target>: one committed seed and its floor (5 edges)
 LIBF=yes mk_crate "$K" kernel-core x ok_parse crash_decode hang_loop buildfail_x
 LIBF=none mk_crate "$K" bad x plain
 LIBF=yes mk_crate "$OS" . x ok_root
-# Never targets: a vendored crate, a build directory, and a helper module
-# beside explicit [[bin]] entries.
 mkdir -p "$K/vendor/dep/fuzz/fuzz_targets" "$K/target/fuzz/fuzz_targets" "$K/withbin/fuzz/fuzz_targets"
 for d in "$K/vendor/dep/fuzz" "$K/target/fuzz"; do
   printf '[dependencies]\nlibfuzzer-sys = "0.4"\n' >"$d/Cargo.toml"; echo "fn main() {}" >"$d/fuzz_targets/ghost.rs"
@@ -141,7 +125,6 @@ echo "fn main() {}" >"$K/withbin/fuzz/fuzz_targets/declared.rs"
 echo "pub fn helper() {}" >"$K/withbin/fuzz/fuzz_targets/common.rs"
 seed "$K/withbin/fuzz" declared
 
-# run <args...>: fuzz.sh in the fake workshop; output in $OUT, status in $RC, seconds in $SECS.
 ENVX=()
 run() {
   local t0=$SECONDS
@@ -149,7 +132,7 @@ run() {
     FAKE_FX="$FX" "${ENVX[@]+"${ENVX[@]}"}" bash "$OS/tools/fuzz.sh" "$@" 2>&1)
   RC=$?; SECS=$((SECONDS - t0))
 }
-run_test() { # run_test <args...>: test.sh in the fake workshop
+run_test() {
   local t0=$SECONDS
   OUT=$(cd "$FX" && env -i PATH="$BIN:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     FAKE_FX="$FX" "${ENVX[@]+"${ENVX[@]}"}" bash "$OS/tools/test.sh" "$@" 2>&1)
@@ -158,7 +141,7 @@ run_test() { # run_test <args...>: test.sh in the fake workshop
 has_file() { local f; for f; do [ ! -f "$f" ] || return 0; done; return 1; }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 has() { grep -qE -- "$1" <<<"$OUT"; }
-expect() { # expect <name> <rc> <ERROR lines>
+expect() {
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 600))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 600))"
 }
@@ -167,20 +150,17 @@ OKID='kernel/kernel-core::ok_parse'
 CRID='kernel/kernel-core::crash_decode'
 tree() { (cd "$WS" && find kernel os -type f -printf '%p %s\n' | sort); }
 
-# ---- 1. discovery -------------------------------------------------------------
 run --list
 expect "list" 0 0
 want=$'kernel/bad::plain\nkernel/kernel-core::buildfail_x\nkernel/kernel-core::crash_decode\nkernel/kernel-core::hang_loop\nkernel/kernel-core::ok_parse\nkernel/withbin::declared\nos::ok_root'
 [ "$OUT" = "$want" ] || bad "list: wrong targets (vendor, target, and undeclared helpers must be ignored): $OUT"
 run --list --repo os
 [ "$OUT" = "os::ok_root" ] || bad "list --repo os: $OUT"
-# Sharding partitions discovered targets deterministically with zero overlap and zero drops.
 run --list --shard 1/2; s1=$OUT
 run --list --shard 2/2; s2=$OUT
 [ "$(printf '%s\n%s\n' "$s1" "$s2" | LC_ALL=C sort)" = "$want" ] || bad "shard 1/2 + 2/2 union mismatch: s1=$s1 s2=$s2"
 [ -z "$(comm -12 <(printf '%s\n' "$s1" | LC_ALL=C sort) <(printf '%s\n' "$s2" | LC_ALL=C sort))" ] || bad "shard 1/2 and 2/2 overlap"
 
-# ---- 2. a clean run -------------------------------------------------------------
 before=$(tree)
 run --target "$OKID" --time 5
 expect "clean run" 0 0
@@ -201,7 +181,6 @@ else bad "cargo-fuzz was not given an executable CARGO wrapper (got '$w')"; fi
 [ -f "$F/coverage.tsv" ] && grep -qP "^$OKID\t9\t12\t3\t4096\tok$" "$F/coverage.tsv" || bad "coverage.tsv has no row for the run: $(cat "$F/coverage.tsv" 2>/dev/null)"
 run --report
 has "^$OKID"$'\t'"9"$'\t'"12" || bad "--report does not print the coverage table: $OUT"
-# the corpus persists; a checked-in seed corpus is read
 mkdir -p "$K/kernel-core/fuzz/corpus/ok_parse"; echo seed >"$K/kernel-core/fuzz/corpus/ok_parse/seed1"
 : >"$RUNS"
 run --target ok_parse --time 5 --unit-timeout 7
@@ -211,15 +190,12 @@ grep -q -- "-timeout=7" "$RUNS" || bad "--unit-timeout is not passed: $(cat "$RU
 has_file "$F"/kernel/*ok_parse/corpus/new-* || bad "the corpus was not kept between runs"
 rm -f "$K/kernel-core/fuzz/corpus/ok_parse/seed1"
 
-# ---- 2b. the coverage floor ------------------------------------------------------
 FL=$K/kernel-core/fuzz/coverage-floor.tsv; cp "$FL" "$FX/floor.orig"
 sed -i 's/^ok_parse\t5$/ok_parse\t50/' "$FL"; : >"$RUNS"
 run --target ok_parse --time 5
 expect "coverage drop" 1 1
 has "^ERROR: fuzz: $OKID: coverage dropped: the committed seeds reach 5 edges, the floor is 50" || bad "coverage drop: wrong ERROR line: $OUT"
 grep -q -- '-max_total_time' "$RUNS" && bad "coverage drop: the fuzzer ran anyway: $(cat "$RUNS")"
-# --save under the floor fuzzes to win it back, keeps what it found, and fails
-# without lowering the floor when the seeds still fall short
 : >"$RUNS"
 run --target ok_parse --time 5 --save
 expect "save under the floor" 1 1
@@ -234,7 +210,6 @@ for f in "/^ok_parse\t/d" 's/^ok_parse\t50$/ok_parse\t0/'; do
   expect "no floor ($f)" 1 1
   has "^ERROR: fuzz: $OKID: no coverage floor: .*coverage-floor.tsv has no non-zero row for ok_parse" || bad "no floor ($f): wrong ERROR line: $OUT"
 done
-# --save keeps what the run found in the checkout and raises the floor to match
 cp "$FX/floor.orig" "$FL"; sed -i '/^ok_parse\t/d' "$FL"
 run --target ok_parse --time 5 --save
 expect "save" 0 0
@@ -251,7 +226,6 @@ has "floor=$((4 + n)) seeds=$((4 + n)) " || bad "after save: the new floor is no
 cp "$FX/floor.orig" "$FL"; rm -rf "$K/kernel-core/fuzz/corpus/ok_parse"; seed_dir=$K/kernel-core/fuzz/corpus/ok_parse
 mkdir -p "$seed_dir"; echo "seed ok_parse" >"$seed_dir/seed-ok_parse"
 
-# ---- 3. a crash: reproducer kept, replayed, retired once fixed -------------------
 : >"$RUNS"
 run --target "$CRID" --time 5
 expect "crash" 1 1
@@ -272,7 +246,6 @@ expect "fixed crash" 0 0
 has_file "$F"/kernel/*crash_decode/corpus/regress-crash-deadbeef || bad "fixed crash: the reproducer did not become a corpus regression input"
 rm -f "$FX/fixed"
 
-# ---- 4. hard time limit, build failure, invalid crate ----------------------------
 ENVX=(SILICA_FUZZ_GRACE=2)
 run --target kernel/kernel-core::hang_loop --time 1
 ENVX=()
@@ -288,7 +261,6 @@ run --target kernel/bad::plain --time 5
 expect "no libfuzzer-sys" 1 1
 has 'libfuzzer-sys' || bad "no libfuzzer-sys: reason missing: $OUT"
 
-# ---- 5. several targets, root-level crate, none at all ---------------------------
 run --target ok_parse --target ok_root --time 5
 expect "two targets" 0 0
 has '^RESULT: pass=2 fail=0 ' && has '^fuzz: os::ok_root: ok ' || bad "two targets: $OUT"
@@ -298,13 +270,11 @@ expect "no targets" 0 0
 has '^fuzz: no fuzz targets in os$' && has '^RESULT: pass=0 fail=0 ' || bad "no targets: $OUT"
 mv "$FX/os-fuzz" "$OS/fuzz"
 
-# ---- 6. usage errors: one ERROR line, exit 2 -----------------------------------
 for a in "--bogus" "--time 0" "--time x" "--time" "--repo nope" "--target nope" "--unit-timeout -1" "--shard" "--shard 0/2" "--shard 3/2" "--shard 1/0" "--shard abc"; do
   run $a
   expect "usage ($a)" 2 1
 done
 
-# ---- 7. test.sh --deep runs the fuzz targets; --fast does not --------------------
 : >"$RUNS"
 run_test --fast --repo os
 [ ! -s "$RUNS" ] && ! has '^fuzz:' || bad "--fast ran fuzz targets: $OUT"
@@ -326,8 +296,6 @@ has '^fuzz: pass=1 fail=1 skipped=0$' || bad "deep with a crash: wrong suite lin
 has '^RESULT: .* fail=1 ' || bad "deep with a crash: RESULT: $OUT"
 rm -rf "$OS/fuzz/fuzz_targets/crash_root.rs" "$OS/fuzz/corpus/crash_root"; sed -i '/^crash_root\t/d' "$OS/fuzz/coverage-floor.tsv"
 
-# A committed seed that fails is said to be one, and its reproducer is kept
-# with the others under target/fuzz/, never in the checkout.
 SD=$K/kernel-core/fuzz
 echo SEEDCRASH >"$SD/corpus/ok_parse/seed-bad"
 run --target ok_parse --time 1
@@ -337,15 +305,12 @@ has_file "$SD"/crash-* && bad "a failing seed left a reproducer in the checkout:
 find "$WS/target/fuzz" -name crash-5eed | grep -q . || bad "a failing seed's reproducer was not kept under target/fuzz"
 rm -f "$SD/corpus/ok_parse/seed-bad"; find "$WS/target/fuzz" -name crash-5eed -delete
 
-# Several targets run side by side, their lines in the order the targets were listed.
 ENVX=(SILICA_FUZZ_JOBS=4)
 run --target ok_parse --target ok_root --time 1
 ENVX=()
 [ "$(printf '%s\n' "$OUT" | grep -o '^fuzz: [^:]*::[a-z_]*' | tr '\n' ' ')" = "fuzz: kernel/kernel-core::ok_parse fuzz: os::ok_root " ] ||
   bad "side by side: lines out of order or missing: $OUT"
 
-# Publishing coverage is part of finishing a target. A directory at the
-# destination must neither swallow a temporary file nor count as success.
 mv "$F/coverage.tsv" "$F/previous"
 mkdir "$F/coverage.tsv"
 run --target ok_parse --time 1
@@ -355,8 +320,6 @@ has '^ERROR: fuzz: kernel/kernel-core::ok_parse: ' && has '^RESULT: pass=0 fail=
 rmdir "$F/coverage.tsv" || bad "a temporary coverage file escaped into the destination"
 mv "$F/previous" "$F/coverage.tsv"
 
-# Fault the worker itself, before it can report. A successful sibling
-# cannot stand in for a missing target, including in a parallel shard.
 sed -i '/^run_target() {/a\  if [ "$1" = "os::ok_root" ]; then exit 23; fi' "$OS/tools/fuzz.sh"
 ENVX=(SILICA_FUZZ_JOBS=2)
 run --target ok_parse --target ok_root --time 1

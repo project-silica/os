@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Drive the actual result collector with controlled serial and emulator exits.
-# A process can crash after printing PASS, or its VM can time out in shutdown.
 set -eu
 source "$(dirname "$(readlink -f "$0")")/../lib/tests.sh"
 WS=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/gpu-exit.XXXXXX")

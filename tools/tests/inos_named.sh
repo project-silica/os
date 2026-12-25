@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Test for named in-OS tests (component A04). Runs a private copy of the tool suite in a disposable
-# fake workshop. Not under test and replaced: the cargo builds (the kernel,
-# loader and image tool are placeholders) and QEMU. The fake image tool
-# stores every `<path>=<file>` argument of the real build_image call in a
-# text "disk"; the fake qemu.sh is a fake guest that reads the kernel command
-# line from SILICA/CMDLINE.TXT on that disk and behaves by the name in its
-# `test=<name>` word. Everything else is real: test.sh, run_named, run_inos,
-# build_image, the sampling. One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -26,8 +18,6 @@ cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"
 printf '# fake manifest: no pinned repositories\n' >"$OS/manifest.toml"
 for a in amd64 aarch64 riscv64; do mkdir -p "$K/kernel/arch/$a"; touch "$K/kernel/arch/$a/mod.rs"; done
 
-# Builds are not under test: the kernel, the loader and the image tool are
-# placeholders, appended to the real build.sh so the real build_image runs.
 cat >>"$OS/tools/lib/build.sh" <<'EOF'
 build_kernel() { local o; o=$(art_dir "$1")/kernel.elf; echo k >"$o"; echo k >"${o%.elf}.stripped"; echo "$o"; }
 build_root() { local o; o=$(art_dir "$1")/root.elf; echo r >"$o"; echo "$o"; }
@@ -50,15 +40,6 @@ TOOL
   chmod +x "$o"; echo "$o"
 }
 EOF
-# The fake guest. It never sees the test name except through the image's
-# command line. Behaviours by name prefix (anything else is an ordinary pass):
-#   fail_*    TEST <n> FAIL <reason>, debug-exit failure
-#   silent_*  exits with the success code and prints no TEST line
-#   other_*   TEST <another> PASS
-#   crash_*   TEST <n> PASS then a failure exit code
-#   both_*    TEST <n> PASS and TEST <n> FAIL
-#   hang_*    the qemu.sh timeout: ERROR line, status 124
-#   sub_*     TEST <n>x PASS (a name that only extends the asked one)
 cat >"$OS/tools/qemu.sh" <<EOF
 #!/bin/bash
 serial="" img="" cpus=1 arch=""
@@ -105,16 +86,15 @@ for r in "$OS" "$K"; do
 done
 
 CLEAN=(env -i PATH="$FX/bin:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS")
-# run <args...>: a real test.sh run; OUT, RC and the results file RES
 run() {
   : >"$FX/cmdlines.log"
   OUT=$(cd "$FX" && "${CLEAN[@]}" bash "$OS/tools/test.sh" "$@" 2>&1); RC=$?
   local r; r=$(ls -dt "$WS"/target/runs/test.* 2>/dev/null | head -n 1)
   RES=$r/results.tsv
 }
-status() { awk -F'\t' -v t="$1" '$3 == t { print $1 }' "$RES"; } # status of one result
+status() { awk -F'\t' -v t="$1" '$3 == t { print $1 }' "$RES"; }
 reason() { awk -F'\t' -v t="$1" '$3 == t { print $4 }' "$RES"; }
-asked() { sed -n 's/.*test=\([^ ]*\).*/\1/p' "$FX/cmdlines.log"; } # names the guest was asked for
+asked() { sed -n 's/.*test=\([^ ]*\).*/\1/p' "$FX/cmdlines.log"; }
 
 guest_tests() {
   local args=() name
@@ -122,17 +102,14 @@ guest_tests() {
   run "${args[@]}"
 }
 
-# ---- 1. a named test boots with test=<name> and passes on its TEST line ----
 guest_tests good_one
 [ "$(status good_one)" = pass ] || bad "pass: a guest printing 'TEST good_one PASS' and exiting 0 must pass: [$(status good_one)] $(reason good_one)"
 [ "$RC" = 0 ] || bad "pass: the run must succeed (exit $RC): $(printf '%s\n' "$OUT" | grep '^ERROR' | head -n 2)"
 [ "$(asked)" = good_one ] || bad "pass: the kernel command line must carry test=good_one, got [$(asked | tr '\n' ' ')] (cmdlines: $(tr '\n' '|' <"$FX/cmdlines.log"))"
 
-# ---- 2. a test name is passed to the kernel exactly, namespaces included ---
 guest_tests mm::alloc.big-1_x
 [ "$(status 'mm::alloc.big-1_x')" = pass ] && [ "$(asked)" = 'mm::alloc.big-1_x' ] || bad "name: mm::alloc.big-1_x did not reach the kernel intact: [$(asked | tr '\n' ' ')] $(reason 'mm::alloc.big-1_x')"
 
-# ---- 3. every other outcome is a failure with a reason ---------------------
 guest_tests fail_a silent_a other_a crash_a both_a hang_a sub_a
 for t in fail_a silent_a other_a crash_a both_a hang_a sub_a; do
   [ "$(status $t)" = fail ] || bad "outcome: $t must fail, got [$(status $t)]"
@@ -144,20 +121,15 @@ grep -q '^ERROR: inos\.amd64::fail_a: .*assertion left != right' <<<"$OUT" || ba
 [ "$RC" != 0 ] || bad "outcome: failing in-OS tests must fail the run"
 grep -qE '^RESULT: pass=0 fail=7 ' <<<"$OUT" || bad "outcome: want pass=0 fail=7: $(printf '%s\n' "$OUT" | tail -n 1)"
 
-# ---- 4. a malformed name never boots ---------------------------------------
 guest_tests "bad name test=evil" "" "a;b"
 n=$(awk -F'\t' '$1 == "fail"' "$RES" | wc -l)
 [ "$n" = 3 ] || bad "malformed: three malformed names must be three failures, got $n"
 [ ! -s "$FX/cmdlines.log" ] || bad "malformed: a malformed name reached the guest: $(cat "$FX/cmdlines.log" | head -n 2 | tr '\n' '|')"
 
-# ---- 6. boot_ok stays the plain boot (no test=) ------------------------------
 guest_tests boot_ok
 [ "$(status boot_ok)" = pass ] || bad "boot_ok: must pass on BOOT OK: [$(status boot_ok)] $(reason boot_ok)"
 grep -q 'test=' "$FX/cmdlines.log" && bad "boot_ok: the plain boot must not carry test="
 
-# The largest boots must each finish before a second guest starts.
-# Submit an ordinary boot first. The quiet phase must move both 64-way
-# cases ahead of it, once each, for both named and full runs.
 matrix_order() {
   awk -F'\t' '$2 ~ /^inos\.amd64\/boot_ok\.smp(1\.mem256|64\.mem(256|16384))$/ { print $2 }' "${RES%/*}/units.tsv"
 }
@@ -175,14 +147,10 @@ rm "$FX/short-boot"
 run --fresh --guest boot_ok.smp64.mem256
 [ "$RC" = 0 ] && [ "$(status boot_ok.smp64.mem256)" = pass ] || bad "rejected a complete 64-way boot: $OUT"
 
-# Full coverage defaults to amd64 (--arch amd64) and runs every required
-# architecture when --arch all is requested.
 echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-amd64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
-# A guest can report success with fewer workers (for example a two-way
-# fallback for a cross-processor flood). Verify the machine independently.
 for arch in amd64 aarch64; do
   probe=parallel_$arch
   echo "$probe smp=8 quiet" >>"$K/tests/inos-$arch.txt"

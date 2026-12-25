@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/lib/rustc.sh: a crate compiled in two directories, under the
-# two -Cmetadata Cargo gives it there, comes out the same to the byte, and
-# crates that differ keep different symbols. The compiler is the workshop's.
 set -euo pipefail
 tools=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 fx=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/rustc-paths.XXXXXX")
@@ -11,7 +8,6 @@ ws=${SILICA_WS:-$(cd "$tools/../.." && pwd -P)}
 RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ws/os/rust-toolchain.toml")
 export RUSTUP_TOOLCHAIN
 
-# compile <directory> <metadata> <wrapper or nothing> <arguments>...: lib.rs there, to out/
 compile() {
   local dir=$fx/$1 metadata=$2 wrapper=$3; shift 3
   mkdir -p "$dir/out"
@@ -32,12 +28,10 @@ compile a 1111 "$tools/lib/rustc.sh"; compile longer/b 2222 "$tools/lib/rustc.sh
 same a longer/b || bad "two directories, two results"
 if grep -q "$fx" "$fx/a/out/probe-x.o"; then bad "the object names the directory it was built in"; fi
 
-# Its symbols must still tell one crate from another.
 compile c 1111 "$tools/lib/rustc.sh" --cfg other
 symbols() { strings "$fx/$1/out/probe-x.o" | grep '5probe5place' | sort -u; }
 [ -n "$(symbols a)" ] || bad "no symbol to compare"
 [ "$(symbols a)" != "$(symbols c)" ] || bad "a crate with another feature has the same symbols"
 
-# A question about the compiler goes through as it is.
 [ "$("$tools/lib/rustc.sh" rustc -vV)" = "$(rustc -vV)" ] || bad "changed the answer to -vV"
 echo 'rustc paths: ok'

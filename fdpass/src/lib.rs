@@ -1,5 +1,3 @@
-//! Open files sent with bytes over a Unix socket: `sendmsg` with
-//! `SCM_RIGHTS`, as 64-bit Linux defines it.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::ffi::{c_int, c_void};
@@ -7,21 +5,18 @@ use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
-/// The most files one message takes here (the kernel's own limit is 253).
 pub const MAX: usize = 28;
 
 const SOL_SOCKET: c_int = 1;
 const SCM_RIGHTS: c_int = 1;
 const MSG_NOSIGNAL: c_int = 0x4000;
 
-/// `struct iovec`.
 #[repr(C)]
 struct Bytes {
     base: *const u8,
     len: usize,
 }
 
-/// `struct cmsghdr` and its data.
 #[repr(C)]
 struct Files {
     len: usize,
@@ -30,7 +25,6 @@ struct Files {
     files: [RawFd; MAX],
 }
 
-/// `struct msghdr`.
 #[repr(C)]
 struct Message {
     name: *const c_void,
@@ -46,8 +40,6 @@ unsafe extern "C" {
     fn sendmsg(socket: c_int, message: *const Message, flags: c_int) -> isize;
 }
 
-/// Send `bytes` and, with the first of them, `files`. Returns how many
-/// bytes went; the files went if any did.
 pub fn send(socket: &UnixStream, bytes: &[u8], files: &[RawFd]) -> io::Result<usize> {
     if files.len() > MAX || bytes.is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -79,11 +71,6 @@ pub fn send(socket: &UnixStream, bytes: &[u8], files: &[RawFd]) -> io::Result<us
         flags: 0,
     };
     loop {
-        // SAFETY: the message is the kernel's `struct msghdr`, its pointers
-        // are to `bytes`, `one` and `control`, which outlive the call, and
-        // the lengths are theirs (`MAX` is even, so the padded length is
-        // inside `Files`). The kernel only reads them. A number in `files`
-        // that is no open file is an error it returns.
         let sent = unsafe { sendmsg(socket.as_raw_fd(), &message, MSG_NOSIGNAL) };
         if let Ok(sent) = usize::try_from(sent) {
             return Ok(sent);
@@ -100,8 +87,6 @@ mod tests {
     use super::*;
     use std::io::{ErrorKind, Read};
 
-    /// A sent file stays open in the message when the sender has closed it,
-    /// and closes when the message is thrown away unread.
     #[test]
     fn the_message_holds_the_files() {
         for count in [1, 2, MAX] {
@@ -112,7 +97,6 @@ mod tests {
             drop(file);
             assert_eq!(other_end.read(&mut [0]).unwrap_err().kind(), ErrorKind::WouldBlock);
             drop((from, to));
-            // The kernel closes files in thrown away messages on its own time.
             other_end.set_nonblocking(false).unwrap();
             assert_eq!(other_end.read(&mut [0]).unwrap(), 0);
         }

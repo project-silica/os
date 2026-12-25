@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Structural check for machine-parsed spec tables and compiled doc examples.
-#   check-docs.sh
-# Validates spec/UNSAFE_MODULES.md table syntax (parsed by test.sh and CI) and
-# verifies every ```rust file=<path> block in docs/ matches its compiled file.
-# Every document of spec/ or docs/ that a repository's files name must exist.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 [ $# = 0 ] || { echo "usage: check-docs.sh"; die "unknown argument: $1"; }
 
@@ -31,7 +26,6 @@ else
   fi
 fi
 
-# Verify every ```rust file=<path> block in docs/ matches the compiled source file.
 if [ -d "$WS/docs" ]; then
   while IFS= read -r -d '' doc; do
     rel=${doc#"$WS"/}
@@ -57,8 +51,6 @@ if [ -d "$WS/docs" ]; then
   done < <(find "$WS/docs" -name '*.md' -print0 | sort -z)
 fi
 
-# A document that is moved or merged into another leaves no reference behind.
-# Vendored crates name their own; the check's own test names made-up ones.
 for repo in idl kernel system os .github; do
   [ -e "$WS/$repo/.git" ] || continue
   while IFS=: read -r file line doc; do

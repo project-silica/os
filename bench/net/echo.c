@@ -1,11 +1,3 @@
-// The host's end of the network benchmarks (tools/bench.sh): bound to a tap
-// interface, it sends back every frame of EtherType 0x88B5 at once (its
-// addresses swapped) and drops frames of 0x88B6 (what a guest sends to
-// measure its transmit rate). It spins instead of sleeping, on a processor
-// of its own, so a round trip measures the guest and the virtual device,
-// not the host waking a thread. The same program answers every guest.
-//
-// echo <interface>
 #include <arpa/inet.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
@@ -34,7 +26,6 @@ int main(int argc, char **argv)
 		perror("echo: bind");
 		return 1;
 	}
-	// Only what arrives from the guest: not the frames this program sends.
 	int out = PACKET_IGNORE_OUTGOING, one = 1;
 	setsockopt(s, SOL_PACKET, out, &one, sizeof(one));
 	printf("echo: on %s\n", argv[1]);

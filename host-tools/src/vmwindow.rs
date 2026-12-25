@@ -1,14 +1,3 @@
-//! Ensure an interactive QEMU GTK desktop window presents at least the
-//! requested guest framebuffer resolution (`--resolution WxH`) on X11 /
-//! XWayland desktops.
-//!
-//! Upstream QEMU's GTK frontend opens a `640x480` placeholder window before
-//! OVMF initializes `virtio-gpu`, and window managers (such as KWin) send a
-//! `ConfigureNotify(640x480)` that overwrites `virtio-gpu`'s `xres`/`yres`.
-//! This host helper matches QEMU's exact top-level X11 window by `_NET_WM_PID`,
-//! resizes it as soon as it maps, measures any GTK menubar chrome overhead
-//! directly from QEMU's `screendump` (zero hardcoded pixel offsets), and
-//! verifies the live guest scanout reaches `WxH`.
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -20,8 +9,6 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Parse a `DISPLAY` string (e.g. `:1`, `:1.0`, `unix:1`) into its local
-/// `/tmp/.X11-unix/X<n>` socket path and display number string.
 fn parse_display(display: &str) -> Option<(PathBuf, String)> {
     let rest = display.strip_prefix("unix").unwrap_or(display);
     let after_colon = rest.strip_prefix(':')?;
@@ -32,8 +19,6 @@ fn parse_display(display: &str) -> Option<(PathBuf, String)> {
     Some((PathBuf::from(format!("/tmp/.X11-unix/X{num}")), num.to_owned()))
 }
 
-/// Read an MIT-MAGIC-COOKIE-1 entry for `display_num` from `$XAUTHORITY` or
-/// `$HOME/.Xauthority`, if present.
 fn read_xauth(display_num: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let path = env::var_os("XAUTHORITY")
         .filter(|v| !v.is_empty())
@@ -67,7 +52,6 @@ fn parse_xauth(bytes: &[u8], display_num: &str) -> Option<(Vec<u8>, Vec<u8>)> {
         if name != b"MIT-MAGIC-COOKIE-1" {
             continue;
         }
-        // FamilyLocal (256) or FamilyWild (65535) matching this display number.
         if (family == 256 || family == 65535) && (num.is_empty() || num == display_num.as_bytes()) {
             return Some((name.to_vec(), data.to_vec()));
         }
@@ -78,7 +62,6 @@ fn parse_xauth(bytes: &[u8], display_num: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     fallback
 }
 
-/// Minimal pure-Rust little-endian X11 wire client over a local Unix socket.
 struct X11 {
     stream: UnixStream,
     root: u32,
@@ -96,7 +79,7 @@ impl X11 {
 
         let (auth_name, auth_data) = read_xauth(&display_num).unwrap_or_default();
         let mut setup = Vec::with_capacity(12 + auth_name.len() + auth_data.len() + 8);
-        setup.push(b'l'); // LSB-first
+        setup.push(b'l');
         setup.push(0);
         setup.extend_from_slice(&11u16.to_le_bytes());
         setup.extend_from_slice(&0u16.to_le_bytes());
@@ -175,7 +158,6 @@ impl X11 {
                     }
                 }
                 _ => {
-                    // Event (always 32 bytes unless GenericEvent 35).
                     if kind == 35 {
                         let extra_words = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]) as usize;
                         if extra_words > 0 {
@@ -194,8 +176,8 @@ impl X11 {
         let padded = (name.len() + 3) & !3;
         let len_words = ((8 + padded) / 4) as u16;
         let mut req = Vec::with_capacity(8 + padded);
-        req.push(16); // InternAtom
-        req.push(0); // only_if_exists = false
+        req.push(16);
+        req.push(0);
         req.extend_from_slice(&len_words.to_le_bytes());
         req.extend_from_slice(&(name.len() as u16).to_le_bytes());
         req.extend_from_slice(&0u16.to_le_bytes());
@@ -211,8 +193,8 @@ impl X11 {
 
     fn get_property_u32(&mut self, window: u32, property: u32, prop_type: u32) -> Result<Vec<u32>, String> {
         let mut req = [0u8; 24];
-        req[0] = 20; // GetProperty
-        req[1] = 0; // delete = false
+        req[0] = 20;
+        req[1] = 0;
         req[2..4].copy_from_slice(&6u16.to_le_bytes());
         req[4..8].copy_from_slice(&window.to_le_bytes());
         req[8..12].copy_from_slice(&property.to_le_bytes());
@@ -238,7 +220,7 @@ impl X11 {
 
     fn query_tree(&mut self, window: u32) -> Result<Vec<u32>, String> {
         let mut req = [0u8; 8];
-        req[0] = 15; // QueryTree
+        req[0] = 15;
         req[2..4].copy_from_slice(&2u16.to_le_bytes());
         req[4..8].copy_from_slice(&window.to_le_bytes());
         let seq = self.next_seq();
@@ -257,19 +239,19 @@ impl X11 {
 
     fn is_mapped(&mut self, window: u32) -> bool {
         let mut req = [0u8; 8];
-        req[0] = 3; // GetWindowAttributes
+        req[0] = 3;
         req[2..4].copy_from_slice(&2u16.to_le_bytes());
         req[4..8].copy_from_slice(&window.to_le_bytes());
         let seq = self.next_seq();
         if self.stream.write_all(&req).is_err() {
             return false;
         }
-        self.read_reply(seq).is_ok_and(|rep| rep.len() >= 27 && rep[26] == 2) // IsViewable
+        self.read_reply(seq).is_ok_and(|rep| rep.len() >= 27 && rep[26] == 2)
     }
 
     fn get_geometry(&mut self, window: u32) -> Option<(u32, u32)> {
         let mut req = [0u8; 8];
-        req[0] = 14; // GetGeometry
+        req[0] = 14;
         req[2..4].copy_from_slice(&2u16.to_le_bytes());
         req[4..8].copy_from_slice(&window.to_le_bytes());
         let seq = self.next_seq();
@@ -285,19 +267,18 @@ impl X11 {
 
     fn configure_size(&mut self, window: u32, width: u32, height: u32) -> Result<(), String> {
         let mut req = [0u8; 20];
-        req[0] = 12; // ConfigureWindow
+        req[0] = 12;
         req[2..4].copy_from_slice(&5u16.to_le_bytes());
         req[4..8].copy_from_slice(&window.to_le_bytes());
-        req[8..10].copy_from_slice(&0x000Cu16.to_le_bytes()); // width | height
+        req[8..10].copy_from_slice(&0x000Cu16.to_le_bytes());
         req[12..16].copy_from_slice(&width.to_le_bytes());
         req[16..20].copy_from_slice(&height.to_le_bytes());
         let _ = self.next_seq();
         self.stream
             .write_all(&req)
             .map_err(|e| format!("x11 ConfigureWindow: {e}"))?;
-        // Round-trip sync via GetInputFocus so the server processes the resize immediately.
         let mut sync = [0u8; 4];
-        sync[0] = 43; // GetInputFocus
+        sync[0] = 43;
         sync[2..4].copy_from_slice(&1u16.to_le_bytes());
         let seq = self.next_seq();
         self.stream.write_all(&sync).map_err(|e| format!("x11 sync: {e}"))?;
@@ -306,9 +287,6 @@ impl X11 {
     }
 
     fn find_window_for_pid(&mut self, pid: u32, net_wm_pid: u32, net_client_list: u32) -> Option<u32> {
-        // Atom 6 = CARDINAL, Atom 33 = WINDOW.
-        // 1. Prefer managed top-level windows reported in EWMH `_NET_CLIENT_LIST`
-        //    (these remain listed even while minimized / Iconic on KWin).
         let clients = self
             .get_property_u32(self.root, net_client_list, 33)
             .unwrap_or_default();
@@ -331,7 +309,6 @@ impl X11 {
             return Some(w);
         }
 
-        // 2. Fallback for minimal WMs / Xvfb without `_NET_CLIENT_LIST`: walk the window tree.
         let mut stack = self.query_tree(self.root).unwrap_or_default();
         while let Some(w) = stack.pop() {
             if let Ok(children) = self.query_tree(w) {
@@ -353,7 +330,6 @@ impl X11 {
     }
 }
 
-/// Parse `(width, height)` from a binary PPM (`P6`) header.
 fn parse_ppm_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let mut tokens = Vec::with_capacity(3);
     let mut i = 0usize;
@@ -391,7 +367,6 @@ impl Drop for TempFile {
     }
 }
 
-/// Query the live guest framebuffer size via QEMU's HMP monitor `screendump`.
 fn guest_framebuffer_size(monitor: &Path) -> Option<(u32, u32)> {
     let mut sock = UnixStream::connect(monitor).ok()?;
     sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
@@ -418,9 +393,6 @@ fn guest_framebuffer_size(monitor: &Path) -> Option<(u32, u32)> {
     None
 }
 
-/// Compute the X11 client window size needed so the QEMU GTK drawing area
-/// delivers `(want_w, want_h)` guest pixels after accounting for measured
-/// GTK chrome (e.g. menubar height).
 fn adjusted_window_size(
     want_w: u32,
     want_h: u32,
@@ -482,7 +454,6 @@ fn run() -> Result<(), String> {
     let display = env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_owned())?;
     let deadline = Instant::now() + Duration::from_secs(30);
 
-    // 1. Wait for qemu.sh to record QEMU's exact PID and monitor socket.
     let (pid, monitor) = loop {
         if let Some(pair) = parse_ready_file(&ready_path)
             && pair.1.exists()
@@ -498,7 +469,6 @@ fn run() -> Result<(), String> {
         thread::sleep(Duration::from_millis(50));
     };
 
-    // 2. Connect to X11 and locate QEMU's exact top-level window by _NET_WM_PID.
     let mut x11 = X11::connect(&display)?;
     let net_wm_pid = x11.intern_atom("_NET_WM_PID")?;
     let net_client_list = x11.intern_atom("_NET_CLIENT_LIST")?;
@@ -515,17 +485,12 @@ fn run() -> Result<(), String> {
         thread::sleep(Duration::from_millis(50));
     };
 
-    // 3. Resize immediately if the window opened smaller than requested so QEMU
-    //    seeds virtio-gpu before the guest probes (never shrink an already-larger window).
     let (init_w, init_h) = x11.get_geometry(window).unwrap_or((0, 0));
     let mut cur_win = (init_w.max(want_w), init_h.max(want_h));
     if init_w < want_w || init_h < want_h {
         let _ = x11.configure_size(window, cur_win.0, cur_win.1);
     }
 
-    // 4. Wait until the guest compositor is attached, then measure actual
-    //    guest framebuffer dimensions via QEMU screendump, compensate for any
-    //    GTK menubar height dynamically, and verify >= want_w x want_h.
     let mut settled_hits = 0u32;
     let mut last_guest = None;
     let mut last_resize = Instant::now();
@@ -549,8 +514,6 @@ fn run() -> Result<(), String> {
                 }
             } else {
                 settled_hits = 0;
-                // Wait for the previous ConfigureWindow to propagate through GTK -> virtio-gpu -> guest
-                // before sampling chrome delta again so we never compound menubar offsets mid-resize.
                 let changed = last_resized_from != Some((gw, gh));
                 if attached && (changed || last_resize.elapsed() >= Duration::from_secs(2)) {
                     let (geom_w, geom_h) = x11.get_geometry(window).unwrap_or(cur_win);
@@ -613,13 +576,9 @@ mod tests {
 
     #[test]
     fn adjusted_window_size_compensates_measured_menubar_without_hardcoding() {
-        // Window is 1920x1080, GTK menubar took 27 px -> guest is 1920x1053 -> request 1920x1107.
         assert_eq!(adjusted_window_size(1920, 1080, 1920, 1080, 1920, 1053), (1920, 1107));
-        // Another GTK theme with 34 px menubar -> request 1920x1114.
         assert_eq!(adjusted_window_size(1920, 1080, 1920, 1080, 1920, 1046), (1920, 1114));
-        // Still booting at 640x480 inside a 1920x1080 window -> do not misread as menubar chrome.
         assert_eq!(adjusted_window_size(1920, 1080, 1920, 1080, 640, 480), (1920, 1080));
-        // Already exact 1920x1080 -> keep 1920x1080.
         assert_eq!(adjusted_window_size(1920, 1080, 1920, 1080, 1920, 1080), (1920, 1080));
     }
 

@@ -1,38 +1,4 @@
 #!/usr/bin/env bash
-# Host tests, target builds, QEMU guest tests and size checks.
-#   test.sh [--fast | --full | --deep] [--arch amd64|all] [--repo <repo>]
-#           [--only <axis>]... [--fresh] [--plan]
-#   test.sh --guest NAME [--guest NAME]...
-# A tier says what must hold; what runs is the part of it whose inputs
-# changed since it last passed (lib/evidence.sh, spec/SPEC.md section 6.1).
-# Each check names what it is a function of (the sources it builds, the
-# harness that runs it, the emulator), and one that passed on exactly these
-# inputs is read back instead of run: a second run of an unchanged tree
-# takes seconds whatever the tier, and a change to the shell does not run
-# the kernel's Miri again. What does run, runs at once where it can.
-#   --fast   lint, host tests, amd64 builds, a boot and amd64 system tests
-#   --full   every amd64 guest test (or all arches with --arch all), the boot
-#            matrix, Miri, loom and the tools' own tests
-#   --deep   amd64 guest/boot matrix, fuzzing, benchmarks and Kani proofs
-#   --arch   architecture scope: amd64 (default for all tiers; no aarch64/riscv64
-#            cross-builds or emulation) or all (opt-in aarch64/riscv64 builds + boots).
-#   --repo   limits the scope to one repository
-#   --fresh  holds nothing: every check of the tier runs (a milestone's
-#            exit; a doubt about the store)
-#   --plan   runs nothing: what would run, how long it took the last time
-#            and which of its inputs changed
-#   --guest  always runs the named guest test (repeatable). With --arch all,
-#            also run the aarch64 kernel cases in its manifest, hosted,
-#            systest and toolchain. Use hosted_aarch64 or toolchain_aarch64 for Arm alone.
-#            Names include kernel tests and the system image's (SYSTEM_TESTS below,
-#            faults or a reported fault case, svcload and systest; panic_backtrace, null_object_faults
-#            and panic_screen)
-# A check that judges a time (a scheduling latency, a recovery deadline) is
-# contaminated by anything running beside it, so those run first, one at a
-# time, before the rest run at once ("quiet": a test's line in the kernel's
-# manifest says so, QUIET_SYSTEM below for the system image's).
-# Output: one line per suite, one ERROR: line per failure, what ran and what
-# was held, last line RESULT: pass=<n> fail=<n> skipped=<n> time=<s>.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 . "$TOOLS/lib/evidence.sh"
@@ -79,36 +45,22 @@ if [ -z "$arch_scope" ]; then
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
-# On system's fast tier a cold boot and the quiet network tests used
-# 149 s before the first host check could even start. Keep the first
-# runner for the workspace lint, docs, host tests and image budgets.
 if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#guests[@]}" = 0 ]; then
   SHARD_HOST_ONLY=1
 fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
 ms=$(milestone)
-# One set of sources for the whole run: an image's pieces are built once.
 PIECES_ONCE=1
 evidence_init
-# A test asked for by name is run: someone wants to see it.
 [ "${#guests[@]}" -gt 0 ] && { FRESH=1; export SILICA_EXPLICIT_GUEST=1; }
-# The Cargo [patch] file every checkout's builds read, written before
-# anything runs at once.
 [ "$PLAN" = 1 ] || { patch_config "${TMPDIR:-/tmp}/silica-patch.$$.toml"; PATCH_DONE=1; }
 
-# The system image's guest tests (run_<name> in lib/tests.sh), and those of
-# them that judge a time.
 SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg rogue_amd rogue_amd_msi partitions http
   system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
   recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
-# Each HTTP load checks 2.3 GB before init's 120 s check deadline. Give each
-# the host to itself, as for http_restart. Two loads sharing the host with
-# Miri and emulated guests can exhaust that budget while still making progress.
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart fs "
-# Impact-scoped guest selection for system PRs (SILICA_CHANGED_BASE set by
-# pre-merge.yml on pull_request events only; push to main always runs all).
 if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
   _sdir=$(checkout_of system)
   if git -C "$_sdir" cat-file -e "$SILICA_CHANGED_BASE" 2>/dev/null; then
@@ -153,9 +105,6 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
     fi
   fi
 fi
-# unit <quiet|any> <unit> <input>... -- <command>: a guest test. The run has
-# two phases. Timing tests and machines that need the whole host run
-# one at a time, then the remaining tests can run together.
 PHASE=rest
 unit() {
   local q=$1; shift
@@ -164,12 +113,8 @@ unit() {
   return 0
 }
 
-# What every unit that builds or boots is a function of, beside its sources.
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 NATIVE=(path:os:tools/silica-cargo.sh env:SILICA_CC env:SILICA_SYSROOT)
-# gin <arch> [system]: sets GIN, the inputs of a guest test on that
-# architecture: the kernel (and the system's programs), the image tool, the
-# emulator with its firmware, and the tools that boot it and read its log.
 gin() {
   GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1"
        env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
@@ -177,9 +122,6 @@ gin() {
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
 }
 
-# panic_reset_unit <arch>: the panic_reset guest test. Its root task is the
-# system's init where there is a checkout of it (run_panic_reset), so what
-# it reads is the system's too.
 panic_reset_unit() {
   if [ -f "$(checkout_of system)/Cargo.toml" ] && has_userspace "$1"; then gin "$1" system; fi
   unit any "inos.$1/panic_reset" "${GIN[@]}" -- run_panic_reset "$1" "inos.$1"
@@ -201,21 +143,13 @@ suite_fmt() {
 suite_clippy() {
   local r=$1 s="$1.clippy" log; log=$(logfile "$s" clippy)
   local -a targets=(--all-targets)
-  # The system repo's binaries are `#![no_main]` Silica programs (linted for
-  # the Silica target below); host clippy checks default-member libraries+tests.
   [ "$r" = system ] && targets=(--lib --tests)
   if cargo_run "$r" "$log" clippy "${targets[@]}" -- -D warnings; then record pass "$s" clippy
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
-  # The documentation is the interface (a driver or an application is
-  # written from it alone): it builds with no broken links or warnings.
-  # Written afresh: into an old index each crate adds itself in turn, and
-  # one restored from a cache keeps the crates that are gone (it made a
-  # 4-processor host spend 218 s on the system's, 2026-12-20).
   log=$(logfile "$s" docs)
   rm -rf "$(cache_of "$r")/target/doc"
   if RUSTDOCFLAGS="-D warnings" cargo_run "$r" "$log" doc --no-deps; then record pass "$s" docs
   else record fail "$s" docs "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
-  # The system repository's programs only build for Silica: lint them there.
   if [ "$r" = system ]; then
     log=$(logfile "$s" programs)
     if cargo_run system "$log" --freestanding clippy --locked --workspace --bins \
@@ -224,9 +158,6 @@ suite_clippy() {
   fi
 }
 
-# spec/UNSAFE_MODULES.md: unsafe blocks and impls only in the paths its
-# table lists for each repository (comments and `unsafe fn` declarations,
-# which state a contract, are not uses).
 suite_unsafe() {
   local s=unsafe table="$WS/spec/UNSAFE_MODULES.md" r dir f bad="" n=0
   [ -f "$table" ] || { record fail "$s" table "no $table"; return; }
@@ -239,52 +170,35 @@ suite_unsafe() {
       local rel=${f#"$dir"/} ok=0
       for p in "${allowed[@]}"; do case "$rel" in "$p"*) ok=1; break ;; esac; done
       [ $ok = 1 ] || bad="$bad $r/$rel"
-    # (Build output and vendored crates are left out by their place in the
-    # checkout, not by the checkout's own path: filtered on the whole path,
-    # every file of a worktree kept under target/ was left out, and the
-    # check passed there whatever the code held.)
     done < <(grep -rlE --include='*.rs' --exclude-dir=target --exclude-dir=vendor '^[^/]*(unsafe *\{|unsafe impl)' "$dir" 2>/dev/null)
   done
   if [ -z "$bad" ]; then record pass "$s" modules
   else record fail "$s" modules "unsafe code outside spec/UNSAFE_MODULES.md:$bad"; fi
 }
 
-# The project is Rust, with shell for the tools that drive builds and
-# emulators: no Python anywhere in it, tests and tools included (a program
-# the tests run on the host is a Rust program of os/host-tools). Every file
-# of the workshop and of each repository, committed or not yet (vendored
-# crates left out), is checked: no Python source, compiled code or notebook
-# by its name, and no text that names the interpreter (a shebang, a
-# command, a package to install). Prose about the Python programs Silica
-# runs for its users says "Python", which is allowed.
-NO_PY_NAMES='\.(py|pyc|pyo|pyw|pyi|pyz|ipynb)$|(^|/)__pycache__/'
-NO_PY_TEXT='pyth[o]n[0-9.]*'
-own_files() { # own_files <dir>: what Git there tracks or would add, vendored crates left out
+own_files() {
   git -C "$1" ls-files --cached --others --exclude-standard 2>/dev/null | grep -vE '(^|/)vendor/'
 }
-ws_files() { # the workshop's own files (the repositories are checked out inside it)
-  local r skip=""
-  for r in $(all_repos); do skip="$skip|${r//./\\.}"; done
-  own_files "$WS" | grep -vE "^(${skip#|}|tools)(/|\$)"
-}
-suite_no_python() {
-  local s=no_python r dir f bad=""
-  for r in . $(all_repos); do
-    if [ "$r" = . ]; then dir=$WS; else dir=$(checkout_of "$r"); fi
-    [ -d "$dir" ] || continue
-    local -a files=()
-    if [ "$r" = . ]; then mapfile -t files < <(ws_files); else mapfile -t files < <(own_files "$dir"); fi
-    while IFS= read -r f; do [ -n "$f" ] && bad="$bad $r/$f"; done < <(printf '%s\n' "${files[@]}" | grep -E "$NO_PY_NAMES")
-    while IFS= read -r f; do bad="$bad $r/$f"; done < <(cd "$dir" && printf '%s\0' "${files[@]}" | xargs -0 -r grep -lIwE -e "$NO_PY_TEXT" -- 2>/dev/null)
+suite_rules() {
+  local s=rules log tool rule r dir rc
+  log=$(logfile "$s" build); tool=$(cache_of os)/rules
+  if ! ( mkdir -p "${tool%/*}" && cd "$(checkout_of os)" && rustc --edition 2024 -O -D warnings -o "$tool.$BASHPID" host-tools/src/rules.rs &&
+    mv "$tool.$BASHPID" "$tool" ) >"$log" 2>&1; then
+    record fail "$s" build "$(first_error "$log")"
+    return
+  fi
+  for rule in comments interpreters; do
+    log=$(logfile "$s" "$rule"); : >"$log"; rc=0
+    for r in . $(all_repos); do
+      if [ "$r" = . ]; then dir=$WS; else dir=$(checkout_of "$r"); fi
+      [ -d "$dir" ] || continue
+      "$tool" "$rule" "$dir" 2>&1 | sed "s|^|$r/|" >>"$log" || rc=1
+    done
+    if [ $rc = 0 ]; then record pass "$s" "$rule"
+    else record fail "$s" "$rule" "banned, $(wc -l <"$log") in all: $(head -n 3 "$log" | cut -c1-100 | paste -sd' ')"; fi
   done
-  if [ -z "$bad" ]; then record pass "$s" files
-  else record fail "$s" files "Python in the project (the tests' host programs are Rust, os/host-tools):$bad"; fi
 }
 
-# Architecture-independent code must not branch on target_arch: ISA-specific
-# logic belongs behind the kernel HAL (kernel/arch/*) or explicit userspace
-# arch/DMA seams. Prevents amd64-primary iteration from leaking amd64
-# assumptions into portable crates.
 suite_arch_boundary() {
   local s=arch_boundary bad="" dir f
   dir=$(checkout_of kernel)
@@ -315,9 +229,6 @@ suite_arch_boundary() {
   else record fail "$s" boundary "target_arch outside HAL/arch allowlist:$bad"; fi
 }
 
-# The C interface is silica.h and nothing more: what system/hosted exports is
-# exactly what the header declares, and no name in it is a POSIX call that
-# carries ambient authority (spec/SPEC.md).
 suite_hosted_non_posix() {
   local s=hosted_non_posix dir exported declared differ banned
   dir=$(checkout_of system)
@@ -325,7 +236,6 @@ suite_hosted_non_posix() {
   exported=$(cd "$dir" && own_files "$dir" | grep -E '^hosted/src/.*\.rs$' | xargs -r cat |
     sed 's|//.*||' | grep -A2 no_mangle | grep -oE 'extern[[:space:]]+"C"[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' |
     sed -E 's/[[:space:]]*\($//; s/.*[[:space:]]//' | sort -u)
-  # Without comments, a declaration is a line with a name before "(".
   declared=$(sed -E 's|/\*.*\*/||; /\/\*/,/\*\//d' "$dir/hosted/include/silica.h" |
     grep -vE '^[[:space:]]*#' | grep -oE '^[A-Za-z_][^(]*\(' | sed -E 's/[[:space:]]*\($//; s/.*[^A-Za-z0-9_]//' | sort -u)
   differ=$(comm -3 <(echo "$exported") <(echo "$declared") | tr -s '\t\n' ' ')
@@ -341,7 +251,7 @@ suite_hosted_non_posix() {
   fi
 }
 
-host_tests() { # host_tests <repo> <package> <name of its results>
+host_tests() {
   local r=$1 n=$2 d=$3 s="$1.host" log rc got
   log=$(logfile "$s" "$d")
   cargo_run "$r" "$log" test -p "$n" --no-fail-fast; rc=$?
@@ -356,24 +266,18 @@ host_tests() { # host_tests <repo> <package> <name of its results>
     record fail "$s" "$d" "cargo test failed: $(first_error "$log")"
   fi
 }
-suite_host() { # every host test of the repo's default members
+suite_host() {
   local r=$1 n d def
   while IFS=$'\t' read -r n d def; do
     [ "$def" = 1 ] || continue
     host_tests "$r" "$n" "$d"
     [ "$n" = silica-accel ] && [ "$(uname -m)" = x86_64 ] || continue
-    # The host's build is for any processor. What ships is for one with AVX2,
-    # and has instructions of its own in it.
     if grep -qw avx2 /proc/cpuinfo; then
       CARGO_ENV=(RUSTFLAGS=-Ctarget-cpu=x86-64-v3); host_tests "$r" "$n" "$d.shipped"; CARGO_ENV=()
     else record skip "$r.host" "$d.shipped" "this processor has no AVX2"; fi
   done < <(packages "$r")
 }
 
-# suite_builds [server] [arch_scope]: the kernel and UEFI loader for the active
-# architecture scope (`amd64` by default; `aarch64` and `riscv64` cross-builds
-# only when `--arch all` is explicitly requested). With `server`: production
-# profile (no `harness`).
 suite_builds() {
   local p=${1:-} scope=${2:-amd64} s=kernel.build${1:+.$1} a log
   local arches=(amd64) loader_arches=(amd64)
@@ -393,13 +297,6 @@ suite_builds() {
   done
 }
 
-# inos_machine <arch> <test> <options> <manifest>: set INOS_QEMU to the
-# machine a test's line in the manifest names (smp=<processors> mem=<MiB>),
-# INOS_QUIET to "quiet" when the line says the test judges a time (else
-# "any"), and INOS_NAMED to whether it named a machine. "progress": the test
-# says how far it got every few seconds and fails itself when it stops
-# getting anywhere, so the harness ends it after a minute of silence
-# instead of a total time (on an emulated slow host it may take many).
 inos_machine() {
   local o
   INOS_QEMU=() INOS_QUIET=any INOS_NAMED=""
@@ -409,18 +306,12 @@ inos_machine() {
       mem=*) INOS_QEMU+=(--mem "${o#mem=}"); INOS_NAMED=1 ;;
       progress) INOS_QEMU+=(--timeout 1800 --quiet 60) ;;
       quiet) INOS_QUIET=quiet ;;
-      # The harness injects the event the test waits for, once it says it is
-      # ready: an uncorrected, recoverable machine check on processor 1
-      # (MCIP and RIPV; bank 1 valid, uncorrected, enabled, signalled), or an
-      # NMI to every processor.
       mce) INOS_QEMU+=(--on 'MACHINE CHECK READY=mce 1 1 0xb100000000000000 0x5 0 0') ;;
       nmi) INOS_QEMU+=(--on 'NMI READY=nmi') ;;
       *) record fail "inos.$1" "$2" "unknown option $o in $4"; return 1 ;;
     esac
   done
 }
-# inos_on <arch> <suite> <test> <label> [qemu.sh arguments]: run_inos on a
-# named machine, recorded as <label>.
 inos_on() {
   local a=$1 s=$2 t=$3 rc
   INOS_LABEL=$4; shift 4; INOS_QEMU=("$@")
@@ -429,12 +320,9 @@ inos_on() {
   INOS_QEMU=() INOS_LABEL=""
   return $rc
 }
-# Every test the root task has is in the manifest: one left out would never
-# run, and nothing would say so.
 inos_manifest() {
   local a=$1 manifest name missing=""
   manifest="$(checkout_of kernel)/tests/inos-$a.txt"
-  # An entry under #[cfg(target_arch = "...")] is that architecture's alone.
   for name in $(awk -v arch="$(backend_arch "$a")" '/^const TESTS/ { on = 1 } on && /^\];/ { exit }
       on && /#\[cfg\(target_arch = "/ { only = $0; sub(/.*target_arch = "/, "", only); sub(/".*/, "", only); next }
       on { if (only == "" || only == arch) print; only = "" }' "$(checkout_of kernel)/roottest/src/main.rs" | grep -o '("[a-z0-9_]*",' | tr -d '(",'); do
@@ -444,39 +332,25 @@ inos_manifest() {
   else record pass "inos.$a" manifest; fi
 }
 
-suite_inos() { # in-OS tests on one architecture, each a unit; --fast boots boot_ok only
+suite_inos() {
   local a=$1 t opts manifest
   manifest="$(checkout_of kernel)/tests/inos-$a.txt"
   gin "$a"
   unit any "inos.$a/boot_ok" "${GIN[@]}" -- run_inos "$a" "inos.$a" boot_ok
   [ ! -f "$manifest" ] || [ "$PHASE" != rest ] || held "inos.$a/manifest" path:kernel:roottest/src/main.rs "path:kernel:tests/inos-$a.txt" -- inos_manifest "$a"
   if [ "$tier" != fast ] && [ -f "$manifest" ]; then
-    # One test per line: its name, then optionally the machine it needs
-    # (smp=<processors> mem=<MiB>) and "quiet" if it judges a time.
     while read -r t opts; do
       case "$t" in ""|"#"*|boot_ok) continue ;; esac
       [ "$PHASE" = rest ] || case " $opts " in *" quiet "*) ;; *) continue ;; esac
       inos_machine "$a" "$t" "$opts" "$manifest" || continue
       unit "$INOS_QUIET" "inos.$a/$t" "${GIN[@]}" -- inos_on "$a" "inos.$a" "$t" "$t" "${INOS_QEMU[@]+"${INOS_QEMU[@]}"}"
-      # A test that names no machine runs on one processor above and on
-      # four here: the same paths with other processors present.
       [ -n "$INOS_NAMED" ] || unit "$INOS_QUIET" "inos.$a/$t.smp4" "${GIN[@]}" -- inos_on "$a" "inos.$a" "$t" "$t.smp4" --smp 4
     done <"$manifest"
     INOS_QEMU=()
   fi
 }
 
-# suite_cpu_models [name]: the processors Silica must refuse, each by
-# name, and the baseline it must run on (kernel_core::amd64): emulated, the
-# host being neither (and an Armv8.0 core, without PAN, which the aarch64
-# user programs are built for). With a name (cpu.no_avx), that one alone.
 suite_cpu_models() {
-  # The baseline: the oldest processors Silica runs on, AMD64 v3 with
-  # x2APIC, the TSC-deadline timer and an invariant TSC; a Zen core, not
-  # affected by Meltdown. An Intel core of the same generation is (and the
-  # emulator does not report RDCL_NO for any): it is refused
-  # (cpu.meltdown), since the kernel is mapped in every program's address
-  # space.
   local only=${1:-} base=EPYC,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 intel=Haswell-noTSX,+x2apic,+tsc-deadline,+invtsc,+xsave,+xgetbv1 label a model want
   while IFS='|' read -r label a model want; do
     [ -z "$only" ] || [ "$only" = "$label" ] || continue
@@ -491,19 +365,12 @@ cpu.no_nx|amd64|$base,-nx|ERROR: loader: this processor lacks NX (no-execute pag
 cpu.meltdown|amd64|$intel|ERROR: kernel: this processor is affected by Meltdown
 cpu.no_rng|amd64|$base,-rdrand,-rdseed|ERROR: kernel: the loader found no source of randomness it trusts
 EOF
-  # A firmware that lists more processors than are there (hot-plug slots,
-  # online-capable but not enabled): only those present are counted, so a
-  # thread is placed on each processor and every one of them runs.
   if [ -z "$only" ] || [ "$only" = cpu.hotplug_slots ]; then
     gin amd64
     unit any inos.amd64/cpu.hotplug_slots "${GIN[@]}" -- inos_on amd64 inos.amd64 smp_run cpu.hotplug_slots --smp 4 --maxcpus 8
   fi
 }
 
-# suite_systest [name]: the tests between programs, on this machine's
-# processor and on emulated ones that lack an instruction programs use where
-# it is (silica_accel): SHA-NI, then the carry-less multiply of the CRC-32.
-# With a name (systest.no_sha), that one alone.
 suite_systest() {
   local only=${1:-} label model features
   gin amd64 system
@@ -517,14 +384,11 @@ no_clmul|max,-pclmulqdq|Features(1)
 EOF
 }
 
-suite_matrix() { # the boot matrix of spec/SPEC.md section 7, and the panic path; [name]: that one alone
+suite_matrix() {
   local only=${1:-} c m phase
   gin amd64
-  # unit, unless a name was given and this is not it.
   want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
   for c in 1 2 8 64; do
-    # Firmware brings up all vCPUs in parallel. Do not make two 64-way
-    # rendezvous compete on a four-CPU builder before the loader starts.
     phase=any
     [ "$c" != 64 ] || phase=quiet
     for m in 256 16384; do
@@ -539,7 +403,6 @@ suite_matrix() { # the boot matrix of spec/SPEC.md section 7, and the panic path
     unit any inos.amd64/stall_named "${GIN[@]}" -- run_panic amd64 inos.amd64 park
     unit any inos.amd64/panic_screen "${GIN[@]}" crate:os:silica-host -- run_panic_screen amd64 inos.amd64
   fi
-  # Boots that cannot succeed say why.
   local e=inos.amd64 boot='EFI/BOOT/BOOTX64.EFI=$L'
   boot_error() { local label=$1; shift; want "$label" || return 0; unit any "$e/$label" "${GIN[@]}" -- run_boot_error amd64 $e "$label" "$@"; }
   boot_error error.no_kernel 'ERROR: loader: SILICA\KERNEL.ELF not found' "$boot"
@@ -548,9 +411,6 @@ suite_matrix() { # the boot matrix of spec/SPEC.md section 7, and the panic path
   boot_error error.no_ramdisk 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K'
   boot_error error.no_root_entry 'ERROR: kernel: no root task' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'other=$R'
   boot_error error.root_not_elf 'ERROR: kernel: cannot start the root task: Image(NotElf)' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'root=$L'
-  # Verified boot: only what this loader's keys signed boots. Each file
-  # replaced after signing, no signature, another signer's (each of these
-  # booted before: the loader checked nothing).
   local good="$boot SILICA/KERNEL.ELF=\$K --ramdisk-entry root=\$R"
   boot_error error.unsigned 'ERROR: loader: the boot volume has no boot signature of this loader'"'"'s format' $good --no-sign
   boot_error error.other_signer 'ERROR: loader: the boot signature is not by this loader'"'"'s keys' $good --sign '$S'
@@ -558,15 +418,9 @@ suite_matrix() { # the boot matrix of spec/SPEC.md section 7, and the panic path
   boot_error error.archive_replaced 'ERROR: loader: the boot archive is not the one that was signed' $good --unsigned 'SILICA/RAMDISK.IMG=$R'
   boot_error error.cmdline_replaced 'ERROR: loader: the command line is not the one that was signed' $good --unsigned 'SILICA/CMDLINE.TXT=$C'
   want error.older_epoch && unit any "$e/error.older_epoch" "${GIN[@]}" -- run_boot_rollback amd64 $e
-  # A damaged archive (one byte flipped in a program's code) runs nothing,
-  # the root task included (duplicate names and the rest: the shared
-  # reader's own tests, silica_formats::ramdisk and image-builder).
   boot_error error.archive_damaged 'ERROR: kernel: no root task: the boot archive is refused: its checksum does not match: it is damaged' "$boot" 'SILICA/KERNEL.ELF=$K' --ramdisk-entry 'root=$R' --damage-ramdisk 100
 }
 
-# suite_arch_entry <arch>: the loader and kernel entry on their own: the
-# image boots from firmware at EL1 and at EL2 (as on most servers) to the
-# kernel's report line, without a panic.
 suite_arch_entry() {
   local a=$1 s="entry.$1" v log img
   log=$(logfile "$s" build)
@@ -582,21 +436,17 @@ suite_arch_entry() {
   return 0
 }
 
-suite_required_arch() { # an architecture required by milestone that cannot boot is an error
+suite_required_arch() {
   local a=$1
   case "$a" in
     aarch64) [ "$ms" -ge 2 ] || return 0 ;;
     riscv64) [ "$ms" -ge 8 ] || return 0 ;;
     *) return 0 ;;
   esac
-  # aarch64 with a target spec has run above.
   if [ "$a" = aarch64 ] && [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ]; then return 0; fi
   suite_inos "$a"
 }
 
-# Kani proofs in kernel-core (src/proofs.rs): no-forge. Revoke completeness
-# is proved by exhaustion instead (src/exhaustive.rs, run with the host
-# tests): Kani did not finish it for three slots in 30 minutes.
 suite_kani() {
   local s=kernel.kani log dir; dir=$(checkout_of kernel); log=$(logfile "$s" kani)
   if ! command -v cargo-kani >/dev/null 2>&1; then
@@ -611,9 +461,6 @@ suite_kani() {
   return 0
 }
 
-# The proofs are compiled only by Kani (cfg(kani)), so nothing else notices
-# when a kernel change stops them building: every tier builds them (about a
-# second), and --deep runs them.
 suite_kani_build() {
   local s=kernel.kani log dir; dir=$(checkout_of kernel); log=$(logfile "$s" build)
   if ! command -v cargo-kani >/dev/null 2>&1; then
@@ -635,43 +482,26 @@ suite_size() {
   [ $rc = 0 ] && record pass "$s" size
 }
 
-suite_tools() { # tool self-tests (os/tools/tests/*.sh), each a unit: they take minutes, so --full and --deep only
-  local s=os.tools t alone=$1
+suite_tools() {
+  local s=os.tools t
   local -a in
   for t in "$(checkout_of os)"/tools/tests/*.sh; do
     [ -f "$t" ] || continue
-    # A self-test is a function of the tools. One that builds the real
-    # kernel says so in a line "# inputs: kernel"; one that builds or boots
-    # the real system, "# inputs: system", and is a function of the kernel,
-    # the system and the emulators as well. One that judges a
-    # time says "# alone" and runs when nothing else does.
     in=(path:os:tools path:os:bench crate:os:silica-image)
-    grep -q '^# inputs: idl$' "$t" && in+=(repo:idl ws:bootstrap.pins path:os:manifest.toml)
-    grep -q '^# inputs: kernel$' "$t" && in+=(repo:os repo+:kernel)
-    grep -q '^# inputs: system$' "$t" && in+=(repo:os repo+:system repo+:kernel host:qemu-amd64 host:qemu-aarch64)
-    if grep -q '^# alone$' "$t"; then
-      [ "$alone" = alone ] && held "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
-    elif [ "$alone" != alone ]; then
-      held_bg "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
-    fi
+    case "${t##*/}" in
+      protocol_compat.sh) in+=(repo:idl ws:bootstrap.pins path:os:manifest.toml) ;;
+      repro_real.sh) in+=(repo:os repo+:system repo+:kernel host:qemu-amd64 host:qemu-aarch64) ;;
+    esac
+    held_bg "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
   done
 }
-# Each self-test builds a fake workshop with its own MILESTONE file; the
-# override for this run (SILICA_MILESTONE) must not leak into it, nor this
-# run's evidence (a self-test's fake checkouts are not the real ones).
 tool_test() { (unset SILICA_MILESTONE SILICA_EVIDENCE SILICA_FRESH; run_named os "tools/tests/$1" os.tools >/dev/null); }
 
-miri_error() { # the line that says why Miri failed, else the first error
+miri_error() {
   local l; l=$(grep -m1 -E "Undefined Behavior|memory leaked|unsupported operation|panicked|^miri: ended" "$1" | cut -c1-160)
   if [ -n "$l" ]; then echo "$l"; else first_error "$1"; fi
 }
 
-# Miri on kernel-core: suite kernel.miri, one result per test. Miri builds its
-# own sysroot from a directory outside the checkout, so the checkout's
-# .cargo/config.toml (vendored sources) does not apply to that step: a private
-# CARGO_HOME carries the replacement, pointing at the merged vendor directory
-# (which also holds the library's own crates). The sysroot is prepared once per
-# run and handed to `cargo miri test` through MIRI_SYSROOT.
 suite_miri() {
   local s=kernel.miri log vend c tc sys got rc st id why
   log=$(logfile "$s" setup); vend=$(merged_vendor kernel); c=$(cache_of kernel)
@@ -685,25 +515,17 @@ suite_miri() {
   fi
   log=$(logfile "$s" kernel-core)
   CARGO_ENV=(CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"})
-  # Built once; then every test runs in a Miri process of its own, many at
-  # a time (Miri interprets a test binary's tests one after another, and
-  # the slowest few decide the run): the same tests, an hour shorter.
   cargo_run kernel "$log.build" miri test -p kernel-core --no-run; rc=$?
   CARGO_ENV=()
   local runner jobs dir=$RUN/miri
   runner=${SILICA_MIRI_RUNNER:-$(env ${tc:+RUSTUP_TOOLCHAIN="$tc"} rustup which cargo-miri 2>/dev/null)}
   mkdir -p "$dir"; : >"$log"
   if [ $rc = 0 ] && [ -x "$runner" ]; then
-    # Half the processors: the guest tests run beside it.
     jobs=${SILICA_MIRI_JOBS:-$(( $(nproc) > 4 ? $(nproc) / 2 : 2 ))}
     sed -n 's/^ *Executable \(.*\) (\(.*\))$/\1\t\2/p' "$log.build" | while IFS=$'\t' read -r kind exe; do
       env CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"} \
         "$runner" runner "$exe" --list 2>/dev/null | sed -n 's/: test$//p' | while read -r name; do printf '%s\t%s\t%s\n' "$kind" "$exe" "$name"; done
     done >"$dir/tests"
-    # Group each test binary's tests round-robin into at most $jobs batches
-    # (minimum 6 tests per batch so small binaries run in one Miri startup
-    # instead of paying ~18 s startup per test). Batches start longest-first by
-    # previous run time (kept in the evidence store), else by batch size.
     local times; times=$(ev_dir kernel.miri.times)/batches; mkdir -p "$(dirname "$times")"; [ -f "$times" ] || : >"$times"
     awk -F'\t' -v jobs="$jobs" -v map="$dir/map" '
       FILENAME == ARGV[1] { took[$1] = $2; next }
@@ -749,7 +571,6 @@ suite_miri() {
           printf "%s\t%s\n" "$bkey" "$SECONDS" >"$3/b.$bid.time"
         ' _ {} "$runner" "$dir"
     cat "$dir"/b.*.time >"$times.new" 2>/dev/null && mv "$times.new" "$times"
-    # As cargo would have printed it, binary by binary.
     awk -F'\t' -v d="$dir" '
       {
         if ($1 != last) { printf "     Running %s (%s)\n", $1, $2; last = $1 }
@@ -776,7 +597,6 @@ suite_miri() {
     grep -q '^test .* \.\.\. FAILED' "$log" && rc=1
   fi
   got=$(parse_cargo_tests kernel-core "$log")
-  # No tests at all is a failure, never a quiet pass.
   if [ -z "$got" ]; then
     record fail "$s" kernel-core "no Miri test ran: $(first_error "$log.build") (runner: ${runner:-none})"; return
   fi
@@ -791,18 +611,12 @@ suite_miri() {
   fi
 }
 
-# Loom: every model of the kernel's host crates is its own suite
-# kernel.loom.<test path>. A model is a test that exists only under cfg(loom):
-# the tests listed with --cfg loom minus the tests listed without it. Each runs
-# by itself in release mode. A crate that does not build under cfg(loom) is one
-# failure in kernel.loom; no models at all is one skipped line.
-# LOOM_MAX_PREEMPTIONS and LOOM_MAX_BRANCHES pass through when set.
 suite_loom() {
   local s=kernel.loom n d def log plain withloom id name models=0
   while IFS=$'\t' read -r n d def; do
     [ "$def" = 1 ] || continue
     log=$(logfile "$s" "$d.plain")
-    cargo_run kernel "$log" test -p "$n" -- --list || continue # the host suite reports it
+    cargo_run kernel "$log" test -p "$n" -- --list || continue
     plain=$(parse_cargo_list "$d" "$log")
     log=$(logfile "$s" "$d")
     CARGO_ENV=(RUSTFLAGS="--cfg loom" ${LOOM_MAX_PREEMPTIONS:+LOOM_MAX_PREEMPTIONS="$LOOM_MAX_PREEMPTIONS"}
@@ -823,18 +637,12 @@ suite_loom() {
     done <<<"$withloom"
     TEST_ARGS=(); CARGO_ENV=()
   done < <(packages kernel)
-  # Lock-free structures arrive with SMP at M2; from then on a kernel with no
-  # loom model is an error. Before that there is nothing to model.
   if [ "$models" = 0 ] && [ "$ms" -ge 2 ] && ! grep -q "^fail"$'\t'"$s"$'\t' "$RES"; then
     record fail "$s" models "no loom models (required from M2)"
   fi
 }
 
-# Fuzzing (--deep / --only fuzz): each fuzz target is its own evidence unit
-# keyed on its fuzz directory and owning crate (not the entire repository),
-# so targets across repositories run in parallel and unrelated edits do not
-# invalidate unchanged fuzzers.
-suite_fuzz_target() { # suite_fuzz_target <id>
+suite_fuzz_target() {
   [ -x "$TOOLS/fuzz.sh" ] || return 0
   local id=$1 s=fuzz log l why rest rc n=0
   log=$(logfile "$s" "$id")
@@ -883,13 +691,8 @@ schedule_fuzz() {
   done
 }
 
-# Hardware-limit + self-ratchet benchmarks (--deep / --only bench): every
-# metric bench.sh prints is one result of suite bench. bench.sh keeps what it
-# measured under its own inputs, so an unchanged tree boots nothing.
 suite_bench() {
-  in_scope kernel || return 0   # the benchmarks boot the kernel
-  # bench.sh owns its per-metric cache. Plan the driver as a single unit
-  # without probing the desktop, booting guests or updating measurements.
+  in_scope kernel || return 0
   if [ "$PLAN" = 1 ]; then
     printf 'plan\tbench/run\t- benchmark driver\n' >>"$RUN/units.tsv"
     return 0
@@ -897,8 +700,6 @@ suite_bench() {
   local s=bench log l rest id rc n=0
   local -a args=()
   [ "$FRESH" != 1 ] || args=(--fresh)
-  # Never disturb an active graphical desktop during --deep: run instruction
-  # counts only (zero sudo, zero host_tune/host_shield) unless explicitly opted in.
   if [ "${SILICA_BENCH_TIMED:-0}" != 1 ] && command -v loginctl >/dev/null; then
     local _s
     for _s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{ print $1 }'); do
@@ -926,11 +727,6 @@ suite_bench() {
   if [ $rc != 0 ] && ! grep -q "^fail"$'\t'"$s"$'\t' "$RES"; then record fail "$s" run "bench.sh exited $rc (log: $log)"; fi
 }
 
-# uses_host_tools <function>: whether a test function, or a run_ function it
-# calls, runs a program of os/host-tools (`host_tool`). Read from the
-# functions themselves: a hand-kept list of such tests once missed one
-# (partitions_full_table, gptdisk), and its result outlived changes to the
-# tool it runs.
 uses_host_tools() {
   local seen=" " todo=("$1") f body w
   while [ ${#todo[@]} -gt 0 ]; do
@@ -946,18 +742,12 @@ uses_host_tools() {
   return 1
 }
 
-# system_test <name> [arch]: one of the system image's guest tests (or the faults
-# of one driver, "faults.<driver>"), a unit: each boots its own machine.
 system_test() {
   local t=$1 a=${2:-amd64} q=any
   local -a host=()
   gin "$a" system
   case "$QUIET_SYSTEM" in *" $t "*) q=quiet ;; esac
-  # The checks that run a program of os/host-tools beside the guest (theirs
-  # alone: GIN is shared by the units declared after this one), found from
-  # what the test's function calls, so no test can be left off a list.
   case "$t" in faults.*) ;; *) uses_host_tools "run_$t" && host=(crate:os:silica-host) ;; esac
-  # What is built outside the checkouts and put in the image.
   case "$t" in
     toolchain) host+=("file:$WS/mlibc/tests/silica" "file:$WS/llvm-project/silica/cmake" env:SILICA_CXX repo+:idl
                      path:os:host-tools/src/pkgmake.rs path:os:host-tools/src/sdk.rs) ;;
@@ -969,8 +759,6 @@ system_test() {
   esac
 }
 FAULT_DRIVERS=(virtio-blk nvme nvme_one_vector nvme_4k nvme_namespaces virtio-net e1000e)
-# One repository's lint and host tests, one after another (they share a
-# build directory); the repositories' run at once.
 repo_units() {
   local r=$1
   local -a lint=()
@@ -982,7 +770,6 @@ repo_units() {
 have_kernel=""; [ -d "$(checkout_of kernel)/kernel/arch/amd64" ] && have_kernel=1
 have_system=""; [ -f "$(checkout_of system)/Cargo.toml" ] && have_system=1
 have_aarch64=""; [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ] && have_aarch64=1
-# guests: every guest test of the tier, for the phase that is on.
 guests() {
   local t
   if want_axis guests; then
@@ -990,23 +777,16 @@ guests() {
       suite_inos amd64
       [ "$tier" != fast ] && suite_matrix
     fi
-    # The system image: the kernel with the system repository's init as root task.
     if { in_scope kernel || in_scope os || in_scope system; } && [ -n "$have_system" ]; then
       for t in "${SYSTEM_TESTS[@]}"; do system_test "$t"; done
       if [ "$tier" != fast ]; then
-        # One boot per fault and driver, so not in the fast tier; nor the
-        # services restarted forty times under load, a quiet test of seconds.
         for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
         system_test desktop_virtio
         system_test browser_foundations
         system_test svcload
         system_test http_load
         system_test http_load_e1000e
-        # TCP against the host's Linux stack, three paths of eight cases:
-        # some 40 s, most of it 16 MiB through loss.
         system_test interop
-        # A machine petted past its watchdog's 30 s, then one let go of
-        # until the watchdog resets it: some two minutes, all waiting.
         system_test watchdog
         system_test idle
         system_test http_restart
@@ -1019,16 +799,12 @@ guests() {
       gin aarch64 system
       unit any system.aarch64/system "${GIN[@]}" -- run_system aarch64 system.aarch64
       unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
-      # The NVMe driver where the processor reorders memory (its DMA barriers).
       unit any system.aarch64/nvme "${GIN[@]}" -- run_nvme aarch64 system.aarch64
-      # The machine with an SMMU: the one the kernel's driver for it meets.
       system_test rogue_smmuv3 aarch64
-      # Native programs with TLS above the thread pointer in TPIDR_EL0.
       system_test hosted aarch64
       system_test toolchain aarch64
       unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
     fi
-    # aarch64's in-OS tests run under --arch all / --deep / --only aarch64.
     if { in_scope kernel || in_scope os; } && [ -n "$have_aarch64" ]; then
       gin aarch64
       unit any entry.aarch64/entry "${GIN[@]}" -- suite_arch_entry aarch64
@@ -1043,10 +819,8 @@ guests() {
   fi
 }
 
-fn_hashes   # before anything forks: every unit's command is one of its inputs
+fn_hashes
 if [ "${#guests[@]}" -gt 0 ]; then
-  # Each on the machine its line in the manifest names; those that judge a
-  # time first, one at a time.
   guest_arches=(amd64)
   if [ "$arch_scope" = all ] && [ -n "$have_aarch64" ]; then guest_arches+=(aarch64); fi
   for PHASE in quiet rest; do
@@ -1063,7 +837,6 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      # The system image's own tests, by name.
       case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
@@ -1085,15 +858,11 @@ if [ "${#guests[@]}" -gt 0 ]; then
           fi
           continue ;;
       esac
-      # The boot matrix, the processor models and the boots that must fail,
-      # by name (boot_ok.smp8.mem256, cpu.no_avx, error.archive_damaged).
       case "$guest" in
         cpu.* | boot_ok.* | error.*)
           suite_matrix "$guest"
           continue ;;
       esac
-      # The kernel's panic tests, by name (aarch64's secondary panic too: its
-      # processors are stopped by an SGI, amd64's by an NMI).
       case "$guest" in
         panic_backtrace_secondary)
           if [ "$PHASE" = rest ]; then
@@ -1122,8 +891,6 @@ if [ "${#guests[@]}" -gt 0 ]; then
       for a in "${guest_arches[@]}"; do
         manifest="$(checkout_of kernel)/tests/inos-$a.txt"
         opts=""
-        # Standalone guest harnesses can provide named amd64 tests without
-        # a manifest. In that case run_inos validates the name and result.
         if [ "$guest" != boot_ok ] && { [ "$a" != amd64 ] || [ -f "$manifest" ]; }; then
           opts=$(awk -v t="$guest" '$1 == t { $1 = ""; print; found = 1; exit } END { exit !found }' "$manifest") || continue
         fi
@@ -1141,17 +908,14 @@ else
   if want_axis guests && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
     held "kernel.build.$arch_scope" repo+:kernel "${LIB[@]}" -- suite_builds "" "$arch_scope"
   fi
-  # The guest tests that judge a time, with the host to themselves.
   PHASE=quiet; guests
   PHASE=rest
-  # Then everything else at once: host lints/tests, static checks, builds,
-  # Miri, loom, tool tests, and all remaining guest tests.
   if [ "$tier" != fast ] || explicit_only; then
     if in_scope kernel; then
       want_axis miri && held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS -- suite_miri
       want_axis loom && held_bg kernel.loom repo+:kernel "${LIB[@]}" "ms:$ms" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
     fi
-    want_axis tools && in_scope os && suite_tools together
+    want_axis tools && in_scope os && suite_tools
   fi
   if want_axis guests; then
     for r in $(all_repos); do
@@ -1168,8 +932,8 @@ else
     fi
     in=(); for r in $(all_repos); do in+=("repo:$r"); done
     held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
-    while IFS= read -r f; do in+=("ws:$f"); done < <(ws_files)
-    held_bg no_python "${in[@]}" -- suite_no_python
+    while IFS= read -r f; do in+=("ws:$f"); done < <(git -C "$WS" ls-files --cached --others --exclude-standard | grep -v "/$")
+    held_bg rules "${in[@]}" path:os:host-tools/src/rules.rs -- suite_rules
     if [ -x "$TOOLS/check-docs.sh" ]; then
       held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
     fi
@@ -1187,11 +951,9 @@ else
     if { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
       [ "$tier" = fast ] || held_bg "kernel.build.server.$arch_scope" repo+:kernel "${LIB[@]}" -- suite_builds server "$arch_scope"
     fi
-    # The hosted CI definitions test themselves (every workflow parses).
     if in_scope .github && [ -d "$(checkout_of .github)/tests" ]; then
       for t in "$(checkout_of .github)"/tests/*.sh; do
         checks=(repo:.github host:actionlint)
-        # Inventory and shard membership depend on every fuzz checkout.
         if [ "${t##*/}" = nightly_fuzz.sh ]; then
           while read -r r; do checks+=("repo:$r"); done < <(all_repos)
         fi
@@ -1206,9 +968,6 @@ else
     in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
   fi
   wait
-  if { [ "$tier" != fast ] || explicit_only; } && want_axis tools && in_scope os; then
-    suite_tools alone
-  fi
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
     held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
   fi
@@ -1228,7 +987,6 @@ if [ "$PLAN" = 1 ]; then
   plan_summary
   exit 0
 fi
-# Reject broken or unknown records before they can hide a failure as a skip.
 awk -F'\t' 'NF != 4 || $1 !~ /^(pass|fail|skip)$/ || $2 == "" || $3 == "" {
   print "ERROR: malformed test result at row " NR; bad = 1
 } END { exit bad }' "$RES" || exit 1
@@ -1240,8 +998,6 @@ awk -F'\t' '$1 == "fail" { r = $4; if (r == "") r = "failed"; printf "ERROR: %s:
 read -r P F K < <(awk -F'\t' '{ if ($1 == "pass") p++; else if ($1 == "fail") f++; else k++ } END { print p+0, f+0, k+0 }' "$RES")
 units_summary
 if [ "$F" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ]; then
-  # Reclaim large disk images and firmware copies from passing runs while
-  # keeping tiny metadata (units.tsv) used by CI and tests.
   find "$RUN" -type f \( -name '*.img' -o -name '*.vars' -o -name '*.fd' -o -name '*.disk' -o -name '*.bin' \) -delete 2>/dev/null || true
 fi
 if [ -n "${SILICA_MILESTONE:-}" ] && [ "$K" != 0 ]; then

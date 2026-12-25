@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Golden images (spec/SPEC.md section 6.2): every approved picture of a
-# screen, checked or rewritten in one place.
-#   golden.sh [--update] [--host | --guest]
-# Host goldens: `cargo test` of each system crate with a goldens/ directory
-# (silica_golden::assert_golden!; host-only crates, not guest checks).
-# Guest goldens: the desktop guest test, whose desktopcheck shows its screens
-# on the console port (os/host-tools `screen golden`;
-# system/checks/desktopcheck/goldens/).
-# --update rewrites goldens from what the code renders now
-# (SILICA_GOLDEN_UPDATE=1) and removes guest goldens no screen shows any more;
-# then review the images (git status lists them) and commit them with the
-# change: approving the PR approves the pictures.
-# Actual and diff images of a mismatch: target/golden/ (host) and beside the
-# desktop guest's logs (guest).
-# Output: one line per crate or guest run, then "RESULT: pass= fail=".
-# Exit 0 when every golden matched (or was rewritten), 1 otherwise.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
 update="" host=1 guest=1
@@ -33,7 +17,6 @@ mkdir -p "$out"
 pass=0 fail=0
 
 if [ -n "$host" ]; then
-  # Crates (by package name) that keep goldens and are not guest checks.
   pkgs=()
   while IFS= read -r dir; do
     crate=$(dirname "$dir")
@@ -58,7 +41,6 @@ fi
 
 if [ -n "$guest" ]; then
   log=$out/guest.log
-  # Rewriting runs the guest again even when a pass on these inputs is held.
   if SILICA_GOLDEN_UPDATE=${update:+1} "$TOOLS/test.sh" --guest desktop ${update:+--fresh} >"$log" 2>&1; then
     echo "golden: guest: desktop ok${update:+ (rewritten where changed)}"; pass=$((pass + 1))
   else

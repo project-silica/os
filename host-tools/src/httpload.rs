@@ -1,37 +1,3 @@
-//! HTTP load from the host against a server in a guest (M4's exit test).
-//!
-//! `httpload <port> <requests> <connections> [restart|pipeline|quit-refused]`
-//!
-//! Sends `<requests>` `GET /<n>` requests over `<connections>` kept-alive
-//! connections at once, n cycling through sizes from 1 KiB to 1 MiB, and
-//! checks every body against the pattern the server sends (byte i is
-//! i % 251) and its length against Content-Length. Then asks `GET /quit`.
-//! Prints one line: answers, errors, bytes, seconds; exits 1 on any error.
-//!
-//! The connections are opened one after another, each through its first
-//! answer, and only then all run at once: QEMU's user-mode network listens
-//! on a forwarded port with a backlog of 1 (seen with ss: Send-Q 1), so
-//! connections opened together overflow the host's accept queue and
-//! complete only when the host retransmits, up to 30 s later. That is the
-//! emulator's port forwarding, not the system under test, which never sees
-//! them. A connection made anew after a failure is opened the same way.
-//! All are open before the load runs because a driver restarted under it
-//! takes the frames in its device with it: a handshake's first packet lost
-//! so is sent again by QEMU's network only 6 s later, with every
-//! connection still to be opened waiting behind it.
-//!
-//! With `restart`, the network stack is restarted during the load: a
-//! connection that fails (reset, or closed with no answer) is made anew and
-//! counted, and what is judged is the longest time without an answer (the
-//! outage, at most 1 s), that no body is ever wrong, and that every failure
-//! is a connection's (never a wrong answer).
-//! With `pipeline`, also check two requests sent together before a TCP
-//! half-close. Read both complete responses and wait for the server's EOF;
-//! and a 4 MiB answer with 400 requests (15 KiB, more than the server keeps
-//! of input) sent behind it before any of it is read: every answer whole.
-//! With `quit-refused`, no load: `GET /quit` must be answered 404 and the
-//! connection served after it (a server not allowed to end by it).
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::exit;
@@ -47,13 +13,10 @@ struct State {
     ok: usize,
     bytes: usize,
     wrong: usize,
-    /// When each failure happened (seconds into the run), and what it was.
     errors: Vec<(f64, String)>,
-    /// When each right answer arrived.
     done: Vec<Instant>,
 }
 
-/// One kept-alive connection, opened when its first request is made.
 struct Conn {
     port: u16,
     stream: Option<BufReader<TcpStream>>,
@@ -72,7 +35,6 @@ impl Conn {
         Ok(self.stream.as_mut().expect("opened above"))
     }
 
-    /// `GET <path>`: the status and the body (Content-Length bytes).
     fn get(&mut self, path: &str, close: bool) -> Result<(u16, Vec<u8>), String> {
         let request = format!(
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept-Encoding: identity\r\n{}\r\n",
@@ -133,7 +95,6 @@ impl Conn {
     }
 }
 
-/// All requests precede FIN. Each response and the server's EOF must follow.
 fn half_closed_pipeline(port: u16, sizes: &[usize], pattern: &[u8]) -> Result<(), String> {
     let mut c = Conn { port, stream: None };
     let r = c.open()?;
@@ -161,11 +122,6 @@ fn half_closed_pipeline(port: u16, sizes: &[usize], pattern: &[u8]) -> Result<()
     Ok(())
 }
 
-/// A large answer with, sent behind its request before any of it is read,
-/// requests whose heads come to more than the server keeps of input
-/// (8 KiB): every answer must come whole and in order. (The server took
-/// the waiting input for one oversized head while the large answer went
-/// out, and wrote a 431 over it.)
 fn long_pipeline(port: u16) -> Result<(), String> {
     const LARGE: usize = 4 << 20;
     const BEHIND: usize = 400;
@@ -200,8 +156,6 @@ fn long_pipeline(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// A complete oversized header received in the same read as its delimiter
-/// must not slip past the limit. A valid request can end on the last byte.
 fn header_limit(port: u16) -> Result<(), String> {
     const PREFIX: &str = "GET /1 HTTP/1.1\r\nHost: localhost\r\nX-Pad: ";
     for (size, expected) in [(8192, 200), (8193, 431)] {
@@ -225,8 +179,6 @@ fn header_limit(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// `GET /quit` on a server not allowed to end by it: answered 404, and the
-/// same connection is served after it.
 fn quit_refused(port: u16) -> Result<(), String> {
     let mut c = Conn { port, stream: None };
     let (status, _) = c.get("/quit", false)?;
@@ -268,8 +220,6 @@ fn main() {
     let state = Mutex::new(State::default());
     let opening = Mutex::new(());
     let all_open = Barrier::new(conns);
-    // Anchor the monotonic intervals to the packet and serial timestamps.
-    // Only Instant participates in the outage measurement.
     let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let start = Instant::now();
 
@@ -278,8 +228,6 @@ fn main() {
             s.spawn(|| {
                 let mut c = Conn { port, stream: None };
                 let mut first = true;
-                // Each connection waits once for all the others, whether or
-                // not its first request was answered or there was one for it.
                 let (mut tried, mut waited) = (false, false);
                 loop {
                     if tried && !waited {
@@ -287,8 +235,6 @@ fn main() {
                         waited = true;
                     }
                     tried = true;
-                    // A connection's first request is made alone (QEMU's
-                    // backlog of 1), the others at once.
                     let _alone = first.then(|| opening.lock().unwrap_or_else(|e| e.into_inner()));
                     let k = {
                         let mut st = state.lock().unwrap();
@@ -322,7 +268,6 @@ fn main() {
                         Err(e) => {
                             let at = start.elapsed().as_secs_f64();
                             st.errors.push((at, format!("request {k} (/{size}) at {at:.2} s: {e}")));
-                            // Made anew, one at a time as at the start.
                             c.stream = None;
                             first = true;
                         }
@@ -382,7 +327,6 @@ fn main() {
         for (_, e) in st.errors.iter().take(30) {
             println!("httpload: {e}");
         }
-        // A restart that failed no connection did not happen under the load.
         let failed = st.wrong > 0 || gap > Duration::from_secs(1) || errors == 0 || st.ok + errors != total;
         exit(i32::from(failed));
     }

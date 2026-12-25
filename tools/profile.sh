@@ -1,52 +1,4 @@
 #!/usr/bin/env bash
-# Profile of one kernel path (spec/SPEC.md section 6.3).
-#   profile.sh [--bench <name>] [--kvm] [--roofline] [--system|--fs|--fs-meta] [--times <n>] [--per <n>] [--top <n>] [--lines]
-#              [--kernel <dir>] [--count] [--out <dir>] [--image <disk image>]
-#
-# Builds the amd64 image whose root task runs "bench=<name>[:<times>]"
-# (default ipc: only the IPC round trip; null, ctx, fault, timer), boots it,
-# and attributes what the kernel did to the function containing each
-# instruction (with --lines: to its source line).
-#
-# Default: instructions. One boot under QEMU TCG with icount (one
-# instruction per translation block, so the counts are exact and repeat
-# from run to run) and the plugin tools/profile/insncount.c, counting what
-# ran on processor 0 (where the benchmarks run). The figures are divided by
-# --per (default 22000, the samples plus warm-up of one benchmark), so they
-# are per operation. Boot work (chiefly the timer calibration in kmain) is
-# counted too and shows as a fixed amount per operation.
-#
-# --kvm: processor cycles. One boot under KVM with one virtual processor
-# pinned to the host's fastest core (as bench.sh pins), the benchmark repeated --times times
-# (default 300, so the run is long enough to sample); the host's perf samples
-# the guest's instruction pointer every 10007 cycles spent in the guest.
-# Figures are each function's share of the guest-kernel samples, in percent.
-# Needs perf and passwordless sudo (guest samples are privileged).
-#
-# --system (implies --kvm): the system image's block check instead, sampled
-# only through its depth-1 reads (one
-# virtual processor for the driver and one for the client, the disk as
-# bench.sh's), so a block read's cycles are seen: the kernel's by function,
-# and user mode as one figure, `<user>` (programs share one address layout,
-# so an address names no program).
-# --fs (implies --kvm): the filesystem benchmark (fsbench, on a blank
-# 256 MiB disk) instead, sampled through 3000000 opens and reads of one page
-# (its option profile=1; --fs-meta: 1000000 files created, renamed and
-# removed, profile=meta): the kernel, the filesystem service and the
-# benchmark each by function (the benchmark is linked apart, at 0x40000000,
-# so its addresses name it).
-# --kernel profiles another checkout of the kernel repository (an older
-# commit, to compare one path before and after a change).
-# --count (instructions only): print just "COUNT <n>", every kernel
-# instruction processor 0 executed in the whole boot; bench.sh takes the
-# difference between --times 2 and --times 1 as the exact count of one
-# benchmark. --out puts the work files in <dir> (default target/profile), so
-# several profiles can run at once. --image boots a ready image (built with
-# "bench=<name>:<times>" on its command line) instead of building one:
-# bench.sh builds its counting images once and counts them all at once.
-# Output: the benchmark's own BENCH lines, then "<figure> <function>" lines,
-# largest first, then "TOTAL <n>" (operations' instructions, or samples).
-# Exit 0, or 2 on a setup error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
 fsprof=1 mode=ipc per=22000 top=40 lines=0 kvm=0 roofline=0 times="" count=0 out=$OUTBASE/profile image="" system=0
@@ -89,8 +41,6 @@ if [ $kvm = 1 ]; then
     cpu=$(fastest_cpus 2)
     "$TOOLS/qemu.sh" --image "$img" --serial "$out/serial" --timeout 600 --smp 2 ${cpu:+--pin "$cpu"} --disk "$out/fs.disk" >"$out/qemu.log" 2>&1 &
   elif [ $system = 1 ]; then
-    # The system image's block check alone, its disk as bench.sh's (no
-    # event indices), on two processors: the driver's and the client's.
     img=$(build_system_image amd64 "$out/build.log" "checks=block off=netd bench") || die "image build failed (log: $out/build.log)"
     cpu=$(fastest_cpus 2)
     "$TOOLS/qemu.sh" --image "$img" --serial "$out/serial" --timeout 600 --smp 2 ${cpu:+--pin "$cpu"} --disk-props event_idx=off >"$out/qemu.log" 2>&1 &
@@ -101,7 +51,6 @@ if [ $kvm = 1 ]; then
   fi
   elf=$(art_dir amd64)/kernel.elf
   q=$!
-  # qemu.sh starts QEMU itself; find that process among its children.
   pid=""
   for _ in $(seq 100); do
     pid=$(pgrep -P "$q" -f "$QEMU_AMD64 " || true)
@@ -157,7 +106,6 @@ if [ $kvm = 1 ]; then
     sudo -n kill -INT $(pgrep -P "$p" perf || echo "$p") 2>/dev/null; wait "$p" 2>/dev/null
     wait "$q"
   elif [ $system = 1 ]; then
-    # Only the depth-1 reads: from the check before them to their result.
     until serial_has "$out/serial" 'block_many_pages PASS'; do kill -0 "$q" 2>/dev/null || break; sleep 0.01; done
     sudo -n perf record -q -e "$PMU_CYCLES" -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1 &
     p=$!
@@ -168,16 +116,10 @@ if [ $kvm = 1 ]; then
     sudo -n perf record -q -e "$PMU_CYCLES" -c 10007 -p "$pid" -o "$out/perf.data" >/dev/null 2>&1
     wait "$q"
   fi
-  # Samples taken in the guest kernel carry the guest's address; one line
-  # per sample, weight 1. With --system the guest's user mode counts too, as
-  # one: programs share their layout, so an address names no program.
   sudo -n perf script -f -i "$out/perf.data" -D 2>/dev/null |
     sed -n 's/.*PERF_RECORD_SAMPLE(IP, 0x[0-9a-f]*): [0-9/]*: 0x\([0-9a-f]*\) period.*/\1 1/p' |
     awk -v sys=$system '/^ffff/ { print; next } sys == 2 { print "u" $1, 1; next } sys { u++ } END { if (u) print "user", u }' >"$out/counts"
   user=$(awk '$1 == "user" { print $2 }' "$out/counts"); sed -i '/^user /d' "$out/counts"
-  # --fs: user mode by function too. The benchmark is linked at 0x40000000
-  # and every other program at 0x400000; while it runs, the filesystem
-  # service is the only other program at work.
   if [ $system = 2 ]; then
     for p in fsd fsbench; do
       nm -n -C --defined-only "$(art_dir amd64)/system/$p.elf" | awk -v p=$p '$2 ~ /^[tTwW]$/ { a = $1; $1 = ""; $2 = ""; sub(/^  /, ""); gsub(/ /, "_"); print a "\t" p ":" $0 }'
@@ -186,7 +128,6 @@ if [ $kvm = 1 ]; then
       { x = strtonum("0x" $1); lo = 0; hi = n - 1; r = "user:??"
         while (lo <= hi) { m = int((lo + hi) / 2); if (a[m] <= x) { r = f[m]; lo = m + 1 } else hi = m - 1 }
         u[r]++ } END { for (r in u) print u[r], r }' "$out/usyms" - >"$out/ufuncs"
-    # By address too, for a closer look (addr2line against the ELF).
     grep '^u' "$out/counts" | cut -c2- | cut -d' ' -f1 | sort | uniq -c | sort -rn >"$out/uaddrs"
     sed -i '/^u/d' "$out/counts"
   fi
@@ -202,8 +143,6 @@ else
   img=$image
   [ -n "$img" ] || img=$(build_image amd64 "$out/build.log" "bench=$mode:$times") || die "image build failed (log: $out/build.log)"
   elf=$(art_dir amd64)/kernel.elf
-  # The emulated firmware occasionally hangs before it starts the loader
-  # (as in qemu.sh); such a boot is tried once more. Nothing of Silica ran.
   for attempt in 1 2; do
     cp "$vars" "$out/vars.fd"
     rm -f "$out/serial" "$out/counts"
@@ -237,14 +176,7 @@ if [ $count = 1 ]; then
   exit 0
 fi
 tr -d '\r' <"$out/serial" | grep -a '^BENCH ' | grep -v DONE | sort | uniq -c | sort -rn | head -n 5
-# Symbolize: link-time address = runtime - slide. awk's numbers are doubles,
-# exact only below 2^53, so the arithmetic is on the low 48 bits; every
-# kernel address has the same upper 16 bits (ffff) and the slide is far
-# smaller than 2^48.
 awk -v s="$slide" 'BEGIN { s = strtonum(s) } { a = strtonum("0x" substr($1, length($1) - 11)) - s; printf "ffff%012x %s\n", a, $2 }' "$out/counts" >"$out/linked"
-# Attribute each instruction to the function symbol that contains it (the
-# outermost function, not an inlined helper), or with --lines to its source
-# line (innermost, file:line).
 if [ "$lines" = 1 ]; then
   cut -d' ' -f1 "$out/linked" | sed 's/^/0x/' | addr2line -C -e "$elf" | sed 's/ (discriminator.*//' >"$out/funcs"
 else

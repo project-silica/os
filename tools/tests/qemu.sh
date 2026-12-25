@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/qemu.sh (component A04). Runs a private copy of
-# the tool suite in a disposable fake workshop with a fake firmware tree and a
-# fake `qemu-system-x86_64` first on PATH, so every outcome (success, guest
-# failure, silent exit, hang, screendump) is exercised without a guest. A last
-# group runs the real QEMU with a non-bootable disk when it is installed.
-# One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -23,12 +17,6 @@ fw_files() { mkdir -p "$FW/usr/share/OVMF"; echo code >"$FW/usr/share/OVMF/OVMF_
 fw_files
 echo disk >"$FX/disk.img"
 
-# The fake QEMU. FAKE_MODE: exit:<n> | silent | hang (after the firmware
-# started the loader) | talk (started, a line every half second for 6 s,
-# then silent) | fwhang (in the firmware) | exithang (after the loader
-# started, until the monitor is asked something) | shot:<n> (serves one
-# monitor "screendump <file>" command, then exits with <n>). It records its
-# argument vector in $FAKE_ARGV and writes a line to the serial file.
 cat >"$BIN/qemu-system-x86_64" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_ARGV"
@@ -103,7 +91,7 @@ esac
 MONITOR
 chmod +x "$BIN/monitor-command"
 
-run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, status in $RC, seconds in $SECS
+run() {
   local mode=$1; shift
   local t0=$SECONDS
   : >"$FX/argv"
@@ -114,24 +102,18 @@ run() { # run <mode> <args...>: qemu.sh with the fake QEMU; output in $OUT, stat
   RC=$?; SECS=$((SECONDS - t0))
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
-# Inspect the recorded vector directly. With pipefail a successful grep -q
-# can close a pipe before printf writes the last arguments. Check singletons
-# together with their values: -display none must never satisfy -vga none.
 option_is() {
   awk -v opt="$1" -v want="$2" '
     $0 == opt { count++; if ((getline) > 0 && $0 == want) matched++ }
     END { exit (count != 1 || matched != 1) }
   ' "$FX/argv"
 }
-expect() { # expect <name> <rc> <ERROR lines>
+expect() {
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 500))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 500))"
 }
 
-# ---- outcomes ---------------------------------------------------------------
 S=$FX/serial.log
-# Console prompts wait for input without writing a newline. A stamped
-# run must expose the same bytes to monitor rules before the guest exits.
 run prompt --image "$FX/disk.img" --serial "$S" --timeout 3 --stamp "$FX/times" --until '^silica> $'
 expect "stamped prompt" 0 0
 cmp -s "$S" <(printf 'silica: ready\r\n\0silica> ') || bad "stamping changed the raw serial bytes"
@@ -146,16 +128,11 @@ grep -qx stale "$S" && bad "the serial file was not truncated at start"
 [ -z "$OUT" ] || bad "success printed output: $OUT"
 grep -qx -- -qmp "$FX/argv" && bad "ordinary boot exposed QMP"
 
-# Select two CPUs available to this job, even in a sparse cpuset. Use
-# real affinity operations on the private emulator process only.
 read -r main vcpu < <(awk '/^Cpus_allowed_list:/ {
   split($2, masks, ","); split(masks[1], first, "-"); split(masks[2], second, "-")
   print first[1], (first[2]+0 > first[1]+0 ? first[1]+1 : second[1])
 }' /proc/self/status)
 if [ -n "$vcpu" ] && command -v taskset >/dev/null; then
-  # Force the watcher to run before the launcher's taskset. The initial
-  # mask must agree with the placement of an ordinary worker regardless
-  # of which of the two acts first.
   ln -s "$(command -v taskset)" "$BIN/host-taskset"
   cat >"$BIN/taskset" <<'LAUNCH'
 #!/usr/bin/env bash
@@ -217,8 +194,6 @@ case "$OUT" in *timeout*) ;; *) bad "timeout ERROR does not say timeout" ;; esac
 case "$OUT" in *"booting once more"*) bad "a loader that hangs whoever looks was tried again" ;; esac
 case "$OUT" in *"$S"*) ;; *) bad "timeout ERROR does not name the serial file" ;; esac
 [ "$SECS" -ge 2 ] && [ "$SECS" -le 8 ] || bad "timeout took ${SECS}s for --timeout 2"
-# --quiet: a guest that keeps talking is not ended by it; one that stops is,
-# that many seconds after its last line, long before --timeout.
 run talk --image "$FX/disk.img" --serial "$S" --timeout 60 --quiet 2
 expect "silence" 124 1
 case "$OUT" in *"no output for 2s"*) ;; *) bad "a silent guest must be reported as silent: $OUT" ;; esac
@@ -227,7 +202,6 @@ grep -qx 'still going 12' "$S" || bad "--quiet ended the guest while it was stil
 if [ -f "$FX/pid" ] && kill -0 "$(cat "$FX/pid")" 2>/dev/null; then
   bad "the guest is still running after it was found silent"; kill -9 "$(cat "$FX/pid")" 2>/dev/null
 fi
-# The firmware has its own allowance, and its timeout says where it stopped.
 SILICA_FW_TIMEOUT=2 run fwhang --image "$FX/disk.img" --serial "$S" --timeout 60
 expect "firmware timeout" 124 1
 case "$OUT" in *"timeout after 2s in the firmware"*) ;; *) bad "a firmware stall must be reported as one, after the firmware's allowance: $OUT" ;; esac
@@ -236,19 +210,14 @@ case "$OUT" in *"booting once more"*) ;; *) bad "a firmware stall must be tried 
 if [ -f "$FX/pid" ] && kill -0 "$(cat "$FX/pid")" 2>/dev/null; then
   bad "the guest is still running after the timeout"; kill -9 "$(cat "$FX/pid")" 2>/dev/null
 fi
-# It may stall when the loader has started, too: the kernel then starts as
-# the monitor looks. (One that hangs whoever looks is not tried again: above.)
 run exithang --image "$FX/disk.img" --serial "$S" --timeout 2
 expect "a stall in the firmware's exit" 124 1
 case "$OUT" in *"in the firmware's exit"*"booting once more"*"timeout after 2s in the firmware's exit"*) ;; *) bad "a stall the monitor ends must be tried once more, and reported if it comes again: $OUT" ;; esac
 grep -qx 'hello from the fake guest' "$S" || bad "serial output lost on timeout"
 
-# ---- default serial file, arguments handed to QEMU ----------------------------
-# A run that needs KVM must not silently substitute an emulated CPU.
 REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img"
 expect "KVM required but disabled" 2 1
 [ ! -s "$FX/argv" ] || bad "started a default machine without required KVM"
-# CPU model tests explicitly request emulation, including inside that run.
 REQUIRE_KVM=1 NO_KVM=1 run exit:33 --image "$FX/disk.img" --cpu max
 expect "explicit processor emulation" 0 0
 option_is -cpu max && option_is -machine q35 || bad "explicit CPU model did not use emulation"
@@ -273,28 +242,22 @@ option_is -m 512 || bad "--mem not passed"
 
 m=$(grep -m1 '^unix:' "$FX/argv"); m=${m#unix:}; m=${m%%,*}
 [ -n "$m" ] && [ "${#m}" -le 60 ] || bad "the monitor socket path '$m' is not short (unix socket paths are limited to about 100 bytes)"
-# relative serial and image paths still work (the guest runs in its own directory)
 (cd "$FX" && cp disk.img rel.img)
 run exit:33 --image rel.img --serial rel-serial.log --timeout 20
 expect "relative paths" 0 0
 [ -s "$FX/rel-serial.log" ] || bad "a relative --serial path was not honoured"
 grep -Fq "file=$FX/rel.img" "$FX/argv" || bad "a relative --image path was not made absolute"
 
-# --memfd-share wires memory-backend-memfd for virtio-gpu-gl-pci Venus blob/hostmem
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --memfd-share
 expect "--memfd-share" 0 0
 grep -q 'memory-backend=mem0' "$FX/argv" || bad "--memfd-share did not set memory-backend=mem0 on -machine"
 grep -qx 'memory-backend-memfd,id=mem0,size=512M,share=on' "$FX/argv" || bad "--memfd-share did not add memory-backend-memfd object"
-# --gpu-3d is the host's GPU with its memory shared, and what it says of how that is cached kept
 run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --mem 512 --gpu-3d xres=1280
 expect "--gpu-3d" 0 0
 grep -q '^virtio-gpu-gl-pci,venus=on,.*,xres=1280$' "$FX/argv" || bad "--gpu-3d did not add the GPU"
 grep -q 'memory-backend=mem0' "$FX/argv" || bad "--gpu-3d did not share the memory"
 ! grep -q 'accel=kvm' "$FX/argv" || bad "--gpu-3d left the guest's memory types ignored under KVM"
 
-# ---- screendump ---------------------------------------------------------------
-# A line can arrive after the first trigger was tested but before --until.
-# Make the second monitor command deliver that line, independent of timing.
 run trigger --image "$FX/disk.img" --serial "$S" --timeout 10 \
   --on '^done$=capture' --on '^silica: ready$=finish' --until '^done$'
 expect "final serial trigger" 0 0
@@ -312,7 +275,6 @@ run exit:33 --image "$FX/disk.img" --serial "$S" --timeout 20 --screendump "$P" 
 [ "$(nerr)" = 1 ] || bad "a requested screendump that was never taken gave $(nerr) ERROR lines, expected 1"
 [ "$RC" != 0 ] || bad "a requested screendump that was never taken still exited 0"
 
-# ---- usage and setup errors -----------------------------------------------------
 run exit:33 --timeout 5
 expect "no --image" 2 1
 run exit:33 --image "$FX/nonexistent.img"
@@ -335,7 +297,6 @@ run exit:33 --image "$FX/disk.img"
 expect "no firmware" 2 1
 fw_files
 
-# ---- real QEMU, when installed: a disk that cannot boot ---------------------------
 fw=""
 for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd; do
   [ -f "$f" ] && fw=$f

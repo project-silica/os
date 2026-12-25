@@ -1,35 +1,3 @@
-//! `remoteprobe`: what someone who is not, or is not only, an owner does to
-//! a machine's remote management service, for the remote test
-//! (os/tools/lib/tests.sh, `run_remote`) to check that it gets nothing.
-//!
-//! ```text
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> replay <n> <seconds>
-//!     records an owner's first handshake message (as anyone on the path
-//!     can), then opens <n> connections that each send it again and then a
-//!     frame that never ends, a byte a second; succeeds if the machine
-//!     closed every one of them within <seconds>
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> old-first <seconds>
-//!     sends one owner's first handshake message made <seconds> ago (as one
-//!     recorded then and sent now); succeeds if the machine closes the
-//!     connection without answering it
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> silent <n> <seconds> [monitor]
-//!     opens <n> connections that send nothing. With a private QEMU monitor
-//!     checks each guest handshake on the otherwise idle forward. Every
-//!     connection must close within <seconds> including setup.
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> trickle-session <seconds>
-//!     as an owner, opens a session and makes one call, then starts a frame
-//!     that never ends, a byte a second; succeeds if the machine closed the
-//!     session within <seconds> (bytes are not messages)
-//! remoteprobe -i <owner key> -m <machine key> <host>:<port> send-hold <bytes> <seconds>
-//!     as an owner, sends a piece of a program past the largest one and a
-//!     piece with the service manager's retired `stage` (both must be
-//!     refused), then <bytes> bytes of a program it never asks to run, and
-//!     keeps the session, idle, for <seconds>; succeeds if the pieces
-//!     were refused and the bytes taken
-//! ```
-//!
-//! Exit status: 0 the machine held, 1 it did not (said on stderr), 2 usage.
-
 use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -73,7 +41,6 @@ fn main() {
     }
 }
 
-/// See the module's documentation.
 fn old_first(host: &str, owner: &Keypair, machine: &[u8; 32], ago: u64) {
     let mut e = [0u8; 32];
     random(&mut e);
@@ -98,10 +65,7 @@ fn old_first(host: &str, owner: &Keypair, machine: &[u8; 32], ago: u64) {
     }
 }
 
-/// See the module's documentation.
 fn replay(host: &str, owner: &Keypair, machine: &[u8; 32], n: usize, seconds: u64) {
-    // The owner's first message, as it crosses the network: sent once and
-    // answered, so it is one the machine takes.
     let mut e = [0u8; 32];
     random(&mut e);
     let mut first = [0u8; noise::FIRST + STAMP];
@@ -115,8 +79,6 @@ fn replay(host: &str, owner: &Keypair, machine: &[u8; 32], n: usize, seconds: u6
     tcp.read_exact(&mut len2)
         .unwrap_or_else(|_| fail("the machine did not answer the owner's first message"));
     drop(tcp);
-    // Replayed on `n` connections, each then starting a frame of the largest
-    // length and sending it a byte a second, which never ends.
     let conns = (0..n)
         .map(|_| {
             let mut t = TcpStream::connect(host).unwrap_or_else(|e| fail(format!("{host}: {e}")));
@@ -128,8 +90,6 @@ fn replay(host: &str, owner: &Keypair, machine: &[u8; 32], n: usize, seconds: u6
     hold(conns, Instant::now(), seconds, "replayed handshakes", true);
 }
 
-/// HMP acknowledges a command with a fresh prompt. Only the private
-/// monitor of the guest under test is connected here.
 fn monitor_reply(socket: &mut std::os::unix::net::UnixStream) -> std::io::Result<String> {
     let mut reply = Vec::new();
     let mut buf = [0u8; 4096];
@@ -143,9 +103,6 @@ fn monitor_reply(socket: &mut std::os::unix::net::UnixStream) -> std::io::Result
     String::from_utf8(reply).map_err(std::io::Error::other)
 }
 
-/// Count only completed guest handshakes on the specified loopback
-/// forward. A listening socket or a host connection waiting for its SYN
-/// to reach the guest cannot stand in for a silent peer.
 fn established(reply: &str, port: u16) -> usize {
     reply
         .lines()
@@ -168,9 +125,6 @@ fn forwarded(host: &str, n: usize, monitor: &str) -> std::io::Result<Vec<TcpStre
     socket.set_read_timeout(Some(setup))?;
     monitor_reply(&mut socket)?;
     let mut conns = Vec::new();
-    // The host's TCP connect can finish even with a full accept queue.
-    // Wait for each peer *inside* the forwarder before opening the next.
-    // Until all n are present no other client uses this forward.
     for expected in 0..=n {
         if expected > 0 {
             conns.push(TcpStream::connect_timeout(
@@ -218,7 +172,6 @@ fn count_only_the_guests_established_remote_peers() {
     assert_eq!(established(reply, 12345), 0);
 }
 
-/// See the module's documentation.
 fn silent(host: &str, n: usize, seconds: u64, monitor: Option<&str>) {
     let start = Instant::now();
     let conns = match monitor {
@@ -234,11 +187,9 @@ fn silent(host: &str, n: usize, seconds: u64, monitor: Option<&str>) {
     hold(conns, start, seconds, "silent connections", false);
 }
 
-/// See the module's documentation.
 fn trickle_session(host: &str, owner: &Keypair, machine: &[u8; 32], seconds: u64) {
     let conn = Rc::new(RefCell::new(Conn::connect(host, owner, machine)));
     {
-        // One whole message: the session is the owner's, proven.
         let mut s = session::Client::<Channel, NoCap>::from(Channel {
             conn: conn.clone(),
             channel: silica_remote::SESSION,
@@ -257,11 +208,6 @@ fn trickle_session(host: &str, owner: &Keypair, machine: &[u8; 32], seconds: u64
     hold(vec![t], Instant::now(), seconds, "trickling owner sessions", true);
 }
 
-/// Keep `conns` open for at most `seconds`, reading what comes, with
-/// `trickle` a byte a second on each; succeed when the machine has closed
-/// every one of them, having answered none with as much as a byte (a
-/// replayed first message answered is the machine taking it for the
-/// owner's).
 fn hold(mut conns: Vec<TcpStream>, start: Instant, seconds: u64, what: &str, trickle: bool) {
     let n = conns.len();
     let mut closed: Vec<Option<Duration>> = vec![None; n];
@@ -319,7 +265,6 @@ fn hold(mut conns: Vec<TcpStream>, start: Instant, seconds: u64, what: &str, tri
     }
 }
 
-/// See the module's documentation.
 fn send_hold(host: &str, owner: &Keypair, machine: &[u8; 32], bytes: u64, seconds: u64) {
     let conn = Rc::new(RefCell::new(Conn::connect(host, owner, machine)));
     let channel = |channel| Channel {

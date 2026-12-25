@@ -1,23 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible builds check (spec/SPEC.md section 6.2; component A10).
-#   repro.sh [--system]
-# With --system, also build and compare the bootable image containing init,
-# the services, their drivers and the manifests (from the same copies).
-# Builds the amd64 kernel, the UEFI loader and the disk image twice, each time
-# from its own copy of the kernel and os checkouts (tracked files and files not
-# ignored, so uncommitted work is checked too) in a different directory with its
-# own build cache, and compares the artifacts byte for byte in the order kernel
-# (kernel.elf), loader (BOOTX64.EFI), disk image (disk.img). The builds are
-# those of every image (lib/build.sh, lib/rustc.sh), with nothing added.
-# Prints one line per artifact and a final "REPRO: OK". On the first artifact
-# that differs, or a build that fails, prints one "ERROR: repro: ..." line and
-# "REPRO: FAILED", and keeps both copies of a differing artifact under
-# target/logs/repro/<artifact>/. Full build logs go to target/logs/repro/.
-# Exit 0 reproducible, 1 not reproducible or a build failed, 2 usage error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 . "$TOOLS/lib/build.sh"
-# The os workspace names idl and system crates (its host tools), so cargo
-# loads it only with them beside it: every build copies all four.
 repos=(kernel os idl system)
 artifacts=(kernel.elf BOOTX64.EFI disk.img)
 include_system=no
@@ -33,23 +16,20 @@ OUT=$LOGS/repro
 rm -rf "${OUT:?}"; mkdir -p "$OUT"
 trap 'rm -rf "${RUN:?}"' EXIT
 
-fail() { # one ERROR line, one verdict line
+fail() {
   err "$1"; echo "REPRO: FAILED"; exit 1
 }
-first_error() { # first error-looking line of a log, trimmed
+first_error() {
   { grep -m1 -E '^(error|ERROR)' "$1" || tail -n 1 "$1"; } 2>/dev/null | cut -c1-160
 }
-copy_tree() { # copy_tree <checkout> <dir>: the working tree without ignored files and without .git
+copy_tree() {
   mkdir -p "$2"
   git -C "$1" ls-files -z --cached --others --exclude-standard |
     tar -C "$1" --null -T - --ignore-failed-read -cf - 2>/dev/null | tar -C "$2" -xf -
 }
 
-# build <n> <dir-name>: builds in $RUN/<dir-name> and keeps the artifacts in $RUN/out<n>.
 build() (
   local n=$1 base=$RUN/$2 p r
-  # These cold builds have no later cache consumer. Removing the run
-  # reclaims their caches as well as their source copies.
   OUTBASE=$base
   unset PIECES_ONCE PIECES_DIR UNIT_DIR PATCH_DONE
   for r in "${repos[@]}"; do
@@ -72,9 +52,6 @@ build() (
   fi
 )
 
-# Vary collation as well as the source path. In a language locale a glob
-# can put entropycheck.elf before entropy.elf, changing the system archive.
-# Minimal build hosts may have only the C locale.
 other_locale=$(locale -a | awk '!/^(C([.].*)?|POSIX)$/ && !found { print; found=1 }')
 LC_ALL=C build 1 build-one || exit 1
 LC_ALL=${other_locale:-C} build 2 build-two-in-another-directory || exit 1

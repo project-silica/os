@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Runs locally the same steps as the hosted lanes (test.sh, then check-deps.sh).
-#   ci.sh fast    [--repo <repo>]
-#   ci.sh nightly [--repo <repo>]
-# fast (pre-merge): test.sh --fast, then check-deps.sh. Both always run.
-# nightly:          test.sh --deep ($SILICA_FUZZ_TIME passes through).
-# --repo limits the test suites to one repository (the dependency check always
-# looks at every repository). Full output of each step goes to
-# target/logs/ci/<tier>.<step>.log; this script prints one status line per step,
-# the steps' ERROR lines and a final "CI: <tier> OK|FAILED" line. The pre-merge
-# lane has a wall-clock budget ($SILICA_CI_FAST_BUDGET seconds, default 300);
-# going over it is a WARNING line, not a failure.
-# Exit 0 when every step passed, 1 when any step failed, 2 on a usage error.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 
 tier="" repo=""
@@ -26,7 +14,7 @@ done
 [ -n "$tier" ] || die "usage: ci.sh fast|nightly [--repo <repo>]"
 
 fails=0
-step() { # step <name> <command...>: runs it, logs everything, prints status and its ERROR lines
+step() {
   local name=$1 log rc t0=$SECONDS; shift
   mkdir -p "$LOGS/ci"; log=$LOGS/ci/$tier.$name.log
   if [ ! -x "$1" ]; then

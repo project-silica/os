@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Fixture for the host harness (component A05; run by `test.sh --full` only,
-# because the real Miri interpreter and its sysroot build take a while).
-# tools/tests/host_harness.sh checks the harness logic against a cargo shim;
-# this one runs the real thing on a tiny kernel-core in a disposable fake
-# workshop: the pinned nightly's Miri must build its sysroot offline (no
-# network, vendored sources only), pass a clean crate, and report a test with
-# undefined behavior as one ERROR in suite kernel.miri; a cfg(loom) model must
-# run as its own suite. One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -101,7 +93,7 @@ mod ub {
     fn reads_past_the_end() {
         let v = core::hint::black_box([1u8, 2]);
         let p = v.as_ptr();
-        // SAFETY: deliberately wrong; one past the end. The test exists to
+
         // prove that the Miri suite reports undefined behavior.
         let x = unsafe { *p.add(2) };
         core::hint::black_box(x);

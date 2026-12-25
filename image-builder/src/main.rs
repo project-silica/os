@@ -1,47 +1,3 @@
-//! `silica-image --out <disk.img> [--esp-mib <n>] <ESP/PATH>=<host file>...`
-//!
-//! Writes a GPT disk image with one FAT32 EFI System Partition.
-//!
-//! `--ramdisk-entry <name>=<host file>` (repeatable) packs the named server
-//! images into the initial ramdisk archive and stores it on the ESP at
-//! `SILICA/RAMDISK.IMG`.
-//!
-//! `--damage-ramdisk <byte>` (for tests) flips the bits of that byte of the
-//! archive once it is built: a boot that must refuse a damaged archive is
-//! tested with it.
-//!
-//! `--sign <seed file>` adds `SILICA/BOOT.SIG`: the statement of exactly
-//! this kernel image, boot archive and command line, at `--epoch <n>`
-//! (default 0), signed with Ed25519 and ML-DSA-87 by the keys made from the
-//! seed (`silica_formats::bootsig`). A loader boots nothing without it.
-//! `--unsigned <ESP/PATH>=<host file>` (for tests) puts a file on the ESP
-//! after the signature is made, in place of the one signed if there is
-//! one: what a boot must refuse.
-//!
-//! `--installed` makes an installed disk instead (`silica_formats::slots`):
-//! the ESP holds the loader alone, and the kernel image, the boot archive,
-//! the command line and the signature go into system slot 0, beside an
-//! empty slot 1 and a boot state with slot 0 active, laid out as the
-//! installer lays out a disk (`silica_formats::slots::Plan`). Each slot is
-//! `--slot-mib <n>` MiB (default: twice the system, rounded up to a MiB,
-//! so an update of the same size and more fits); the data partition,
-//! empty, `--data-mib <n>` MiB (at least, and by default, 64).
-//! `--slot-out <file>` also writes slot 0's image there (what an update
-//! to this system carries); `--second-slot <slot image>` puts one in slot
-//! 1, and `--trial` puts slot 1 on trial (a disk an update was just
-//! written to).
-//!
-//! `silica-image --slot <signature> <kernel> <archive> <cmdline> <out>`
-//! writes the slot image of those four files: what an update carries.
-//!
-//! `silica-image --read <disk image> <ESP/PATH> <host file>` copies one file
-//! of an image out: what a test compares with what a machine measured.
-//!
-//! `silica-image --boot-keys <seed file> <keys file>` writes the public
-//! keys of a seed, which a loader is built with (`SILICA_BOOT_KEYS`). A
-//! seed file that does not exist is made first, from the host's random
-//! bytes, readable by its owner alone.
-
 use std::process::ExitCode;
 
 const KERNEL: &str = "SILICA/KERNEL.ELF";
@@ -50,7 +6,6 @@ const CMDLINE: &str = "SILICA/CMDLINE.TXT";
 const SIGNATURE: &str = "SILICA/BOOT.SIG";
 const READ: &str = "--read needs <disk image> <ESP/PATH> <host file>";
 
-/// The seed in `path`.
 fn seed(path: &str) -> Result<[u8; 32], String> {
     std::fs::read(path)
         .map_err(|e| format!("{path}: {e}"))?
@@ -58,8 +13,6 @@ fn seed(path: &str) -> Result<[u8; 32], String> {
         .map_err(|_| format!("{path}: a seed is 32 bytes"))
 }
 
-/// `--boot-keys`: the public keys of the seed in `path` into `out`; the
-/// seed made first when there is none.
 fn boot_keys(path: &str, out: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::os::unix::fs::OpenOptionsExt;
@@ -68,8 +21,6 @@ fn boot_keys(path: &str, out: &str) -> Result<(), String> {
         std::fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut bytes))
             .map_err(|e| format!("/dev/urandom: {e}"))?;
-        // Made whole under another name, then given its own: no reader
-        // finds half a seed, and of two makers one wins.
         let tmp = format!("{path}.{}", std::process::id());
         let made = std::fs::OpenOptions::new()
             .write(true)
@@ -200,13 +151,11 @@ fn run() -> Result<(), String> {
         }
     }
     if let Some(seed) = sign {
-        // A file that is not there is the empty one, to the loader too.
         let of = |name: &str| files.get(name).map_or(&[][..], Vec::as_slice);
         let signature = silica_formats::bootsig::sign::sign(&seed, epoch, of(KERNEL), of(ARCHIVE), of(CMDLINE));
         files.insert(SIGNATURE.to_owned(), signature.to_vec());
     }
     files.extend(unsigned);
-    // An installed disk's system is in its slot, not on its ESP.
     let slot = if installed {
         let mut take = |name: &str| files.remove(name).unwrap_or_default();
         let (kernel, archive, cmdline, sig) = (take(KERNEL), take(ARCHIVE), take(CMDLINE), take(SIGNATURE));
@@ -240,8 +189,6 @@ fn run() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     std::fs::write(&out, disk).map_err(|e| format!("{out}: {e}"))?;
-    // What the image's files take, beside it: the size the system has on a
-    // disk, which size.sh measures (the partition is padded to FAT32's least).
     let files = format!("{out}.files");
     std::fs::write(&files, format!("{}\n", image.files_bytes())).map_err(|e| format!("{files}: {e}"))
 }

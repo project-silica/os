@@ -1,24 +1,3 @@
-//! Checks of a guest's screen, from QEMU's screendump (a binary PPM).
-//!
-//! `screen text <shot.ppm> <font.rs> <row> <text>`: the cells of text row
-//! `<row>` (16 pixels high, 8 wide) are, pixel for pixel, the font's glyphs
-//! of `<text>` in white on black. The font is the kernel's
-//! (`formats/src/font.rs`: one row of 16 bytes per glyph, its character in
-//! the comment after it).
-//!
-//! `screen golden <console port output> <goldens dir> [--update]`: the frames a guest
-//! printed as GOLDEN lines match the approved PNGs in the directory (see
-//! `golden_shots`); --update rewrites them instead.
-//!
-//! `screen rows <shot.ppm> <lines>`: the screen holds `<lines>` lines of text
-//! from the top (maybe one more), the first of them the banner ending in its
-//! 35th cell, or it scrolled and every row holds text. A row holds text if
-//! any pixel in it differs from the top-right corner's (the background).
-//!
-//! Exit status 0: the screen is right. 1: it is not, and the one line on
-//! standard output says how. 2: the check could not be made (the line
-//! says why), which a test must count as a failure too.
-
 use std::process::exit;
 
 struct Picture {
@@ -30,8 +9,6 @@ struct Picture {
 impl Picture {
     fn read(path: &str) -> Result<Picture, String> {
         let data = std::fs::read(path).map_err(|e| format!("no picture of the screen: {path}: {e}"))?;
-        // "P6", width, height, maximum value, each after white space, then
-        // one white-space byte and the pixels, three bytes each.
         let mut fields = Vec::new();
         let mut at = 0;
         while fields.len() < 4 {
@@ -69,7 +46,6 @@ impl Picture {
     }
 }
 
-/// The font's glyphs: each character and its 16 rows (high bit leftmost).
 fn font(path: &str) -> Result<Vec<(char, [u8; 16])>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut glyphs = Vec::new();
@@ -77,7 +53,6 @@ fn font(path: &str) -> Result<Vec<(char, [u8; 16])>, String> {
         let Some((rows, comment)) = line.trim().strip_prefix('[').and_then(|l| l.split_once("], // ")) else {
             continue;
         };
-        // The comment is the character quoted: 'c', or "'" for the quote.
         let quoted = comment.trim_end();
         let inner = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
         let c = match inner {
@@ -104,7 +79,6 @@ fn font(path: &str) -> Result<Vec<(char, [u8; 16])>, String> {
     Ok(glyphs)
 }
 
-/// Text row `row` holds `text` in the font, white on black.
 fn text(shot: &Picture, glyphs: &[(char, [u8; 16])], row: usize, text: &str) -> Result<(), String> {
     for (n, c) in text.chars().enumerate() {
         let Some((_, g)) = glyphs.iter().find(|(k, _)| *k == c) else {
@@ -132,11 +106,8 @@ fn text(shot: &Picture, glyphs: &[(char, [u8; 16])], row: usize, text: &str) -> 
     Ok(())
 }
 
-/// The screen's text rows are the first `lines` (maybe one more), the
-/// first ending in the 35th cell; or it scrolled and all hold text.
 fn rows(shot: &Picture, lines: usize) -> Result<(), String> {
     let bg = shot.pixel(shot.width - 1, 0);
-    // How far right each row of 16 pixels has something not background.
     let ends: Vec<usize> = (0..shot.height / 16)
         .map(|r| {
             (r * 16..r * 16 + 16)
@@ -228,7 +199,6 @@ fn main() {
     }
 }
 
-/// One frame a guest showed (see `golden_shots`).
 struct Shot {
     skip: Vec<silica_golden::Region>,
     image: silica_png::Image,
@@ -249,9 +219,6 @@ fn parse_skip(text: &str) -> Option<Vec<silica_golden::Region>> {
         .collect()
 }
 
-/// The shots in a console port's stream: each a line
-/// `GOLDEN <name> <width> <height> <live> <bytes> <crc32 hex>` followed by
-/// that many bytes of PNG, where `<live>` is `x,y,w,h;...` or `-`.
 fn read_shots(stream: &[u8]) -> Result<std::collections::BTreeMap<String, Shot>, String> {
     let mut shots = std::collections::BTreeMap::new();
     let mut rest = stream;
@@ -298,11 +265,6 @@ fn read_shots(stream: &[u8]) -> Result<std::collections::BTreeMap<String, Shot>,
     Ok(shots)
 }
 
-/// Check the frames a guest showed on its console port (desktopcheck's
-/// golden shots) against `<goldens>/<name>.png`, or rewrite the goldens
-/// (`--update`). The rectangles the guest names as live (a clock, found in
-/// its accessibility tree) are skipped. A golden no shot matched is stale and
-/// fails too, so goldens cannot outlive the screens they show.
 fn golden_shots(port: &str, goldens: &std::path::Path, update: bool) -> Result<(), String> {
     let stream = std::fs::read(port).map_err(|e| format!("no console port output: {port}: {e}"))?;
     let shots = read_shots(&stream)?;

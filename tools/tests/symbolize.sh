@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/symbolize.sh (component A09): addresses in a
-# serial log (panic messages, register dumps, backtraces) decode to function,
-# file and line using the kernel ELF test.sh booted.
-#
-# Runs a private copy of the tool suite in a disposable fake workshop. The ELF is
-# a real one built here from a small Rust program with known functions (linked
-# in the kernel's high half and, for the plain case, low), so a known address
-# decodes to a known symbol and source line; the expected lines are read from
-# markers in the program's source. One "ERROR:" line per failed check.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -23,7 +14,6 @@ echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/symbolize.sh" "$OS/tools/"
 printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
 
-# ---- the test ELFs ----------------------------------------------------------
 PROG=$FX/prog.rs
 cat >"$PROG" <<'EOF'
 #![no_std]
@@ -53,7 +43,7 @@ EOF
 line_of() { grep -n "$1" "$PROG" | head -1 | cut -d: -f1; }
 L_LEAF=$(line_of MARK-LEAF); L_CALL=$(line_of MARK-CALL); L_AFTER=$(line_of MARK-AFTER-CALL)
 
-build_elf() { # build_elf <out> <image base or empty>
+build_elf() {
   local out=$1 base=$2 extra=()
   [ -n "$base" ] && extra=(-C code-model=kernel -C "link-arg=-Wl,--image-base=$base")
   (cd "$FX" && rustc --edition 2024 -g -C opt-level=0 -C panic=abort -C relocation-model=static \
@@ -66,8 +56,6 @@ build_elf "$LOW" "" || { bad "cannot build the low test ELF: $(grep -m1 -E 'erro
 sym_addr() { nm "$1" | awk -v s="$2" '$3 == s { print "0x" $1 }'; }
 LEAF=$(sym_addr "$HIGH" known_leaf); CALLER=$(sym_addr "$HIGH" known_caller)
 [ -n "$LEAF" ] && [ -n "$CALLER" ] || { bad "test ELF lacks known_leaf or known_caller"; exit 1; }
-# The return address of the call to known_leaf inside known_caller: the
-# instruction after the call, which belongs to the closing-brace line.
 C4=$(printf "0x%x" $((CALLER + 4)))
 RET=$(objdump -d --no-show-raw-insn "$HIGH" --disassemble=known_caller |
   awk '/call.*<known_leaf>/ { f = 1; next } f { sub(/:.*/, "", $1); print "0x" $1; exit }')
@@ -75,13 +63,12 @@ RET=$(objdump -d --no-show-raw-insn "$HIGH" --disassemble=known_caller |
 LOWLEAF=$(sym_addr "$LOW" known_leaf)
 off() { printf '0x%x' $(($1 + $2)); }
 
-# ---- running the tool ---------------------------------------------------------
-run() { # run <args...>: output in $OUT, status in $RC
+run() {
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     ${A2L:+SILICA_ADDR2LINE="$A2L"} bash "$OS/tools/symbolize.sh" "$@" 2>&1)
   RC=$?
 }
-runin() { # runin <stdin file> <args...>
+runin() {
   local in=$1; shift
   OUT=$(cd "$FX" && env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" SILICA_WS="$WS" \
     ${A2L:+SILICA_ADDR2LINE="$A2L"} bash "$OS/tools/symbolize.sh" "$@" <"$in" 2>&1)
@@ -89,15 +76,14 @@ runin() { # runin <stdin file> <args...>
 }
 nerr() { printf '%s\n' "$OUT" | grep -c '^ERROR:'; }
 has() { grep -qE -- "$1" <<<"$OUT"; }
-expect() { # expect <name> <rc> <ERROR lines>
+expect() {
   [ "$RC" = "$2" ] || bad "$1: exit status $RC, expected $2 (output: $(printf '%s' "$OUT" | head -c 400))"
   [ "$(nerr)" = "$3" ] || bad "$1: $(nerr) ERROR lines, expected $3 (output: $(printf '%s' "$OUT" | head -c 400))"
 }
-at() { printf 'at .*prog\\.rs:%s$' "$1"; } # a decoded line ends with the file and line
+at() { printf 'at .*prog\\.rs:%s$' "$1"; }
 
 for A2L in "" addr2line; do
   tag=${A2L:-default}
-  # ---- --addr mode ------------------------------------------------------------
   run --elf "$HIGH" --addr "$LEAF"
   expect "$tag: known address" 0 0
   [ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] || bad "$tag: --addr printed more than one line: $OUT"
@@ -130,7 +116,6 @@ for A2L in "" addr2line; do
 done
 A2L=""
 
-# ---- log mode -----------------------------------------------------------------
 LOG=$FX/serial.log
 cat >"$LOG" <<EOF
 BOOT start
@@ -145,15 +130,12 @@ no addresses on this line
 EOF
 run --elf "$HIGH" "$LOG"
 expect "log" 0 0
-# Every original line is still there, in order, and nothing else changed.
 printf '%s\n' "$OUT" | grep -vE '^    (0x)?[0-9a-f]+ .* at ' | cmp -s - "$LOG" || bad "log: the log lines were not preserved around the decoded lines: $OUT"
 decoded=$(printf '%s\n' "$OUT" | grep -cE '^    (0x)?[0-9a-f]+ .* at ')
 [ "$decoded" = 4 ] || bad "log: $decoded decoded lines, expected 4 (rip, #0, #1, #2): $OUT"
 awk '/^rip=/ { getline; print; exit }' <<<"$OUT" | grep -E "^    $LEAF known_leaf $(at "$L_LEAF")" >/dev/null ||
   bad "log: the line with rip= is not followed by its decoding: $OUT"
 grep -A1 '^#0 ' <<<"$OUT" | grep -E "^    $LEAF known_leaf " >/dev/null || bad "log: frame #0 not decoded under its line: $OUT"
-# Frame #1 holds a return address: the call site (known_caller, the call line)
-# is decoded, not the instruction after the call (the closing-brace line).
 grep -A1 '^#1 ' <<<"$OUT" | grep -E "^    $RET known_caller $(at "$L_CALL")" >/dev/null ||
   bad "log: frame #1 did not decode to the call site (line $L_CALL, not $L_AFTER): $OUT"
 grep -A1 "^#2: " <<<"$OUT" | grep -E "^    ${C4#0x} known_caller " >/dev/null || bad "log: frame #2 without 0x not decoded: $OUT"
@@ -161,7 +143,6 @@ case "$OUT" in *"rsp=0xffff800000001000"*) ;; *) bad "log: the register line was
 grep -E "^    " <<<"$OUT" | grep -F 0xffff800000001000 >/dev/null && bad "log: a stack address was decoded"
 grep -A1 '^  frame 0x1' <<<"$OUT" | grep -E '^    ' >/dev/null && bad "log: 0x1 or 0x0 was decoded"
 
-# The same log on standard input, with "-" and without an argument.
 runin "$LOG" --elf "$HIGH"
 expect "stdin" 0 0
 grep -qE "^    $LEAF known_leaf " <<<"$OUT" || bad "stdin: not decoded"
@@ -169,7 +150,6 @@ runin "$LOG" --elf "$HIGH" -
 expect "stdin dash" 0 0
 grep -qE "^    $LEAF known_leaf " <<<"$OUT" || bad "stdin dash: not decoded"
 
-# A log with nothing to decode comes out unchanged, status 0.
 printf 'BOOT OK\nhello 0x10 world\n' >"$FX/plain.log"
 run --elf "$HIGH" "$FX/plain.log"
 expect "plain log" 0 0
@@ -179,15 +159,11 @@ run --elf "$HIGH" "$FX/empty.log"
 expect "empty log" 0 0
 [ -z "$OUT" ] || bad "empty log: output $OUT"
 
-# Carriage returns from the serial line (CRLF) do not hide an address.
 printf 'rip=%s\r\n#0 %s\r\n' "$LEAF" "$LEAF" >"$FX/crlf.log"
 run --elf "$HIGH" "$FX/crlf.log"
 expect "crlf log" 0 0
 [ "$(printf '%s\n' "$OUT" | grep -cE '^    0x[0-9a-f]+ known_leaf ')" = 2 ] || bad "crlf log: both addresses not decoded: $OUT"
 
-# ---- the ELF test.sh booted ----------------------------------------------------
-# Without --elf the tool reads the kernel checkout's artifact cache, where
-# test.sh leaves kernel.elf for each architecture.
 CACHE=$WS/target/cache/kernel-$(printf '%s' "$K" | sha256sum | cut -c1-16)
 mkdir -p "$CACHE/artifacts/amd64"; cp "$HIGH" "$CACHE/artifacts/amd64/kernel.elf"
 run --addr "$LEAF"
@@ -201,7 +177,6 @@ run --arch aarch64 --addr "$LOWLEAF"
 expect "--arch selects the ELF" 0 0
 has "known_leaf " || bad "--arch aarch64 did not use the aarch64 kernel.elf: $OUT"
 
-# ---- usage errors (one ERROR line, status 2) ------------------------------------
 run --elf "$HIGH" --bogus
 expect "unknown option" 2 1
 run --elf "$FX/none.elf" --addr "$LEAF"

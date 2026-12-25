@@ -1,19 +1,3 @@
-//! Silica Native Application SDK CLI (`silica-sdk`).
-//!
-//! Subcommands:
-//! - `silica-sdk new <name> <dir>`:
-//!   Scaffolds a minimal `#![no_std]`, `#![forbid(unsafe_code)]` Silica GUI
-//!   application (`Cargo.toml`, `silica-app.toml`, `src/main.rs`).
-//! - `silica-sdk pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]`:
-//!   Validates `silica-app.toml`, collects the ELF binary and optional assets,
-//!   builds the `silica-pkg` binary bundle manifest, and signs its BLAKE2s-256
-//!   identity with Ed25519 + ML-DSA-87 (`silica_formats::pkgsig`).
-//! - `silica-sdk verify <bundle-dir> <keys-file>`:
-//!   Verifies dual Ed25519 + ML-DSA-87 signatures, every file's BLAKE2s-256
-//!   digest and size, and `silica-app.toml` allowlist invariants.
-//! - `silica-sdk docs <out-dir> [--idl-dir <idl-protocols-dir>]`:
-//!   Generates Markdown reference pages for every published `.idl` protocol
-//!   via `silica_idlc::docgen`.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -25,7 +9,6 @@ use silica_formats::elf::{EM_AARCH64, EM_AMD64, Elf, PF_W, PF_X};
 use silica_formats::pkgsig;
 use silica_pkg::app::{AppCap, AppManifest, DEFAULT_MEMORY_BITS, MANIFEST_FILE};
 
-/// Deterministic development signing seed used only when `--seed` is omitted.
 const DEV_SEED_DOMAIN: &[u8] = b"silica-sdk-dev-bundle-signing-seed-v1";
 
 fn workshop_root() -> PathBuf {
@@ -34,12 +17,9 @@ fn workshop_root() -> PathBuf {
     {
         return PathBuf::from(root);
     }
-    // Native tools see only the workspace their parent granted. A path
-    // from the bootstrap compiler's checkout has no meaning in this process.
     if std::env::consts::OS == "silica" {
         return PathBuf::from("/work");
     }
-    // `os/host-tools` -> `../..` is the Silica workshop root.
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -75,7 +55,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-/// Scaffold a new native Silica GUI application at `dir`.
 pub fn cmd_new(name: &str, dir: &Path) -> Result<(), String> {
     let title = title_case(name);
     let manifest = AppManifest {
@@ -93,7 +72,6 @@ pub fn cmd_new(name: &str, dir: &Path) -> Result<(), String> {
         default_size: None,
         icon: None,
     };
-    // Validate via the canonical parser so `new` can never emit an invalid manifest.
     let manifest_toml = manifest.to_toml();
     AppManifest::parse(&manifest_toml).map_err(|e| format!("invalid app name '{name}': {e}"))?;
 
@@ -355,8 +333,6 @@ fn walk_assets(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Re
     Ok(())
 }
 
-// Check the same bytes that will be hashed. A Cargo output directory
-// selects a build, but does not authenticate its ELF class or machine.
 fn native_binary(data: &[u8], arch: Option<&str>) -> bool {
     let machine = match data.get(18..20) {
         Some(m) if m == EM_AMD64.to_le_bytes() && arch.is_none_or(|a| a == "amd64") => EM_AMD64,
@@ -382,7 +358,6 @@ fn native_binary(data: &[u8], arch: Option<&str>) -> bool {
     executable
 }
 
-/// Pack and sign a Silica application directory into a `pkgstore` bundle.
 pub fn cmd_pack(
     app_dir: &Path,
     out_dir: &Path,
@@ -442,7 +417,6 @@ pub fn cmd_pack(
     Ok(id)
 }
 
-/// Verify a packed `pkgstore` bundle's dual signatures, file digests, and `silica-app.toml`.
 pub fn cmd_verify(bundle_dir: &Path, keys_file: &Path) -> Result<AppManifest, String> {
     let manifest_bytes = fs::read(bundle_dir.join("manifest")).map_err(|e| format!("manifest: {e}"))?;
     let sig_bytes = fs::read(bundle_dir.join("sig")).map_err(|e| format!("sig: {e}"))?;
@@ -534,7 +508,6 @@ fn collect_idl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// Generate Markdown reference documentation for every `.idl` protocol in `idl_dir`.
 pub fn cmd_docs(out_dir: &Path, idl_dir: &Path) -> Result<usize, String> {
     let mut paths = Vec::new();
     collect_idl_files(idl_dir, &mut paths)?;
@@ -700,10 +673,8 @@ mod tests {
         assert_eq!(verified.version, "0.1.0");
         assert_eq!(verified.bin, "bin/notepad");
 
-        // Wrong signer keys must be refused.
         assert!(cmd_verify(&bundle_dir, &wrong_keys_path).is_err());
 
-        // Tampering with a single byte of any packed file must be detected.
         let mut tampered = fs::read(bundle_dir.join("files/bin/notepad")).unwrap();
         tampered[0] ^= 0xFF;
         fs::write(bundle_dir.join("files/bin/notepad"), tampered).unwrap();
@@ -720,7 +691,6 @@ mod tests {
         fs::create_dir_all(app_dir.join("bin")).unwrap();
         fs::write(app_dir.join("bin/evil"), b"\x7fELF").unwrap();
 
-        // Privileged capability must fail closed.
         fs::write(
             app_dir.join(MANIFEST_FILE),
             "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\ncaps = [\"ui\", \"system:power\"]\n",
@@ -729,7 +699,6 @@ mod tests {
         let err = cmd_pack(&app_dir, &bundle_dir, None, None, None).unwrap_err();
         assert!(err.contains("forbidden"), "unexpected error: {err}");
 
-        // Oversized memory budget must fail closed (> MAX_MEMORY_BITS = 36).
         fs::write(
             app_dir.join(MANIFEST_FILE),
             "[app]\nid = \"evil\"\nname = \"Evil\"\nversion = \"1.0\"\nbin = \"bin/evil\"\nmemory_bits = 37\n",

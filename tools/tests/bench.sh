@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Test for tools/bench.sh (hardware-limit & self-ratchet benchmarks).
-# Runs a private copy of bench.sh in a disposable fake workshop whose
-# tools/qemu.sh is a stub copying canned serial transcripts and host stamps,
-# verifying medians, hardware-limit gates (min/max), self-ratchet regressions,
-# open gaps, evidence caching, --only filtering, and results.json schema 3.
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
@@ -71,7 +66,6 @@ kept() {
 has() { grep -qE -- "$1" <<<"$OUT"; }
 errs() { grep -c '^ERROR:' <<<"$OUT"; }
 
-# ---- 1. clean run passes hardware-limit gates and writes schema 3 json --------
 reset; run 2 --runs 2
 [ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "good run: exit $RC: $(grep "^ERROR:" <<<"$OUT"; echo "$OUT")"
 has '^bench: ipc_roundtrip: silica 400 ns' || bad "good run: ipc line wrong: $OUT"
@@ -81,13 +75,11 @@ has '^RESULT: pass=21 fail=0 skipped=23 ' || bad "good run: RESULT wrong: $OUT"
 jq -e '.schema == 3 and .metrics.ipc_roundtrip.silica == 400 and .metrics.ipc_scaling.silica == 7.5' "$WS/target/logs/bench/results.json" >/dev/null 2>&1 ||
   bad "good run: results.json schema 3 wrong"
 
-# ---- 2. median and MAD over 3 runs --------------------------------------------
 reset
 transcript "$SER/silica.img.1" "${GOOD[@]/400/900}"; transcript "$SER/silica.img.3" "${GOOD[@]/400/100}"
 run 2 --runs 3
 has '^bench: ipc_roundtrip: silica 400 ns \(noise 300\)' || bad "median: want middle run and MAD: $OUT"
 
-# ---- 3. hardware-limit gate miss fails at every milestone ---------------------
 reset; transcript "$SER/silica.img" "${GOOD[@]/7.5/6.5}"
 run 2 --runs 1
 [ "$RC" = 1 ] && [ "$(errs)" = 1 ] || bad "missed min gate: want exit 1 and 1 ERROR: $OUT"
@@ -95,15 +87,12 @@ has '^ERROR: bench::ipc_scaling: .*gate: at least 7' || bad "missed min gate: me
 run 1 --runs 1
 [ "$RC" = 1 ] && has '^ERROR: bench::ipc_scaling: .*gate: at least 7' || bad "missed gate before milestone must still fail: $OUT"
 
-# ---- 4. self-ratchet regression on matching host & instruction counts ---------
 reset
 printf 'ipc_roundtrip\t400\tvalue\ttesthost\ninsns_null_syscall\t91.0\tvalue\t-\n' >"$OS/bench/ratchet.tsv"
 transcript "$SER/silica.img" "${GOOD[@]/400/420}"
 run 2 --runs 1
 [ "$RC" = 1 ] && has '^ERROR: bench::ipc_roundtrip: regression: value 420 ns against its best 400 ns' || bad "timed ratchet regression missed: $OUT"
 
-# Different host records SKIP (not PASS) for timed ratchet, fails when declaring a milestone,
-# while host-independent insns still gates.
 reset
 printf 'ipc_roundtrip\t100\tvalue\totherhost\ninsns_null_syscall\t80.0\tvalue\t-\n' >"$OS/bench/ratchet.tsv"
 run 2 --runs 1
@@ -113,14 +102,12 @@ has '^bench: ipc_roundtrip:' && bad "host mismatch must not record PASS: $OUT"
 OUT=$(SILICA_MILESTONE=2 SILICA_WS=$WS SILICA_BENCH_IMG=$FX/silica.img SILICA_BENCH_HOST=testhost SILICA_BENCH_CPUS=0 SILICA_BENCH_COUNTS=$FX/counts "$OS/tools/bench.sh" --runs 1 --fresh --only ipc_roundtrip 2>&1); RC=$?
 [ "$RC" = 1 ] && has '^ERROR: bench::ipc_roundtrip: .*ratchet host mismatch \(otherhost != testhost\)' || bad "host mismatch with SILICA_MILESTONE must fail: $OUT"
 
-# Roofline hw_floor gap is printed alongside measured metrics.
 reset
 printf 'ipc_roundtrip\tns\t200\ttest floor\nipc_pairs1\tops/s\t5000000\ttest floor\n' >"$OS/bench/roofline.tsv"
 run 2 --runs 1 --only ipc_roundtrip,ipc_pairs1
 [ "$RC" = 0 ] && has '^bench: ipc_roundtrip: .*2\.00x hw_floor \(200\)' && has '^bench: ipc_pairs1: .*50\.0% of hw_floor \(5000000\)' ||
   bad "roofline hw_floor gap missing: $OUT"
 
-# ---- 5. open gap allows regression within bound, blocked on milestone declare -
 reset
 printf 'ipc_roundtrip\t400\tvalue\ttesthost\n' >"$OS/bench/ratchet.tsv"
 printf 'ipc_roundtrip\tratchet\t450\ttesthost\tknown work\n' >"$OS/bench/open.tsv"
@@ -130,7 +117,6 @@ run 2 --runs 1
 OUT=$(SILICA_MILESTONE=2 SILICA_WS=$WS SILICA_BENCH_IMG=$FX/silica.img SILICA_BENCH_HOST=testhost SILICA_BENCH_CPUS=0 SILICA_BENCH_COUNTS=$FX/counts "$OS/tools/bench.sh" --runs 1 --fresh 2>&1); RC=$?
 [ "$RC" = 1 ] && has '^ERROR: bench::ipc_roundtrip:' || bad "declaring milestone over open gap must fail: $OUT"
 
-# ---- 6. --only filters metrics and reuses evidence ----------------------------
 reset; kept 2 --runs 1 --only insns
 [ "$RC" = 0 ] && has '^RESULT: pass=5 fail=0 skipped=0 ' || bad "--only insns failed: $OUT"
 kept 2 --runs 1 --only insns

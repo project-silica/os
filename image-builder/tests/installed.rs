@@ -1,7 +1,3 @@
-//! An installed disk reads back as the loader reads it: a partition table
-//! whose boot state and two slots are where the table says, the system in
-//! slot 0 as its header says, and the loader alone on the ESP.
-
 use silica_formats::slots::{self, Layout, Plan, State};
 use silica_formats::{bootsig, gpt};
 use silica_image::{Image, Installed, SECTOR, read_file, slot_image};
@@ -45,7 +41,6 @@ fn an_installed_disk_reads_back_as_the_loader_reads_it() {
             silica_image::DATA_TYPE
         ]
     );
-    // Where the installer's plan puts them, on a disk of this size.
     let plan = Plan::new(SECTOR as u64, blocks, parts[0].2, 2 << 20).unwrap();
     let range = |p: &([u8; 16], u64, u64)| (p.1, p.1 + p.2 - 1);
     assert_eq!(
@@ -53,11 +48,9 @@ fn an_installed_disk_reads_back_as_the_loader_reads_it() {
         [plan.esp, plan.state, plan.slots[0], plan.slots[1], plan.data]
     );
     assert_eq!(parts[4].2 * SECTOR as u64, slots::MIN_DATA);
-    // The state has slot 0 active, nothing on trial.
     let state = parts[1].1 as usize * SECTOR;
     let copies = slots::COPIES.map(|at| State::decode(&disk[state + at as usize..]));
     assert_eq!(State::pick(copies).0, Some(State::FIRST));
-    // Slot 0 holds the system; slot 1 nothing.
     let a = parts[2].1 as usize * SECTOR;
     let l = Layout::parse(&disk[a..]).unwrap();
     let piece = |(at, n): (u64, u64)| &disk[a + at as usize..a + (at + n) as usize];
@@ -66,10 +59,8 @@ fn an_installed_disk_reads_back_as_the_loader_reads_it() {
         (&sig[..], &kernel[..], &archive[..], &cmdline[..])
     );
     assert_eq!(Layout::parse(&disk[parts[3].1 as usize * SECTOR..]), None);
-    // The ESP has the loader and nothing of the system.
     assert_eq!(read_file(&disk, "EFI/BOOT/BOOTX64.EFI").unwrap(), b"loader");
     assert_eq!(read_file(&disk, "SILICA/KERNEL.ELF"), None);
-    // A second slot on trial.
     let d = Installed {
         second: Some(&slot),
         trial: true,
@@ -80,6 +71,5 @@ fn an_installed_disk_reads_back_as_the_loader_reads_it() {
     let copies = slots::COPIES.map(|at| State::decode(&disk[state + at as usize..]));
     let s = State::pick(copies).0.unwrap();
     assert_eq!((s.active, s.trial, s.tries), (0, Some(1), slots::TRIES));
-    // A system larger than its slot is refused.
     assert!(image.build_installed(64, &Installed { slot_mib: 0, ..d }).is_err());
 }

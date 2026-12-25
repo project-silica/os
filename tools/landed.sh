@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Say what is not on main yet, in the workshop and every repository beside it.
-#   landed.sh            read the local clones only (no network): each
-#                        repository not on main, every branch but main (local,
-#                        and remote as of the last fetch), every worktree but
-#                        the clone itself, any difference between main and
-#                        origin/main, and modified or untracked files
-#   landed.sh --remote   fetch and prune first, and name the open pull
-#                        requests (needs the network and gh)
-# One line per finding, `UNLANDED: <repository>: <what>`; exit 1 if there is
-# any, 0 with `LANDED:` if everything is on main and pushed. It changes
-# nothing but, with --remote, the remote-tracking refs a fetch updates.
 . "$(dirname "$(readlink -f "$0")")/lib/common.sh"
 remote=0
 case "$#:${1:-}" in
@@ -25,7 +14,6 @@ for r in workshop $(all_repos); do
   [ -e "$d/.git" ] || continue
   top=$(realdir "$d")
   if [ $remote = 1 ]; then
-    # A single-branch clone's default refspec would hide outstanding work.
     G -C "$d" fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' ||
       say "$r" "cannot fetch origin"
   fi
