@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+mask=$(umask)
 umask 077
 SILICA_TOOLS=$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)
 export SILICA_TOOLS
@@ -17,4 +18,5 @@ if [ ! -x "$builds/$key" ]; then
   mv "$work/dev" "$builds/$key"
   rm -rf "${work:?}"
 fi
+[ "$tool" != sdk ] || umask "$mask"
 exec "$builds/$key" "$tool" "$@"

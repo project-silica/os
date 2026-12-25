@@ -206,13 +206,10 @@ fn a_pin_that_cannot_be_made_changes_nothing() {
     shop.wrong(&[], 2, &["commit in os failed"]);
     fs::remove_file(&lock).unwrap();
     assert_eq!(git(&os, &["status", "--porcelain"]), "");
-    let hook = os.join(".git/hooks/pre-commit");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    shop.0.script("ws/os/.git/hooks/pre-commit", "exit 1\n");
     shop.wrong(&[], 2, &["commit in os failed"]);
     assert_eq!(git(&os, &["status", "--porcelain"]), "");
-    fs::remove_file(&hook).unwrap();
+    fs::remove_file(os.join(".git/hooks/pre-commit")).unwrap();
     shop.right(&[], "PIN: spec idl .github");
 }
 

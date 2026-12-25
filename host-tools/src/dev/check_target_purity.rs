@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 const OURS: [&str; 28] = [
     "os/tools/lib/build.sh",
-    "os/tools/sdk.sh",
+    "os/host-tools/src/dev/sdk.rs",
     "os/tools/silica-cargo.sh",
     "os/tools/lib/freestanding.sh",
     "os/tools/toolchain.sh",

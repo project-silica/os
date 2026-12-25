@@ -147,7 +147,7 @@ fn compilers(look: &mut Look, workshop: &Workshop) {
         return;
     }
     look.toolchain(pinned, &["clippy", "rustfmt", "llvm-tools"]);
-    look.toolchain(&workshop.nightly, &["rust-src", "miri"]);
+    look.toolchain(workshop.setting("nightly"), &["rust-src", "miri"]);
     let said = said("rustup", &["run", "silica-native", "rustc", "--version"]);
     let ours = said.trim_end().lines().last().unwrap_or_default();
     if !ours.starts_with(&format!("rustc {pinned} ")) {

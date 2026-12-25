@@ -1,6 +1,5 @@
 use crate::bench::{Bench, Ran};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::SystemTime;
 
@@ -31,10 +30,9 @@ impl Shop {
         fs::copy(b.at("crates/near.crate"), cache.join("near-1.0.0+x.crate")).unwrap();
         let (fetched, far) = (b.path("fetched"), b.path("crates/far.crate"));
         let curl = format!(
-            "#!/bin/sh\nfor url; do :; done\necho \"$url\" >>'{fetched}'\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{far}' \"$2\"\n"
+            "for url; do :; done\necho \"$url\" >>'{fetched}'\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{far}' \"$2\"\n"
         );
-        b.write("bin/curl", &curl);
-        fs::set_permissions(b.at("bin/curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        b.script("bin/curl", &curl);
         let path = format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap());
         for (key, value) in [
             ("PATH", path),
@@ -189,7 +187,7 @@ fn a_patch_that_does_not_fit_or_names_no_crate_is_refused() {
 #[test]
 fn a_crate_that_cannot_be_fetched_is_named() {
     let shop = Shop::new("crates-offline");
-    shop.b.write("bin/curl", "#!/bin/sh\nexit 6\n");
+    shop.b.script("bin/curl", "exit 6\n");
     shop.wrong(1, "cannot fetch https://static.crates.io/crates/far/");
     assert!(!shop.b.at("out/config.toml").exists());
 }

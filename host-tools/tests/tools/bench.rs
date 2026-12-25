@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -38,6 +40,22 @@ impl Bench {
     pub fn write(&self, path: &str, text: &str) {
         fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), text).unwrap();
+    }
+
+    pub fn script(&self, path: &str, text: &str) {
+        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
+        let mut writer = Command::new("sh");
+        writer.args(["-c", "cat >\"$0\"; chmod 755 \"$0\"", &self.path(path)]);
+        let mut writer = writer.stdin(Stdio::piped()).spawn().unwrap();
+        write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{text}").unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+
+    pub fn build_lib(&self, text: &str) {
+        let common = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/lib/common.sh");
+        fs::create_dir_all(self.at("ws/os/tools/lib")).unwrap();
+        symlink(common, self.at("ws/os/tools/lib/common.sh")).unwrap();
+        self.write("ws/os/tools/lib/build.sh", text);
     }
 
     pub fn run(&self, args: &[&str]) -> Ran {
@@ -104,4 +122,12 @@ pub fn rust_homes() -> Vec<(String, String)> {
     let home = std::env::var("HOME").unwrap();
     let place = |key: &str, dir: &str| (key.to_string(), std::env::var(key).unwrap_or(format!("{home}/{dir}")));
     vec![place("CARGO_HOME", ".cargo"), place("RUSTUP_HOME", ".rustup")]
+}
+
+pub fn sum(bytes: &[u8]) -> String {
+    let mut sum = Command::new("sha256sum");
+    sum.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut sum = sum.spawn().unwrap();
+    sum.stdin.take().unwrap().write_all(bytes).unwrap();
+    String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap()[..64].to_string()
 }

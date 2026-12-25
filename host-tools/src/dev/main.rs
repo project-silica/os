@@ -3,16 +3,24 @@ mod check_deps;
 mod check_docs;
 mod check_protocols;
 mod check_target_purity;
+mod ci;
+mod elf;
 mod files;
 mod gc;
 mod git;
+mod golden;
 mod init;
 mod json;
 mod landed;
 mod patched_crates;
 mod pin;
 mod pins;
+mod prebuilt;
+mod repro;
+mod sdk;
 mod sha256;
+mod shell;
+mod size;
 mod symbolize;
 mod sync;
 mod workshop;
@@ -21,6 +29,7 @@ use std::process::ExitCode;
 
 pub enum Stop {
     Failed,
+    Told(u8),
     Because(String),
 }
 
@@ -45,11 +54,17 @@ fn main() -> ExitCode {
         "check-docs" => check_docs::run(&args),
         "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
+        "ci" => ci::run(&args),
         "gc" => gc::run(&args),
+        "golden" => golden::run(&args),
         "init" => init::run(&args),
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
+        "prebuilt" => prebuilt::run(&args),
+        "repro" => repro::run(&args),
+        "sdk" => sdk::run(&args),
+        "size" => size::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),
         _ => {
@@ -60,6 +75,7 @@ fn main() -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Stop::Failed) => ExitCode::from(1),
+        Err(Stop::Told(code)) => ExitCode::from(code),
         Err(Stop::Because(why)) => {
             println!("ERROR: {name}: {why}");
             ExitCode::from(2)

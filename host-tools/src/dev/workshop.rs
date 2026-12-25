@@ -7,7 +7,6 @@ pub struct Workshop {
     pub root: PathBuf,
     pub os: PathBuf,
     pub repos: Vec<String>,
-    pub nightly: String,
     manifest: Vec<(String, String, String)>,
 }
 
@@ -38,14 +37,11 @@ impl Workshop {
         let file = os.join("manifest.toml");
         let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let (mut repos, mut manifest) = (Vec::new(), Vec::new());
-        let mut repo = None;
-        let mut nightly = String::new();
+        let mut repo = Some("");
         for line in text.lines() {
             if line.starts_with('[') {
                 repo = heading(line);
                 repos.extend(repo.map(String::from));
-            } else if let Some(("nightly", value)) = setting(line).filter(|_| repos.is_empty()) {
-                nightly = value.into();
             } else if let (Some(repo), Some((key, value))) = (repo, setting(line)) {
                 manifest.push((repo.into(), key.into(), value.into()));
             }
@@ -55,7 +51,6 @@ impl Workshop {
             root,
             os,
             repos,
-            nightly,
             manifest,
         })
     }
@@ -65,6 +60,10 @@ impl Workshop {
             .iter()
             .find(|(r, k, _)| r == repo && k == key)
             .map(|(_, _, value)| value.as_str())
+    }
+
+    pub fn setting(&self, key: &str) -> &str {
+        self.manifest("", key).unwrap_or_default()
     }
 
     pub fn pinned(&self) -> &[String] {
