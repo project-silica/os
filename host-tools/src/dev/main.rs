@@ -6,6 +6,7 @@ mod check_target_purity;
 mod ci;
 mod elf;
 mod files;
+mod fuzz;
 mod gc;
 mod git;
 mod golden;
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "ci" => ci::run(&args),
+        "fuzz" => fuzz::run(&args),
         "gc" => gc::run(&args),
         "golden" => golden::run(&args),
         "init" => init::run(&args),

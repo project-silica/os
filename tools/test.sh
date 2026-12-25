@@ -694,7 +694,7 @@ schedule_fuzz() {
       cpath=${id%%::*}
       if [ "$cpath" = "$r" ]; then cdir=.; fuzz_rel=fuzz
       else cdir=${cpath#"$r"/}; fuzz_rel=$cdir/fuzz; fi
-      fin=("${LIB[@]}" path:os:tools/fuzz.sh "path:$r:$fuzz_rel" "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT)
+      fin=("${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev "path:$r:$fuzz_rel" "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT)
       pkg=${pkg_by_dir["$r:$cdir"]:-}
       if [ -n "$pkg" ]; then
         fin+=("crate:$r:$pkg")

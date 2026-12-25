@@ -3,6 +3,7 @@ mod check_deps;
 mod check_docs;
 mod check_protocols;
 mod ci;
+mod fuzz;
 mod gc;
 mod golden;
 mod init;
