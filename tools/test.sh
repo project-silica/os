@@ -116,7 +116,7 @@ unit() {
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 NATIVE=(path:os:tools/silica-cargo.sh env:SILICA_CC env:SILICA_SYSROOT)
 gin() {
-  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/symbolize.sh "host:qemu-$1"
+  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/qemu.sh path:os:tools/dev path:os:host-tools/src/dev "host:qemu-$1"
        env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
   if has_userspace "$1"; then GIN+=("${NATIVE[@]}" "host:silica-$1"); fi
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
@@ -935,10 +935,10 @@ else
     while IFS= read -r f; do in+=("ws:$f"); done < <(git -C "$WS" ls-files --cached --others --exclude-standard | grep -v "/$")
     held_bg rules "${in[@]}" path:os:host-tools/src/rules.rs -- suite_rules
     if [ -x "$TOOLS/check-docs.sh" ]; then
-      held_bg docs "${in[@]}" path:os:tools/check-docs.sh -- run_named os tools/check-docs.sh docs
+      held_bg docs "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-docs.sh docs
     fi
     if [ -x "$TOOLS/check-target-purity.sh" ]; then
-      held_bg target_purity "${in[@]}" path:os:tools/check-target-purity.sh -- run_named os tools/check-target-purity.sh target_purity
+      held_bg target_purity "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-target-purity.sh target_purity
     fi
     if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
       ab_in=()

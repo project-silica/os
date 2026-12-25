@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+umask 077
+SILICA_TOOLS=$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)
+export SILICA_TOOLS
+source=$SILICA_TOOLS/../host-tools/src/dev
+builds=$SILICA_TOOLS/../target/dev
+key=$(cat "$source"/*.rs | sha256sum | cut -c1-16)
+if [ ! -x "$builds/$key" ]; then
+  mkdir -p "$builds"
+  work=$(mktemp -d "$builds/build.XXXXXX")
+  trap 'rm -rf "${work:?}"' EXIT
+  rustc --edition 2024 -O -D warnings -o "$work/dev" "$source/main.rs"
+  find "$builds" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} +
+  mv "$work/dev" "$builds/$key"
+  rm -rf "${work:?}"
+fi
+exec "$builds/$key" "$(basename "$0" .sh)" "$@"

@@ -14,6 +14,7 @@ Integration repository for component pins (`manifest.toml`), the disk image buil
 - `silica` — unified agent-first CLI (`--format json|ndjson|table`, exit codes `0..5`, `schema`, `remote`, `dev`).
 
 - `init.sh`, `sync.sh`, `pin.sh`, `landed.sh`, `gc.sh` — environment, repo pinning, hygiene, and `target/` cleanup.
+- `dev` — builds the tools written in Rust (`host-tools/src/dev`, the standard library only) when their source changed, and runs the one it was called as. The tools that are links to it: `gc.sh`, `landed.sh`, `symbolize.sh`, `check-deps.sh`, `check-docs.sh`, `check-target-purity.sh`.
 - `boot.sh`, `qemu.sh`, `symbolize.sh` — build and boot `roottest` or `--system` images on `amd64`/`aarch64` with crash/hang diagnostics. Every image is signed and every loader built with the keys of `target/keys/boot.seed` (made on first use; `SILICA_BOOT_SEED` names a release's, `SILICA_BOOT_EPOCH` its rollback epoch); `qemu.sh --tpm <dir>` gives the machine a TPM 2.0 (swtpm) whose state is that directory.
 - `test.sh`, `check-deps.sh`, `check-protocols.sh`, `check-docs.sh`, `size.sh`, `repro.sh`, `fuzz.sh` — verification tiers and gates.
 - `bench.sh`, `profile.sh` — instruction counts (`--only insns`), KVM hardware-limit timings, self-ratchets (`bench/ratchet.tsv`), open gaps (`bench/open.tsv`).
