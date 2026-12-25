@@ -37,9 +37,10 @@ sysroot=${SILICA_SYSROOT:-$WS/target/sysroot-$target}
 case "$kind" in freestanding)
   root=$prefix/freestanding
   inputs=("$root/lib/rustlib/$target/lib")
-  flags=("--sysroot=$root" -Cpanic=abort -Crelocation-model=static -Cforce-frame-pointers=yes
-         -Clink-self-contained=no -Clink-arg=--image-base=0x400000)
-  if [ "$target" = aarch64-projectsilica-silica ]; then flags+=(-Clink-arg=--fix-cortex-a53-843419); fi
+  flags=("--sysroot=$root")
+  while read -r for flag; do
+    case "$for" in all | "${target%%-*}") flags+=("$flag") ;; esac
+  done <"$(dirname "$(readlink -f "$0")")/lib/freestanding.flags"
   printf -v CARGO_ENCODED_RUSTFLAGS '%s\037' "${flags[@]}"
   export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%$'\037'} ;;
 hosted)

@@ -23,13 +23,14 @@ while [ "\$1" != -o ]; do shift; done
 cp "$FX/crates/far.crate" "\$2"
 EOF
 chmod +x "$FX/bin/curl"
-export PATH=$FX/bin:$PATH
+export PATH=$FX/bin:$PATH SILICA_CRATES=$FX/patches
+printf '[[package]]\nname = "%s"\nversion = "%s"\n\n' near 1.0.0+x other 1.0.0 far 1.0.0+x near 2.1.0 >"$FX/Cargo.lock"
 
 sum() { sha256sum <"$1" | cut -d' ' -f1; }
 patch_of() {
   printf 'crate %s 1.0.0+x %s\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1,3 +1,3 @@\n one\n-%s\n+%s\n three\n' "$@" >"$FX/patches/$1.patch"
 }
-run() { "$TOOLS/patched-crates.sh" "$FX/patches" "$FX/out" >"$FX/log" 2>&1; }
+run() { "$TOOLS/patched-crates.sh" "$FX/Cargo.lock" "$FX/out" >"$FX/log" 2>&1; }
 left() { find "$FX/out" -mindepth 1 -maxdepth 1 -name '.*'; }
 
 near=$(sum "$FX/crates/near.crate") far=$(sum "$FX/crates/far.crate")
@@ -41,6 +42,12 @@ run || bad "two good patches: $(cat "$FX/log")"
 [ "$(cat "$FX/fetched")" = "https://static.crates.io/crates/far/far-1.0.0+x.crate" ] || bad "fetched: $(cat "$FX/fetched")"
 grep -Fqx "\"near\" = { package = \"near\", path = \"$FX/out/near\" }" "$FX/out/config.toml" || bad "config.toml: $(cat "$FX/out/config.toml")"
 [ -z "$(left)" ] || bad "left behind: $(left)"
+[ ! -s "$FX/log" ] || bad "said something of a version no patch could stand in for: $(cat "$FX/log")"
+
+sed 's/^version = "1.0.0+x"/version = "1.4.0"/' "$FX/Cargo.lock" | sed '/"far"/,$d' >"$FX/other.lock"
+"$TOOLS/patched-crates.sh" "$FX/other.lock" "$FX/none" >"$FX/log" 2>&1 || bad "a lock file with nothing to change: $(cat "$FX/log")"
+grep -q 'has near 1.4.0; Silica changes 1.0.0+x' "$FX/log" || bad "another version is not said: $(cat "$FX/log")"
+[ "$(cat "$FX/none/config.toml")" = '[patch.crates-io]' ] || bad "changed what the lock file has not: $(cat "$FX/none/config.toml")"
 
 touch "$FX/then"
 run || bad "again: $(cat "$FX/log")"

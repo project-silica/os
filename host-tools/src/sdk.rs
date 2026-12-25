@@ -11,20 +11,111 @@ use silica_pkg::app::{AppCap, AppManifest, DEFAULT_MEMORY_BITS, MANIFEST_FILE};
 
 const DEV_SEED_DOMAIN: &[u8] = b"silica-sdk-dev-bundle-signing-seed-v1";
 
+const FREESTANDING: &str = "freestanding";
+const FLAGS: &str = include_str!("../../tools/lib/freestanding.flags");
+
+fn native_sdk() -> Option<PathBuf> {
+    let dir = std::env::var_os("SILICA_SDK").map(PathBuf::from).or_else(|| {
+        let program = std::env::current_exe().ok()?;
+        Some(program.parent()?.parent()?.to_path_buf())
+    })?;
+    dir.join(FREESTANDING).is_dir().then_some(dir)
+}
+
 fn workshop_root() -> PathBuf {
     if let Ok(root) = std::env::var("SILICA_ROOT")
         && !root.is_empty()
     {
         return PathBuf::from(root);
     }
-    if std::env::consts::OS == "silica" {
-        return PathBuf::from("/work");
+    if let Some(sdk) = native_sdk() {
+        return sdk.join("src");
     }
+    checkout()
+}
+
+#[cfg(target_os = "silica")]
+fn checkout() -> PathBuf {
+    PathBuf::from("/work")
+}
+
+#[cfg(not(target_os = "silica"))]
+fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn cargo_config(sdk: &Path, sources: &Path) -> Result<String, String> {
+    let libs = sdk.join(FREESTANDING).join("lib/rustlib");
+    let target = fs::read_dir(&libs)
+        .map_err(|e| format!("{}: {e}", libs.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .find(|name| name.ends_with("-projectsilica-silica"))
+        .ok_or_else(|| format!("{}: no libraries for Silica", libs.display()))?;
+    let arch = target.split('-').next().unwrap_or_default();
+    let mut flags = vec![
+        format!("--sysroot={}", sdk.join(FREESTANDING).display()),
+        format!("--remap-path-prefix={}=/silica", sources.display()),
+    ];
+    let wanted = FLAGS.lines().filter_map(|line| line.split_once(' '));
+    flags.extend(
+        wanted
+            .filter(|(of, _)| *of == "all" || *of == arch)
+            .map(|(_, flag)| flag.to_string()),
+    );
+    let flags: Vec<String> = flags.iter().map(|flag| format!("    {flag:?},\n")).collect();
+    Ok(format!(
+        r#"[build]
+target = "{target}"
+
+[target.{target}]
+rustflags = [
+{flags}]
+
+[source.crates-io]
+replace-with = "silica"
+
+[source.silica]
+directory = {vendor:?}
+"#,
+        flags = flags.concat(),
+        vendor = sdk.join("src/system/vendor").display().to_string(),
+    ))
+}
+
+fn write_cargo_config(sdk: &Path, sources: &Path, dir: &Path) -> Result<(), String> {
+    let file = dir.join(".cargo/config.toml");
+    let config = cargo_config(sdk, sources)?;
+    fs::create_dir_all(dir.join(".cargo"))
+        .and_then(|()| fs::write(&file, config))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            fs::write(to, fs::read(entry.path())?)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_sources(dir: &Path) -> Result<(), String> {
+    let sdk = native_sdk().ok_or("this is not an SDK that runs on Silica: the sources are the workshop's")?;
+    let dir = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    copy_dir(&sdk.join("src"), &dir).map_err(|e| format!("copying the sources to {}: {e}", dir.display()))?;
+    write_cargo_config(&sdk, &dir, &dir)?;
+    println!("Silica's sources are in {}", dir.display());
+    Ok(())
 }
 
 fn title_case(id: &str) -> String {
@@ -226,6 +317,9 @@ fn main(_info: &'static silica_sdk::rt::ProcessInfo) -> i64 {{
     fs::write(dir.join("Cargo.toml"), cargo_toml).map_err(|e| format!("Cargo.toml: {e}"))?;
     fs::write(dir.join(MANIFEST_FILE), manifest_toml).map_err(|e| format!("{MANIFEST_FILE}: {e}"))?;
     fs::write(dir.join("src/main.rs"), main_rs).map_err(|e| format!("src/main.rs: {e}"))?;
+    if let Some(sdk) = native_sdk() {
+        write_cargo_config(&sdk, &sdk.join("src"), dir)?;
+    }
     println!("Created Silica app '{}' in {}", name, dir.display());
     Ok(())
 }
@@ -544,7 +638,7 @@ pub fn cmd_docs(out_dir: &Path, idl_dir: &Path) -> Result<usize, String> {
 }
 
 fn usage() -> &'static str {
-    "usage:\n  silica-sdk new <name> <dir>\n  silica-sdk pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]\n  silica-sdk verify <bundle-dir> <keys-file>\n  silica-sdk docs <out-dir> [--idl-dir <idl-protocols-dir>]"
+    "usage:\n  silica-sdk new <name> <dir>\n  silica-sdk sources <dir>\n  silica-sdk pack <app-dir> <out-dir> [--arch amd64|aarch64] [--seed <seed-file>] [--bin <elf-path>]\n  silica-sdk verify <bundle-dir> <keys-file>\n  silica-sdk docs <out-dir> [--idl-dir <idl-protocols-dir>]"
 }
 
 fn run() -> Result<(), String> {
@@ -552,6 +646,7 @@ fn run() -> Result<(), String> {
     let strs: Vec<&str> = args.iter().map(String::as_str).collect();
     match strs.as_slice() {
         ["new", name, dir] => cmd_new(name, Path::new(dir)),
+        ["sources", dir] => cmd_sources(Path::new(dir)),
         ["pack", app_dir, out_dir, rest @ ..] => {
             let mut seed_file: Option<&Path> = None;
             let mut bin_file: Option<&Path> = None;

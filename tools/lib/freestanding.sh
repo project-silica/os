@@ -10,7 +10,7 @@ case "$model" in
   *) echo "error: unsupported relocation model $model" >&2; exit 2 ;;
 esac
 case "$target" in
-  amd64-projectsilica-silica|aarch64-projectsilica-silica) ;;
+  amd64-projectsilica-silica|aarch64-projectsilica-silica|riscv64-projectsilica-silica) ;;
   *) echo "error: unsupported freestanding SDK target $target" >&2; exit 2 ;;
 esac
 ws=$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)

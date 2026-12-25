@@ -1,0 +1,6 @@
+all -Cpanic=abort
+all -Crelocation-model=static
+all -Cforce-frame-pointers=yes
+all -Clink-self-contained=no
+all -Clink-arg=--image-base=0x400000
+aarch64 -Clink-arg=--fix-cortex-a53-843419

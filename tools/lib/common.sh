@@ -48,6 +48,17 @@ if [ -z "${SILICA_CONTAINED:-}" ] && command -v systemd-run >/dev/null && system
     -p MemoryMax="$_mem_max" -p MemorySwapMax=0 -- "$0" "$@"
 fi
 
+build_jobs() {
+  local group cap mib n
+  group=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
+  mib=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+  cap=$(cat "$group/memory.max" 2>/dev/null) || cap=max
+  if [[ $cap =~ ^[0-9]+$ ]] && [ $((cap >> 20)) -lt "$mib" ]; then mib=$((cap >> 20)); fi
+  n=$((mib / $1))
+  if [ "$n" -gt "$(nproc)" ]; then n=$(nproc); fi
+  echo $((n > 0 ? n : 1))
+}
+
 export RUSTC_WRAPPER=
 
 manifest_repos() {

@@ -1,0 +1,33 @@
+crate getrandom 0.3.3 26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -117,7 +117,7 @@
+ version = "0.2.154"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "silica", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+ 
+--- a/src/backends.rs
++++ b/src/backends.rs
+@@ -55,6 +55,7 @@
+     } else if #[cfg(any(
+         target_os = "macos",
+         target_os = "openbsd",
++        target_os = "silica",
+         target_os = "vita",
+         target_os = "emscripten",
+     ))] {
+--- a/src/util_libc.rs
++++ b/src/util_libc.rs
+@@ -4,7 +4,7 @@
+ cfg_if! {
+     if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
+         use libc::__errno as errno_location;
+-    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
++    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly", target_os = "silica"))] {
+         use libc::__errno_location as errno_location;
+     } else if #[cfg(any(target_os = "solaris", target_os = "illumos"))] {
+         use libc::___errno as errno_location;

@@ -1,0 +1,12 @@
+crate cc 1.15.0 6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915
+--- a/src/tempfile.rs
++++ b/src/tempfile.rs
+@@ -11,7 +11,7 @@
+     path::{Path, PathBuf},
+ };
+ 
+-#[cfg(not(any(unix, target_family = "wasm", windows, target_os = "motor")))]
++#[cfg(not(any(unix, target_family = "wasm", windows, target_os = "motor", target_os = "silica")))]
+ compile_error!("Your system is not supported since cc cannot create named tempfile");
+ 
+ fn rand() -> u64 {
