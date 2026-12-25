@@ -45,7 +45,7 @@ HOST=$(rustc -vV | sed -n "s/^host: //p")
 [ -n "$HOST" ] || die "cannot determine bootstrap host"
 STAGE1="$RUST_BUILD/$HOST/stage1"
 export SILICA_RUSTC="$STAGE1/bin/rustc"
-JOBS=$(nproc 2>/dev/null || echo 8)
+JOBS=$(build_jobs 1024)
 
 mkdir -p "$WS/target"
 exec 8>>"$WS/target/toolchain.lock"
@@ -211,12 +211,12 @@ EOF
     export LD_LIBRARY_PATH="$LLVM_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     if [ "$ARCH" = all ]; then
       rv=riscv64-projectsilica-silica
-      ./x.py --config "$RUST_CFG" build --stage 1 library/core library/compiler-builtins/compiler-builtins --target "$rv"
+      "$TOOLS/lib/rust_build.sh" "$RUST_SRC" "$RUST_BUILD" "$RUST_CFG" build --stage 1 library/core library/compiler-builtins/compiler-builtins --target "$rv"
       saved=$(mktemp -d "$RUST_BUILD/rv64.XXXXXX")
       trap 'rm -rf "${saved:?}"' EXIT
       mv "$STAGE1/lib/rustlib/$rv" "$saved/"
     fi
-    ./x.py --config "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test src/tools/clippy --target "$TARGET_LIST"
+    "$TOOLS/lib/rust_build.sh" "$RUST_SRC" "$RUST_BUILD" "$RUST_CFG" build --stage 1 compiler library/std library/proc_macro library/test src/tools/clippy --target "$TARGET_LIST"
     if [ "$ARCH" = all ]; then
       mv "$saved/$rv" "$STAGE1/lib/rustlib/"
     fi
@@ -228,6 +228,10 @@ EOF
   "$STAGE1/bin/rustc" -vV
   "$STAGE1/bin/clippy-driver" --version
 
+  CARGO_TARGET_DIR=$RUST_BUILD/cargo RUSTC=$STAGE1/bin/rustc "$RUST_SRC/src/tools/cargo/silica/build.sh" host
+  "$LLVM_PREFIX/bin/llvm-strip" --strip-debug -o "$STAGE1/bin/cargo" "$RUST_BUILD/cargo/$HOST/release/cargo"
+  "$STAGE1/bin/cargo" -V
+
   built_by=$RUST_BUILD/built-by
   this=$(cat "$STAGE1"/lib/librustc_driver-*.so | sha256sum)
   if [ "$this" != "$(cat "$built_by" 2>/dev/null)" ]; then
@@ -235,7 +239,9 @@ EOF
     echo "$this" >"$built_by"
   fi
 
-  for a in "${ARCHES[@]}"; do
+  bare=("${ARCHES[@]}")
+  if [ "$ARCH" = all ]; then bare+=(riscv64); fi
+  for a in "${bare[@]}"; do
     for model in static pic; do
       "$TOOLS/lib/freestanding.sh" "$STAGE1" "$a-projectsilica-silica" "$RUST_BUILD/freestanding" "$model"
     done

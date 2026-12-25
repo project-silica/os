@@ -4,8 +4,9 @@ set -euo pipefail
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 source "$TOOLS/lib/common.sh"
 
-[ $# = 2 ] || die "usage: tools/patched-crates.sh <directory of patches> <output directory>"
-patches=$(cd "$1" && pwd)
+[ $# = 2 ] && [ -f "$1" ] || die "usage: tools/patched-crates.sh <Cargo.lock> <output directory>"
+lock=$1
+crates=${SILICA_CRATES:-$TOOLS/../crates}
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 
@@ -36,8 +37,23 @@ prepare() (
   mv "$work/source" "$out/$key"
 )
 
+locked() { awk -v n="name = \"$1\"" '$0 == n { getline; gsub(/version = |"/, ""); print }' "$lock"; }
+line() { sed -E 's/^(0\.0\.[0-9]+|0\.[1-9][0-9]*|[1-9][0-9]*).*/\1/' <<<"$1"; }
+
+patches=()
+for patch in "$crates"/*.patch; do
+  names=$(named "$patch")
+  read -r name version _ <<<"$names"
+  while read -r other; do
+    if [ "$other" = "$version" ]; then patches+=("$patch")
+    elif [ -n "$other" ] && [ "$(line "$other")" = "$(line "$version")" ]; then
+      echo "note: $lock has $name $other; Silica changes $version" >&2
+    fi
+  done <<<"$(locked "$name")"
+done
+
 jobs=()
-for patch in "$patches"/*.patch; do
+for patch in "${patches[@]}"; do
   prepare "$patch" & jobs+=($!)
 done
 failed=0
@@ -46,7 +62,7 @@ for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 
 {
   echo '[patch.crates-io]'
-  for patch in "$patches"/*.patch; do
+  for patch in "${patches[@]}"; do
     key=$(basename "$patch" .patch) names=$(named "$patch")
     printf '"%s" = { package = "%s", path = "%s" }\n' "$key" "${names%% *}" "$out/$key"
   done

@@ -1,0 +1,206 @@
+crate libloading 0.9.0 754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -75,7 +75,7 @@
+ [dev-dependencies.static_assertions]
+ version = "1.1"
+ 
+-[target."cfg(unix)".dependencies.cfg-if]
++[target.'cfg(any(unix, target_os = "silica"))'.dependencies.cfg-if]
+ version = "1"
+ 
+ [target."cfg(windows)".dependencies.windows-link]
+--- a/src/as_filename.rs
++++ b/src/as_filename.rs
+@@ -9,7 +9,7 @@
+         function: impl FnOnce(*const u16) -> Result<R, crate::Error>,
+     ) -> Result<R, crate::Error>;
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "silica"))]
+     #[doc(hidden)]
+     fn posix_filename<R>(
+         self,
+@@ -39,7 +39,7 @@
+         function(utf16.as_ptr())
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "silica"))]
+     fn posix_filename<R>(
+         self,
+         function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -63,7 +63,7 @@
+         self.as_str().windows_filename(function)
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "silica"))]
+     fn posix_filename<R>(
+         self,
+         function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -82,7 +82,7 @@
+         self.as_str().windows_filename(function)
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "silica"))]
+     fn posix_filename<R>(
+         mut self,
+         function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -120,12 +120,12 @@
+             function(utf16.as_ptr())
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+         ) -> Result<R, Error> {
+-            let bytes = std::os::unix::ffi::OsStrExt::as_bytes(self);
++            let bytes = self.as_encoded_bytes();
+             if crate::util::check_null_bytes(bytes)? {
+                 function(bytes.as_ptr().cast())
+             } else {
+@@ -145,7 +145,7 @@
+             self.as_os_str().windows_filename(function)
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -168,12 +168,12 @@
+             self.as_os_str().windows_filename(function)
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+         ) -> Result<R, Error> {
+-            let mut bytes = std::os::unix::ffi::OsStringExt::into_vec(self);
++            let mut bytes = self.into_encoded_bytes();
+             if crate::util::check_null_bytes(&bytes)? {
+                 function(bytes.as_ptr().cast())
+             } else {
+@@ -193,7 +193,7 @@
+             self.into_os_string().windows_filename(function)
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -212,7 +212,7 @@
+             self.as_os_str().windows_filename(function)
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+@@ -231,7 +231,7 @@
+             self.as_os_str().windows_filename(function)
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "silica"))]
+         fn posix_filename<R>(
+             self,
+             function: impl FnOnce(*const core::ffi::c_char) -> Result<R, Error>,
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -55,13 +55,13 @@
+ pub mod changelog;
+ mod error;
+ pub mod os;
+-#[cfg(any(unix, windows, libloading_docs))]
++#[cfg(any(unix, target_os = "silica", windows, libloading_docs))]
+ mod safe;
+ mod util;
+ 
+ pub use self::error::Error;
+ 
+-#[cfg(any(unix, windows, libloading_docs))]
++#[cfg(any(unix, target_os = "silica", windows, libloading_docs))]
+ pub use self::safe::{Library, Symbol};
+ 
+ /// Converts a library name to a filename generally appropriate for use on the system.
+--- a/src/os/mod.rs
++++ b/src/os/mod.rs
+@@ -10,14 +10,13 @@
+ //!
+ //! ```ignore
+ //! # extern crate libloading;
+-//! #[cfg(unix)]
+ //! use libloading::os::unix::*;
+ //! #[cfg(windows)]
+ //! use libloading::os::windows::*;
+ //! ```
+ 
+ /// UNIX implementation of dynamic library loading.
+-#[cfg(any(unix, libloading_docs))]
++#[cfg(any(unix, target_os = "silica", libloading_docs))]
+ #[cfg_attr(libloading_docs, doc(cfg(unix)))]
+ pub mod unix;
+ 
+--- a/src/os/unix/consts.rs
++++ b/src/os/unix/consts.rs
+@@ -84,6 +84,7 @@
+             target_env = "newlib",
+ 
+             target_os = "fuchsia",
++            target_os = "silica",
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
+@@ -124,6 +125,7 @@
+             target_env = "newlib",
+ 
+             target_os = "fuchsia",
++            target_os = "silica",
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
+@@ -178,6 +180,7 @@
+             target_env = "newlib",
+ 
+             target_os = "fuchsia",
++            target_os = "silica",
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
+@@ -224,6 +227,7 @@
+             target_env = "newlib",
+ 
+             target_os = "fuchsia",
++            target_os = "silica",
+             target_os = "redox",
+             target_os = "hurd",
+             target_os = "cygwin",
+--- a/src/os/unix/mod.rs
++++ b/src/os/unix/mod.rs
+@@ -287,6 +287,7 @@
+                 target_os = "illumos",
+                 target_os = "redox",
+                 target_os = "fuchsia",
++            target_os = "silica",
+                 target_os = "cygwin",
+             ))] {
+                 self.get_singlethreaded(symbol)
+--- a/src/safe.rs
++++ b/src/safe.rs
+@@ -1,6 +1,6 @@
+ #[cfg(libloading_docs)]
+ use super::os::unix as imp; // the implementation used here doesn't matter particularly much...
+-#[cfg(all(not(libloading_docs), unix))]
++#[cfg(all(not(libloading_docs), any(unix, target_os = "silica")))]
+ use super::os::unix as imp;
+ #[cfg(all(not(libloading_docs), windows))]
+ use super::os::windows as imp;

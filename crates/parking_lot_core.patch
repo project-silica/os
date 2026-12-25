@@ -1,0 +1,107 @@
+crate parking_lot_core 0.9.12 2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1
+--- a/src/thread_parker/mod.rs
++++ b/src/thread_parker/mod.rs
+@@ -60,6 +60,9 @@
+     } else if #[cfg(windows)] {
+         #[path = "windows/mod.rs"]
+         mod imp;
++    } else if #[cfg(target_os = "silica")] {
++        #[path = "silica.rs"]
++        mod imp;
+     } else if #[cfg(target_os = "redox")] {
+         #[path = "redox.rs"]
+         mod imp;
+--- a/src/thread_parker/silica.rs
++++ b/src/thread_parker/silica.rs
+@@ -0,0 +1,91 @@
++
++use std::sync::{Condvar, Mutex, MutexGuard};
++use std::thread;
++use std::time::Instant;
++
++pub struct ThreadParker {
++    parked: Mutex<bool>,
++    unparked: Condvar,
++}
++
++impl ThreadParker {
++    #[inline]
++    fn parked(&self) -> MutexGuard<'_, bool> {
++        self.parked.lock().unwrap_or_else(|e| e.into_inner())
++    }
++}
++
++impl super::ThreadParkerT for ThreadParker {
++    type UnparkHandle = UnparkHandle;
++
++    const IS_CHEAP_TO_CONSTRUCT: bool = true;
++
++    #[inline]
++    fn new() -> ThreadParker {
++        ThreadParker {
++            parked: Mutex::new(false),
++            unparked: Condvar::new(),
++        }
++    }
++
++    #[inline]
++    unsafe fn prepare_park(&self) {
++        *self.parked() = true;
++    }
++
++    #[inline]
++    unsafe fn timed_out(&self) -> bool {
++        *self.parked()
++    }
++
++    #[inline]
++    unsafe fn park(&self) {
++        let mut parked = self.parked();
++        while *parked {
++            parked = self.unparked.wait(parked).unwrap_or_else(|e| e.into_inner());
++        }
++    }
++
++    #[inline]
++    unsafe fn park_until(&self, timeout: Instant) -> bool {
++        let mut parked = self.parked();
++        while *parked {
++            let left = timeout.saturating_duration_since(Instant::now());
++            if left.is_zero() {
++                return false;
++            }
++            (parked, _) = self
++                .unparked
++                .wait_timeout(parked, left)
++                .unwrap_or_else(|e| e.into_inner());
++        }
++        true
++    }
++
++    #[inline]
++    unsafe fn unpark_lock(&self) -> UnparkHandle {
++        let parker: *const ThreadParker = self;
++        UnparkHandle {
++            parked: unsafe { &*parker }.parked(),
++            unparked: &unsafe { &*parker }.unparked,
++        }
++    }
++}
++
++pub struct UnparkHandle {
++    parked: MutexGuard<'static, bool>,
++    unparked: &'static Condvar,
++}
++
++impl super::UnparkHandleT for UnparkHandle {
++    #[inline]
++    unsafe fn unpark(mut self) {
++        *self.parked = false;
++        self.unparked.notify_one();
++    }
++}
++
++#[inline]
++pub fn thread_yield() {
++    thread::yield_now();
++}
