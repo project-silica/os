@@ -14,7 +14,7 @@ user_forwards() {
 orig_args=("$@")
 nvme_props="" nvme_ns=() drives=() nvme_snapshot=on
 traced=() qmp=""
-varsfile="" no_rng="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=default memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
+varsfile="" no_rng="" tpm="" cport="" maxcpus="" cpu_model="" disk_props="" emulator="" hotplug="" net="" capture="" arch=amd64 el2="" plic="" image="" serial="" timeout=60 quiet=0 nic=virtio shot="" shot_after=5 smp=1 mem=256 pin="" stamp="" iommu=default memfd_share="" gpu_3d="" devices=() until="" exitdev=1 noreboot=-no-reboot nvme="" disk2="" on=() typing=() port_typing=() display_arg="none" vga_arg="" ready=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch|--image|--serial|--timeout|--quiet|--nic|--screendump|--screendump-after|--smp|--mem|--pin|--stamp|--device|--object|--audiodev|--until|--nvme|--disk|--on|--type|--net|--capture|--hotplug|--emulator|--disk-props|--console-port|--port-type|--cpu|--maxcpus|--vars|--tpm|--display|--vnc|--gpu-3d|--vga|--ready|--iommu)
@@ -31,6 +31,7 @@ while [ $# -gt 0 ]; do
     --ready) ready=$2; shift 2 ;;
     --qmp) qmp=qmp.sock; shift ;;
     --el2) el2=1; shift ;;
+    --plic) plic=1; shift ;;
     --cpu) cpu_model=$2; shift 2 ;;
     --maxcpus) maxcpus=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
@@ -169,7 +170,8 @@ case "$arch" in
     disk=(-device "virtio-blk-pci,drive=boot${iommu:+,disable-legacy=on,iommu_platform=on}") ;;
   riscv64)
     bin=qemu-system-riscv64
-    accel=(-machine virt,acpi=on -cpu "${cpu_model:-max}")
+    aia=aplic-imsic; [ -z "$plic" ] || aia=none
+    accel=(-machine "virt,acpi=on,aia=$aia" -cpu "${cpu_model:-max}")
     extra=(-semihosting-config enable=on,target=native,userspace=on,chardev=con)
     [ -n "$no_rng" ] || extra+=(-device virtio-rng-pci)
     [ -z "$net$disk2" ] || die "a riscv64 machine has its boot disk only"

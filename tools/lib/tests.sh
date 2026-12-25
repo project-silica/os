@@ -316,6 +316,7 @@ run_system() {
   wall=$(tr -d '\r' <"$serial" | sed -n "s/^init: the wall clock is \([0-9T:-]*Z\) (the firmware's)$/\1/p" | head -1)
   at=$( [ -n "$wall" ] && date -u -d "$wall" +%s 2>/dev/null)
   if [ -n "$at" ] && [ "$at" -ge $((t0 - 2)) ] && [ "$at" -le $((t1 + 2)) ]; then record pass "$suite" wall_clock
+  elif [ "$arch" = riscv64 ] && [ -n "$at" ] && [ "$at" -lt "$t0" ]; then record skip "$suite" wall_clock "the firmware of QEMU's RISC-V machine reads no clock: it starts at the time it was built ($wall)"
   else record fail "$suite" wall_clock "the wall clock at boot was '${wall:-not said}', the host's between $(date -u -d @$t0 +%H:%M:%S) and $(date -u -d @$t1 +%H:%M:%S) (serial: $serial)"; fi
   if [ $rc = 0 ] && serial_has "$serial" -x 'BOOT OK'; then
     if [ "$arch" = amd64 ] && grep -aq '^devmgr: this machine cannot confine DMA' "$serial"; then

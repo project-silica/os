@@ -9,7 +9,7 @@ strip_debug() {
     done
     [ -n "$STRIP_TOOL" ] || { echo "error: no objcopy that reads every target: install the toolchain's llvm-tools component (rustup component add llvm-tools) or llvm-objcopy" >>"$3"; return 1; }
   fi
-  LD_LIBRARY_PATH="$STRIP_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$STRIP_TOOL" --strip-debug "$1" "$2.new.$BASHPID" >>"$3" 2>&1 && mv "$2.new.$BASHPID" "$2"
+  LD_LIBRARY_PATH="$STRIP_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$STRIP_TOOL" --strip-debug --discard-locals "$1" "$2.new.$BASHPID" >>"$3" 2>&1 && mv "$2.new.$BASHPID" "$2"
 }
 
 production() { [ "${IMAGE_PROFILE:-}" = server ] || [ "${IMAGE_PROFILE:-}" = desktop ]; }
@@ -85,6 +85,7 @@ build_hosted() {
   local -a march=()
   s=$(checkout_of system)
   [ -d "$s/hosted" ] || return 0
+  if [ "$arch" = riscv64 ]; then return 0; fi
   cargo_piece system "$log.hosted" silica-hosted --freestanding build --release --locked -p silica-hosted --lib --target "$target" ||
     { cat "$log.hosted" >>"$log"; return 1; }
   bin=${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin

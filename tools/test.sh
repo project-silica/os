@@ -376,6 +376,17 @@ EOF
     gin amd64
     unit any inos.amd64/cpu.hotplug_slots "${GIN[@]}" -- inos_on amd64 inos.amd64 smp_run cpu.hotplug_slots --smp 4 --maxcpus 8
   fi
+  if [ "$arch_scope" = all ] && [ -n "$have_riscv64" ]; then
+    gin riscv64
+    while read -r label model want; do
+      [ -z "$only" ] || [ "$only" = "$label" ] || continue
+      unit any "inos.riscv64/$label" "${GIN[@]}" -- inos_on riscv64 inos.riscv64 "$model" "$label" --smp 2 $want
+    done <<EOF
+cpu.messages irq
+cpu.plic irq --plic
+cpu.plic_follow irq_follow --plic
+EOF
+  fi
 }
 
 suite_systest() {
@@ -823,9 +834,10 @@ guests() {
     fi
     suite_required_arch aarch64
   fi
-  if want_axis riscv64 && [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; } && { in_scope kernel || in_scope os; }; then
+  if want_axis riscv64 && [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; } && { in_scope kernel || in_scope system || in_scope os; }; then
     if [ -n "$have_riscv64" ]; then
       gin riscv64
+      unit any system.riscv64/system "${GIN[@]}" -- run_system riscv64 system.riscv64
       unit any inos.riscv64/panic_backtrace "${GIN[@]}" -- run_panic riscv64 inos.riscv64
       unit any inos.riscv64/panic_backtrace_secondary "${GIN[@]}" -- run_panic riscv64 inos.riscv64 secondary
       unit any inos.riscv64/null_object_faults "${GIN[@]}" -- run_panic riscv64 inos.riscv64 null
