@@ -5,14 +5,16 @@ SILICA_TOOLS=$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)
 export SILICA_TOOLS
 source=$SILICA_TOOLS/../host-tools/src/dev
 builds=$SILICA_TOOLS/../target/dev
+tool=$(basename "$0" .sh)
 key=$(cat "$source"/*.rs | sha256sum | cut -c1-16)
 if [ ! -x "$builds/$key" ]; then
+  command -v rustc >/dev/null || { echo "ERROR: $tool: rustc is not installed (fix: install rustup)"; exit 2; }
   mkdir -p "$builds"
   work=$(mktemp -d "$builds/build.XXXXXX")
   trap 'rm -rf "${work:?}"' EXIT
   rustc --edition 2024 -O -D warnings -o "$work/dev" "$source/main.rs"
-  find "$builds" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} +
+  find "$builds" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || :
   mv "$work/dev" "$builds/$key"
   rm -rf "${work:?}"
 fi
-exec "$builds/$key" "$(basename "$0" .sh)" "$@"
+exec "$builds/$key" "$tool" "$@"
