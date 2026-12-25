@@ -284,7 +284,8 @@ run_boot_rollback() {
 }
 
 run_cpu() {
-  local arch=$1 suite=$2 label=$3 model=$4 want=${5:-} log img serial rc
+  local arch=$1 suite=$2 label=$3 model=$4 want=${5:-} log img serial rc says=""
+  case "$want" in fpu:*) says=$want want="" ;; esac
   log=$(logfile "$suite" "build.$label")
   img=$(build_image "$arch" "$log" "$([ -n "$want" ] || echo test=fpu entropy=accept)") || { record fail "$suite" "$label" "image build failed (log: $log)"; return 1; }
   serial=$(logfile "$suite" "$label")
@@ -297,6 +298,8 @@ run_cpu() {
     grep -aqF -- "$want" "$serial" || { record fail "$suite" "$label" "the serial log does not say: $want (serial: $serial)"; return 1; }
   elif [ $rc != 0 ] || ! grep -aqx 'TEST fpu PASS' <(tr -d '\r' <"$serial"); then
     record fail "$suite" "$label" "the fpu test did not pass on $model (exit status $rc; serial: $serial)"; return 1
+  elif [ -n "$says" ] && ! serial_has "$serial" -xF "$says"; then
+    record fail "$suite" "$label" "the fpu test on $model does not say: $says (serial: $serial)"; return 1
   fi
   record pass "$suite" "$label"
 }

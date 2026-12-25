@@ -365,6 +365,8 @@ cpu.baseline|amd64|$base|
 cpu.armv8_0|aarch64|cortex-a72|
 cpu.no_sstc|riscv64|rv64,sstc=off,svpbmt=off|
 cpu.no_sv48|riscv64|max,sv48=off|ERROR: loader: this processor has no Sv48 page tables, which Silica requires
+cpu.vectors|riscv64|max,vlen=512|fpu: with vectors of 512 bits
+cpu.vectors_too_long|riscv64|max,vlen=1024|fpu: without vectors
 cpu.no_avx|amd64|$base,-avx,-avx2,-fma,-f16c|ERROR: loader: this processor lacks AVX (AMD64 v3), which Silica requires
 cpu.no_nx|amd64|$base,-nx|ERROR: loader: this processor lacks NX (no-execute pages), which Silica requires
 cpu.meltdown|amd64|$intel|ERROR: kernel: this processor is affected by Meltdown
