@@ -1,6 +1,6 @@
 use crate::files::{entries, name};
-use crate::gc::{older, open_up};
 use crate::machine::{self, Asked, RESETS, Rule};
+use crate::runs::{self, Run};
 use crate::workshop::Workshop;
 use crate::{Done, Stop, monitor, shell, stop};
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +19,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LOOK: Duration = Duration::from_millis(20);
 const READ: Duration = Duration::from_millis(100);
-const OLD_RUN: u64 = 6 * 60 * 60;
 const LOADER: [&str; 4] = ["BdsDxe: starting", "Booting", "silica:", "ERROR: loader"];
 
 fn number(text: &str) -> Result<u64, Stop> {
@@ -182,17 +181,6 @@ fn told<T>(what: &str, path: &Path, done: std::io::Result<T>) -> Result<T, Stop>
 pub fn on_path(program: &str) -> bool {
     let path = env::var_os("PATH").unwrap_or_default();
     env::split_paths(&path).any(|dir| dir.join(program).is_file())
-}
-
-pub fn new_run(runs: &Path, tool: &str) -> Result<PathBuf, Stop> {
-    for run in entries(runs).iter().filter(|run| older(run, OLD_RUN)) {
-        open_up(run);
-        let _ = fs::remove_dir_all(run);
-    }
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let run = runs.join(format!("{tool}.{}.{}", since.as_micros(), std::process::id()));
-    told("cannot create a run", &run, fs::create_dir(&run))?;
-    Ok(run)
 }
 
 pub fn dying(signal: &str, program: impl AsRef<OsStr>) -> Command {
@@ -479,7 +467,7 @@ struct Stall {
 
 struct Guest<'a> {
     a: &'a Asked,
-    run: PathBuf,
+    run: Run,
     serial: Serial,
     qemu: Running,
     stamper: Option<JoinHandle<std::io::Result<()>>>,
@@ -512,7 +500,7 @@ impl Guest<'_> {
             }
         }
         for rule in due[2].drain(..) {
-            let run = self.run.clone();
+            let run = self.run.to_path_buf();
             thread::spawn(move || monitor::type_in(&run, &rule.then));
         }
     }
@@ -713,7 +701,7 @@ fn ended(qemu: &mut Running) -> Result<Option<ExitStatus>, Stop> {
         .map_err(|e| Stop::Because(format!("cannot wait for QEMU: {e}")))
 }
 
-fn start(a: &Asked, run: PathBuf) -> Result<Guest<'_>, Stop> {
+fn start(a: &Asked, run: Run) -> Result<Guest<'_>, Stop> {
     let file = a.serial.clone().unwrap_or_default();
     let Some(code) = machine::firmware(&a.arch, true) else {
         return stop(format!("no UEFI firmware for {} (run tools/init.sh)", a.arch));
@@ -784,8 +772,8 @@ fn start(a: &Asked, run: PathBuf) -> Result<Guest<'_>, Stop> {
     };
     let errors = run.join("qemu.out");
     qemu.args(&machine.args)
-        .current_dir(&run)
-        .env("TMPDIR", &run)
+        .current_dir(&*run)
+        .env("TMPDIR", &*run)
         .env_remove("SILICA_STOP")
         .stdin(Stdio::null())
         .stderr(told("cannot write", &errors, File::create(&errors))?);
@@ -811,7 +799,7 @@ fn start(a: &Asked, run: PathBuf) -> Result<Guest<'_>, Stop> {
     }
     if let Some(shot) = &a.shot {
         told("cannot write", shot, File::create(shot))?;
-        let (run, wait) = (run.clone(), Duration::from_secs(a.shot_after));
+        let (run, wait) = (run.to_path_buf(), Duration::from_secs(a.shot_after));
         let command = format!("screendump {}", shot.display());
         thread::spawn(move || {
             thread::sleep(wait);
@@ -862,7 +850,7 @@ pub fn run(args: &[String]) -> Done {
     let mut again = !env::var_os("SILICA_FW_RETRIED").is_some_and(|v| !v.is_empty());
     let stamped = env::var_os("SILICA_STAMP").is_some_and(|v| !v.is_empty());
     loop {
-        let run = new_run(&out.dir.join("runs"), "qemu")?;
+        let run = runs::start(&out.dir.join("runs"), "qemu")?;
         let serial = a
             .serial
             .get_or_insert_with(|| run.join("serial.log"))

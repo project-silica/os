@@ -17,6 +17,7 @@ mod qemu;
 mod repro;
 mod sdk;
 mod size;
+mod soak;
 mod source_pins;
 mod symbolize;
 mod sync;
