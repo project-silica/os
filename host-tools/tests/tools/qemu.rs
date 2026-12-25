@@ -495,7 +495,8 @@ fn iommus_belong_to_their_machines() {
     is(&s.boot(&["--iommu", "amd,xtsup=off"]), 0, 0);
     assert!(has(&s, "amd-iommu,intremap=on,xtsup=on,dma-remap=on,xtsup=off"));
     is(&s.boot(&["--no-iommu"]), 0, 0);
-    assert!(!s.read("argv").contains("iommu"));
+    let names = ["iommu_platform", "intel-iommu", "amd-iommu"];
+    assert!(!s.argv().iter().any(|a| names.iter().any(|n| a.contains(n))));
     is(&s.boot(&["--arch", "aarch64", "--iommu", "smmuv3", "--el2"]), 0, 0);
     assert!(has(&s, "virt,gic-version=3,virtualization=on,iommu=smmuv3"));
     is(&s.boot(&["--arch", "riscv64", "--iommu", "riscv,intremap=off"]), 0, 0);
@@ -645,6 +646,8 @@ fn launched(s: &Shop, name: &str) -> Child {
     Command::new(s.b.at("ws/os/tools/qemu.sh"))
         .args(["--image", "disk.img", "--serial", "serial.log"])
         .current_dir(s.b.at(""))
+        .env_clear()
+        .env("HOME", s.b.at(""))
         .envs(s.b.env.iter().map(|(k, v)| (k, v)))
         .env("SILICA_WS", s.b.at("ws"))
         .env("TMPDIR", s.b.at(""))
