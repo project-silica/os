@@ -1803,13 +1803,16 @@ run_remote() {
   out=$("$rmt" -i "$dir/owner.key" -m "$stranger" "127.0.0.1:$port" services 2>&1) && step "a session to a wrong machine key was served: $out"
   until_seen 'its handshake did not open' || step "the machine did not say that a handshake for another key did not open"
   n0=$(tr -d '\r' <"$serial" | grep -ac '^remote: test-owner connected from')
+  local refused='^remote: a connection .* closed: a handshake of test-owner made no later than the last taken from them' n1
+  n1=$(tr -d '\r' <"$serial" | grep -acE "$refused")
   "$probe" -i "$dir/owner.key" -m "$machine" "127.0.0.1:$port" replay 9 14 >"$dir/replay.out" 2>&1 &
   prober=$!
   sleep 1
   out=$(R services) || step "the owner was not served while nine replayed handshakes were held: $out"
   wait $prober || step "replayed handshakes: $(tail -1 "$dir/replay.out")"
-  [ "$(tr -d '\r' <"$serial" | grep -ac 'made no later than the last taken from them')" -ge 1 ] \
-    || step "the machine did not refuse the replayed handshakes as replays: $(tail -1 "$dir/replay.out")"
+  until_seen "$refused" $((n1 + 9)) \
+    || step "the machine did not refuse all nine replayed handshakes as replays: $(tail -1 "$dir/replay.out")"
+  until_seen '^remote: test-owner connected from' $((n0 + 1)) || step "the machine did not say that the owner connected beside the replayed handshakes"
   [ "$(tr -d '\r' <"$serial" | grep -ac '^remote: test-owner connected from')" = $((n0 + 1)) ] \
     || step "a replayed handshake was taken for the owner connecting (the log says so more than once)"
   local monitor
