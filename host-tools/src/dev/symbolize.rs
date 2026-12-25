@@ -1,3 +1,4 @@
+use crate::elf::int;
 use crate::workshop::Workshop;
 use crate::{Done, Stop, stop};
 use std::collections::BTreeMap;
@@ -77,10 +78,7 @@ struct Image {
 }
 
 fn executable_segments(elf: &[u8]) -> Vec<(u64, u64)> {
-    let int = |at: usize, len: usize| -> Option<u64> {
-        let bytes = elf.get(at..at.checked_add(len)?)?;
-        Some(bytes.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
-    };
+    let int = |at, len| int(elf, at, len);
     let segment = |i: u64| -> Option<(u64, u64)> {
         let at = usize::try_from(int(32, 8)?.checked_add(i * int(54, 2)?)?).ok()?;
         let loaded_code = int(at, 4)? == 1 && int(at + 4, 4)? & 1 == 1;

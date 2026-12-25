@@ -12,7 +12,8 @@ WS=$FX/ws; OS=$WS/os; K=$WS/kernel; BIN=$FX/bin; RUNS=$FX/runs.log; BUILDS=$FX/b
 mkdir -p "$BIN" "$OS/tools" "$K" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/dev" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
 printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
 : >"$RUNS"; : >"$BUILDS"
 
@@ -21,7 +22,7 @@ cat >"$BIN/rustc" <<'EOF'
 case "$*" in
   *-vV*) printf 'rustc 1.0.0\nhost: aarch64-unknown-linux-gnu\n' ;;
   *"--print sysroot"*) echo "$FAKE_FX/sysroot" ;;
-  *rules.rs*) while [ "$1" != -o ]; do shift; done; printf "#!/bin/bash\n" >"$2"; chmod +x "$2" ;;
+  *rules.rs* | *dev/main.rs*) while [ "$1" != -o ]; do shift; done; printf "#!/bin/bash\n" >"$2"; chmod +x "$2" ;;
 esac
 EOF
 cat >"$BIN/cargo" <<'EOF'

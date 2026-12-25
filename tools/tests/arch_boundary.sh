@@ -15,7 +15,9 @@ mkdir -p "$OS/tools/tests" "$WS/spec" \
 echo x >"$WS/bootstrap.pins"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/dev" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
+echo /target/ >"$OS/.gitignore"
 install -D "$SRC/../host-tools/src/rules.rs" "$OS/host-tools/src/rules.rs"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
 cat >"$OS/manifest.toml" <<'EOF'

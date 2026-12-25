@@ -8,6 +8,7 @@ mod landed;
 mod launcher;
 mod patched_crates;
 mod pin;
+mod size;
 mod source_pins;
 mod symbolize;
 mod sync;

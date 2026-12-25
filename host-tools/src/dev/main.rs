@@ -3,6 +3,7 @@ mod check_deps;
 mod check_docs;
 mod check_protocols;
 mod check_target_purity;
+mod elf;
 mod files;
 mod gc;
 mod git;
@@ -13,6 +14,8 @@ mod patched_crates;
 mod pin;
 mod pins;
 mod sha256;
+mod shell;
+mod size;
 mod symbolize;
 mod sync;
 mod workshop;
@@ -50,6 +53,7 @@ fn main() -> ExitCode {
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
+        "size" => size::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),
         _ => {

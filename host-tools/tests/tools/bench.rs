@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -38,6 +40,11 @@ impl Bench {
     pub fn write(&self, path: &str, text: &str) {
         fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), text).unwrap();
+    }
+
+    pub fn script(&self, path: &str, text: &str) {
+        self.write(path, &format!("#!/bin/sh\n{text}"));
+        fs::set_permissions(self.at(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     pub fn run(&self, args: &[&str]) -> Ran {
@@ -104,4 +111,12 @@ pub fn rust_homes() -> Vec<(String, String)> {
     let home = std::env::var("HOME").unwrap();
     let place = |key: &str, dir: &str| (key.to_string(), std::env::var(key).unwrap_or(format!("{home}/{dir}")));
     vec![place("CARGO_HOME", ".cargo"), place("RUSTUP_HOME", ".rustup")]
+}
+
+pub fn sum(bytes: &[u8]) -> String {
+    let mut sum = Command::new("sha256sum");
+    sum.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut sum = sum.spawn().unwrap();
+    sum.stdin.take().unwrap().write_all(bytes).unwrap();
+    String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap()[..64].to_string()
 }

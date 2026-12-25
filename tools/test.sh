@@ -487,7 +487,7 @@ suite_tools() {
   local -a in
   for t in "$(checkout_of os)"/tools/tests/*.sh; do
     [ -f "$t" ] || continue
-    in=(path:os:tools path:os:bench crate:os:silica-image)
+    in=(path:os:tools path:os:host-tools/src path:os:bench crate:os:silica-image)
     case "${t##*/}" in
       repro_real.sh) in+=(repo:os repo+:system repo+:kernel host:qemu-amd64 host:qemu-aarch64) ;;
     esac
@@ -960,7 +960,7 @@ else
       done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev ws:spec/SPEC.md "ms:$ms" -- suite_size
     fi
   fi
   if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
@@ -968,7 +968,7 @@ else
   fi
   wait
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/size.sh ws:spec/SPEC.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev ws:spec/SPEC.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ] || explicit_only; then
     want_axis fuzz && schedule_fuzz

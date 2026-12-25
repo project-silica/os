@@ -16,7 +16,11 @@ WS=$FX/ws; OS=$WS/os; K=$WS/kernel
 mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel-core/src/lib.rs` | host-harness UB fixture |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/dev" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
+echo /target/ >"$OS/.gitignore"
+install -D "$SRC/../host-tools/src/rules.rs" "$OS/host-tools/src/rules.rs"
+cp "$SRC/../rust-toolchain.toml" "$OS/"
 { grep '^nightly' "$SRC/../manifest.toml"; printf '\n[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n'; } >"$OS/manifest.toml"
 cp "$TOOLCHAIN" "$K/rust-toolchain.toml"
 cat >"$K/Cargo.toml" <<'EOF'
@@ -70,8 +74,8 @@ EOF
 }
 good
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid
-(cd "$K" && git init -q . && git commit -qm fake --allow-empty) ||
-  { echo "ERROR: host-fixture: cannot create the fake kernel repository"; exit 2; }
+(git init -q "$WS" && echo /target/ >"$WS/.gitignore" && git init -q "$OS" && cd "$K" && git init -q . && git commit -qm fake --allow-empty) ||
+  { echo "ERROR: host-fixture: cannot create the fake repositories"; exit 2; }
 run() {
   OUT=$(cd "$FX" && env -i PATH="$FX/bin:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" RUSTUP_HOME="$RUSTUP_HOME" \
     SILICA_WS="$WS" bash "$OS/tools/test.sh" --full --repo kernel 2>&1)
@@ -94,7 +98,6 @@ mod ub {
         let v = core::hint::black_box([1u8, 2]);
         let p = v.as_ptr();
 
-        // prove that the Miri suite reports undefined behavior.
         let x = unsafe { *p.add(2) };
         core::hint::black_box(x);
     }
