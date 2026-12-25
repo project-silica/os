@@ -3116,7 +3116,7 @@ run_desktop() {
       record fail "$suite" desktop.live_modes "live scanout was not verified (serial: $serial)"
     fi
   fi
-  for c in login lease app_network apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
+  for c in login lease growth app_network apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"
