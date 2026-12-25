@@ -1,6 +1,4 @@
-mod common;
-
-use common::Bench;
+use crate::bench::Bench;
 use std::fs;
 use std::path::Path;
 use std::process::Command;

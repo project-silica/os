@@ -100,7 +100,7 @@ impl Image {
             Some(elf) => elf.clone(),
             None => {
                 let workshop = Workshop::find()?;
-                let cache = workshop.cache(&workshop.out()?, "kernel")?;
+                let cache = workshop.cache(&workshop.out()?, "kernel");
                 cache.join("artifacts").join(&o.arch).join("kernel.elf")
             }
         };

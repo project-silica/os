@@ -1,9 +1,10 @@
+use crate::files::{entries, name};
 use crate::workshop::Workshop;
 use crate::{Done, stop};
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 const MINUTE: u64 = 60;
@@ -52,21 +53,6 @@ struct Sweep {
     freed: u64,
     removed: u64,
     kept: Vec<String>,
-}
-
-fn entries(dir: &Path) -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    all.sort();
-    all
-}
-
-fn name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn older(path: &Path, than: u64) -> bool {
@@ -146,7 +132,7 @@ pub fn run(args: &[String]) -> Done {
     if o.caches {
         let mut ours = HashSet::new();
         for repo in &workshop.repos {
-            ours.insert(workshop.cache(&out, repo)?);
+            ours.insert(workshop.cache(&out, repo));
         }
         for cache in entries(&out.dir.join("cache")) {
             if !ours.contains(&cache) {

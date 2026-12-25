@@ -1,5 +1,11 @@
+mod check_deps;
+mod check_docs;
+mod check_target_purity;
+mod files;
 mod gc;
+mod json;
 mod landed;
+mod sha256;
 mod symbolize;
 mod workshop;
 
@@ -27,11 +33,14 @@ fn main() -> ExitCode {
     let name = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
     let done = match name.as_str() {
+        "check-deps" => check_deps::run(&args),
+        "check-docs" => check_docs::run(&args),
+        "check-target-purity" => check_target_purity::run(&args),
         "gc" => gc::run(&args),
         "landed" => landed::run(&args),
         "symbolize" => symbolize::run(&args),
         _ => {
-            println!("ERROR: dev: no tool is named {name:?} (gc, landed, symbolize)");
+            println!("ERROR: dev: no tool is named {name:?}");
             return ExitCode::from(2);
         }
     };

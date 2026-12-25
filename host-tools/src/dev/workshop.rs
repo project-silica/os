@@ -1,12 +1,12 @@
+use crate::sha256;
 use std::env;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 pub struct Workshop {
     pub root: PathBuf,
     pub repos: Vec<String>,
+    manifest: Vec<(String, String, String)>,
 }
 
 pub struct Out {
@@ -34,9 +34,23 @@ impl Workshop {
         let root = root.ok_or_else(|| format!("cannot find the workshop root above {}", tools.display()))?;
         let manifest = tools.join("../manifest.toml");
         let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let mut repos: Vec<String> = text.lines().filter_map(repo_heading).collect();
+        let (mut repos, mut manifest) = (Vec::new(), Vec::new());
+        for line in text.lines() {
+            if line.starts_with('[') {
+                repos.extend(repo_heading(line));
+            } else if let (Some(repo), Some((key, value))) = (repos.last(), line.split_once('=')) {
+                manifest.push((repo.clone(), key.trim().into(), value.trim().trim_matches('"').into()));
+            }
+        }
         repos.push("os".into());
-        Ok(Workshop { root, repos })
+        Ok(Workshop { root, repos, manifest })
+    }
+
+    pub fn manifest(&self, repo: &str, key: &str) -> Option<&str> {
+        self.manifest
+            .iter()
+            .find(|(r, k, _)| r == repo && k == key)
+            .map(|(_, _, value)| value.as_str())
     }
 
     pub fn out(&self) -> Result<Out, String> {
@@ -57,10 +71,10 @@ impl Workshop {
         Ok(Out { dir, scratch })
     }
 
-    pub fn cache(&self, out: &Out, repo: &str) -> Result<PathBuf, String> {
+    pub fn cache(&self, out: &Out, repo: &str) -> PathBuf {
         let checkout = self.root.join(repo);
-        let sum = sha256(checkout.as_os_str().as_encoded_bytes())?;
-        Ok(out.dir.join("cache").join(format!("{repo}-{}", &sum[..16])))
+        let sum = sha256::hex(checkout.as_os_str().as_encoded_bytes());
+        out.dir.join("cache").join(format!("{repo}-{}", &sum[..16]))
     }
 }
 
@@ -72,25 +86,4 @@ fn repo_heading(line: &str) -> Option<String> {
 fn writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".writable-{}", std::process::id()));
     fs::create_dir_all(dir).is_ok() && fs::write(&probe, b"").is_ok() && fs::remove_file(&probe).is_ok()
-}
-
-fn sha256(bytes: &[u8]) -> Result<String, String> {
-    let failed = |e| format!("cannot run sha256sum: {e}");
-    let mut child = Command::new("sha256sum")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(failed)?;
-    child
-        .stdin
-        .take()
-        .map_or(Ok(()), |mut to| to.write_all(bytes))
-        .map_err(failed)?;
-    let out = child.wait_with_output().map_err(failed)?;
-    let sum = String::from_utf8_lossy(&out.stdout).into_owned();
-    if sum.len() < 64 {
-        Err("sha256sum gave no sum".into())
-    } else {
-        Ok(sum)
-    }
 }
