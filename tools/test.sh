@@ -838,6 +838,8 @@ guests() {
     if [ -n "$have_riscv64" ]; then
       gin riscv64
       unit any system.riscv64/system "${GIN[@]}" -- run_system riscv64 system.riscv64
+      system_test rogue_riscv riscv64
+      system_test rogue_riscv_msi riscv64
       unit any inos.riscv64/panic_backtrace "${GIN[@]}" -- run_panic riscv64 inos.riscv64
       unit any inos.riscv64/panic_backtrace_secondary "${GIN[@]}" -- run_panic riscv64 inos.riscv64 secondary
       unit any inos.riscv64/null_object_faults "${GIN[@]}" -- run_panic riscv64 inos.riscv64 null
@@ -865,7 +867,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [[ $guest == systest* ]]; then
@@ -878,6 +880,8 @@ if [ "${#guests[@]}" -gt 0 ]; then
             fi
           elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
             system_test "${guest%_aarch64}" aarch64
+          elif [ "$guest" = rogue_smmuv3 ]; then system_test "$guest" aarch64
+          elif [[ $guest == rogue_riscv* ]]; then system_test "$guest" riscv64
           else
             system_test "$guest"
             if [ "$arch_scope" = all ]; then

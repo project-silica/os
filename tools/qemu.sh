@@ -113,8 +113,8 @@ nicdev=$nicdev$nicprops
 case "$arch:$iommu" in
   amd64:default) iommu=vtd ;;
   aarch64:default | riscv64:default) iommu="" ;;
-  *: | amd64:vtd | amd64:amd | amd64:amd,* | aarch64:smmuv3) ;;
-  *) die "--iommu: vtd or amd on amd64, smmuv3 on aarch64, not $iommu on $arch" ;;
+  *: | amd64:vtd | amd64:amd | amd64:amd,* | aarch64:smmuv3 | riscv64:riscv | riscv64:riscv,*) ;;
+  *) die "--iommu: vtd or amd on amd64, smmuv3 on aarch64, riscv on riscv64, not $iommu on $arch" ;;
 esac
 case "$arch" in
   amd64)
@@ -171,11 +171,12 @@ case "$arch" in
   riscv64)
     bin=qemu-system-riscv64
     aia=aplic-imsic; [ -z "$plic" ] || aia=none
-    accel=(-machine "virt,acpi=on,aia=$aia" -cpu "${cpu_model:-max}")
+    accel=(-machine "virt,acpi=on,aia=$aia${iommu:+,iommu-sys=on}" -cpu "${cpu_model:-max}")
     extra=(-semihosting-config enable=on,target=native,userspace=on,chardev=con)
+    for d in ${iommu:+off=off} $(tr , " " <<<"${iommu#riscv}"); do extra+=(-global "riscv-iommu-device.$d"); done
     [ -n "$no_rng" ] || extra+=(-device virtio-rng-pci)
     [ -z "$net$disk2" ] || die "a riscv64 machine has its boot disk only"
-    disk=(-device virtio-blk-pci,drive=boot) ;;
+    disk=(-device "virtio-blk-pci,drive=boot${iommu:+,disable-legacy=on,iommu_platform=on}") ;;
   *) die "unsupported architecture $arch" ;;
 esac
 command -v "$bin" >/dev/null || die "$bin is not installed (run tools/init.sh)"

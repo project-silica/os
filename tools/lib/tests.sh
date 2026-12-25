@@ -2515,6 +2515,13 @@ run_rogue_smmuv3() {
   rogue_on "$1" "$2" _smmuv3 1af4:1042 '00:01\.0' --iommu smmuv3 --trace gicv3_its_ite_read
 }
 
+run_rogue_riscv() {
+  rogue_on "$1" "$2" _riscv 1af4:1042 '00:01\.0' --iommu riscv
+}
+run_rogue_riscv_msi() {
+  rogue_on "$1" "$2" _riscv_msi 1af4:1042 '00:01\.0' --iommu riscv,intremap=off
+}
+
 run_installed() {
   local arch=$1 suite=$2 log img serial text bad="" name=installed
   log=$(logfile "$suite" "build.$name")
@@ -2721,7 +2728,7 @@ rogue_on() {
   if [ -n "$ro" ] && grep -qx "TEST rogue_write_read_only PASS" <<<"$text" && rogue_refused "$sfx" "$at" write "$ro"; then record pass "$suite" "rogue_write_read_only$sfx"
   else record fail "$suite" "rogue_write_read_only$sfx" "no PASS, or no kernel line refusing the device's write at its read-only page ${ro:-(address not said)} (serial: $serial)"; fi
   for name in rogue_other_device rogue_other_interrupt rogue_physical_address rogue_address_above_the_top \
-              rogue_recovers rogue_faults_reported rogue_restart; do
+              rogue_write_withdrawn rogue_recovers rogue_faults_reported rogue_restart; do
     if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name$sfx"
     else record fail "$suite" "$name$sfx" "$(grep -m1 -a "^ERROR: virtio-rogue: $name" <<<"$text" | cut -c1-160) (no PASS line; serial: $serial)"; fi
   done
@@ -2745,6 +2752,7 @@ CHECKS
     _tcg) want="^kernel: device $at was refused interrupt entry 9 \(IOMMU fault reason 0x26\)$" ;;
     _amd*) want='^amdvi_ir_target_abort ' ;;
     _smmuv3) want='^gicv3_its_ite_read .* EventID 0x9: valid 0 ' ;;
+    _riscv) want="^kernel: device $at was refused a write at 0x[0-9a-f]+ \\(IOMMU cause 262\\)$" ;;
     *) want="" ;;
   esac
   name=rogue_interrupt_other_entry_refused
