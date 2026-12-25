@@ -11,6 +11,7 @@ mod launcher;
 mod patched_crates;
 mod pin;
 mod repro;
+mod sdk;
 mod size;
 mod source_pins;
 mod symbolize;

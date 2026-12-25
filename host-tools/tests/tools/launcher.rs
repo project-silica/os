@@ -71,3 +71,20 @@ fn a_machine_without_a_compiler_is_told_to_get_one() {
     let want = "ERROR: gc: rustc is not installed (fix: install rustup)\n";
     assert_eq!((ran.status.code(), said.as_str()), (Some(2), want));
 }
+
+#[test]
+fn what_an_app_developer_makes_keeps_their_own_permissions() {
+    let b = launcher("launcher-umask");
+    b.write("bin/rustc", &COMPILER.replace("echo \"ran $*\"", "umask"));
+    symlink("dev", b.at("ws/os/tools/sdk.sh")).unwrap();
+    let path = format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap());
+    for (tool, want) in [("gc", "0077\n"), ("sdk", "0022\n")] {
+        let tool = b.path(&format!("ws/os/tools/{tool}.sh"));
+        let ran = Command::new("sh")
+            .args(["-c", "umask 022; exec \"$0\"", &tool])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), want);
+    }
+}

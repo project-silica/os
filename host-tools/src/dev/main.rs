@@ -16,6 +16,7 @@ mod patched_crates;
 mod pin;
 mod pins;
 mod repro;
+mod sdk;
 mod sha256;
 mod shell;
 mod size;
@@ -27,6 +28,7 @@ use std::process::ExitCode;
 
 pub enum Stop {
     Failed,
+    Told(u8),
     Because(String),
 }
 
@@ -59,6 +61,7 @@ fn main() -> ExitCode {
         "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
         "repro" => repro::run(&args),
+        "sdk" => sdk::run(&args),
         "size" => size::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),
@@ -70,6 +73,7 @@ fn main() -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Stop::Failed) => ExitCode::from(1),
+        Err(Stop::Told(code)) => ExitCode::from(code),
         Err(Stop::Because(why)) => {
             println!("ERROR: {name}: {why}");
             ExitCode::from(2)
