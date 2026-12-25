@@ -53,7 +53,8 @@ esac
 touch "$FX/measuring"
 [ "${FAKE:-}" != kernel ] || exit 0
 trap 'touch "$FX/measured"; exit 0' INT
-while :; do sleep 0.05; done
+for n in $(seq 200); do sleep 0.05; done
+exit 1
 "#;
 
 fn shop(name: &str, fake: &str) -> Bench {
@@ -65,7 +66,10 @@ fn shop(name: &str, fake: &str) -> Bench {
     b.script("bin/nm", NM);
     b.script("bin/addr2line", "sed 's/0xffffffff8/at /; s/$/ (discriminator 3)/'\n");
     b.script("bin/perf", PERF);
-    b.script("bin/sudo", "[ \"$1\" != -n ] || shift\nexec \"$@\"\n");
+    b.script(
+        "bin/sudo",
+        "[ \"$1\" != -n ] || shift\nexec env --default-signal=INT \"$@\"\n",
+    );
     b.script("bin/pkg-config", "echo '-lglib -I/x'\n");
     b.script("bin/gcc", "echo \"$*\" >>\"$FX/gcc\"\n: >\"$5\"\n");
     b.script("bin/gptdisk", "echo \"$*\" >\"$FX/disk\"\n");
