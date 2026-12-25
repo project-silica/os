@@ -32,14 +32,16 @@ impl Workshop {
                 .map(Path::to_path_buf),
         };
         let root = root.ok_or_else(|| format!("cannot find the workshop root above {}", tools.display()))?;
-        let manifest = tools.join("../manifest.toml");
-        let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let file = tools.join("../manifest.toml");
+        let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let (mut repos, mut manifest) = (Vec::new(), Vec::new());
+        let mut repo = None;
         for line in text.lines() {
             if line.starts_with('[') {
-                repos.extend(repo_heading(line));
-            } else if let (Some(repo), Some((key, value))) = (repos.last(), line.split_once('=')) {
-                manifest.push((repo.clone(), key.trim().into(), value.trim().trim_matches('"').into()));
+                repo = heading(line);
+                repos.extend(repo.map(String::from));
+            } else if let (Some(repo), Some((key, value))) = (repo, setting(line)) {
+                manifest.push((repo.into(), key.into(), value.into()));
             }
         }
         repos.push("os".into());
@@ -78,12 +80,40 @@ impl Workshop {
     }
 }
 
-fn repo_heading(line: &str) -> Option<String> {
-    let name = line.strip_prefix("[repos.")?.strip_suffix(']')?;
-    Some(name.trim_matches('"').to_string())
+fn heading(line: &str) -> Option<&str> {
+    Some(line.strip_prefix("[repos.")?.strip_suffix(']')?.trim_matches('"'))
+}
+
+fn setting(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    let value = value.trim();
+    let value = match value.strip_prefix('"') {
+        Some(text) => text.split('"').next()?,
+        None => value.split('#').next()?.trim_end(),
+    };
+    Some((key.trim(), value))
 }
 
 fn writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".writable-{}", std::process::id()));
     fs::create_dir_all(dir).is_ok() && fs::write(&probe, b"").is_ok() && fs::remove_file(&probe).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{heading, setting};
+
+    #[test]
+    fn a_manifest_line_is_read_without_its_quotes_or_what_follows_them() {
+        assert_eq!(heading("[repos.idl]"), Some("idl"));
+        assert_eq!(heading("[repos.\".github\"]"), Some(".github"));
+        assert_eq!(heading("[package]"), None);
+        assert_eq!(setting("commit = \"abc\"  # old"), Some(("commit", "abc")));
+        assert_eq!(setting("milestone = 1 # soon"), Some(("milestone", "1")));
+        assert_eq!(
+            setting("url=\"https://x.invalid/#a=b\""),
+            Some(("url", "https://x.invalid/#a=b"))
+        );
+        assert_eq!(setting("# a note"), None);
+    }
 }

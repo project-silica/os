@@ -1,31 +1,7 @@
-use crate::bench::{Bench, Ran};
+use crate::bench::{Bench, Ran, git};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let options = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "protocol.file.allow=always",
-    ];
-    let mut git = Command::new("git");
-    for who in ["AUTHOR", "COMMITTER"] {
-        git.env(format!("GIT_{who}_NAME"), "t")
-            .env(format!("GIT_{who}_EMAIL"), "t@t.invalid");
-    }
-    let out = git.args(options).args(args).current_dir(dir).output().unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
 
 fn publish(dir: &Path, what: &str) {
     git(dir, &["add", "-A"]);

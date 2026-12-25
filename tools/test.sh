@@ -489,7 +489,6 @@ suite_tools() {
     [ -f "$t" ] || continue
     in=(path:os:tools path:os:bench crate:os:silica-image)
     case "${t##*/}" in
-      protocol_compat.sh) in+=(repo:idl ws:bootstrap.pins path:os:manifest.toml) ;;
       repro_real.sh) in+=(repo:os repo+:system repo+:kernel host:qemu-amd64 host:qemu-aarch64) ;;
     esac
     held_bg "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
@@ -928,7 +927,7 @@ else
   if want_axis guests; then
     if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
       held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
-        path:os:tools/check-protocols.sh path:os:tools/lib/common.sh -- run_named os tools/check-protocols.sh idl.compat
+        path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-protocols.sh idl.compat
     fi
     in=(); for r in $(all_repos); do in+=("repo:$r"); done
     held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe

@@ -1,4 +1,4 @@
-use crate::bench::{Bench, Ran};
+use crate::bench::{Bench, Ran, rust_homes};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
@@ -40,12 +40,7 @@ fn usual(repo: &str) -> (&'static str, String) {
 impl Shop {
     fn new(name: &str) -> Shop {
         let mut b = Bench::new(name);
-        for key in ["CARGO_HOME", "RUSTUP_HOME"] {
-            let default = || format!("{}/.{}", std::env::var("HOME").unwrap(), key[..5].to_lowercase());
-            let default = || default().replace("rustu", "rustup");
-            b.env
-                .push((key.into(), std::env::var(key).unwrap_or_else(|_| default())));
-        }
+        b.env = rust_homes();
         let mut manifest = String::new();
         for repo in ["spec", "idl", "kernel", "system", "drivers"] {
             let url = match repo {

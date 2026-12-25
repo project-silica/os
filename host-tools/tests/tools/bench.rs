@@ -72,3 +72,36 @@ impl Drop for Bench {
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let options = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "protocol.file.allow=always",
+        "-c",
+        "init.defaultBranch=main",
+    ];
+    let mut git = Command::new("git");
+    for who in ["AUTHOR", "COMMITTER"] {
+        git.env(format!("GIT_{who}_NAME"), "t")
+            .env(format!("GIT_{who}_EMAIL"), "t@t.invalid");
+    }
+    git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    let out = git.args(options).args(args).current_dir(dir).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+}
+
+pub fn rust_homes() -> Vec<(String, String)> {
+    let home = std::env::var("HOME").unwrap();
+    let place = |key: &str, dir: &str| (key.to_string(), std::env::var(key).unwrap_or(format!("{home}/{dir}")));
+    vec![place("CARGO_HOME", ".cargo"), place("RUSTUP_HOME", ".rustup")]
+}

@@ -1,10 +1,13 @@
 mod check_deps;
 mod check_docs;
+mod check_protocols;
 mod check_target_purity;
 mod files;
 mod gc;
+mod git;
 mod json;
 mod landed;
+mod pins;
 mod sha256;
 mod symbolize;
 mod workshop;
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
     let done = match name.as_str() {
         "check-deps" => check_deps::run(&args),
         "check-docs" => check_docs::run(&args),
+        "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "gc" => gc::run(&args),
         "landed" => landed::run(&args),
