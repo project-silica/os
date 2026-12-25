@@ -1973,7 +1973,13 @@ run_interop() {
     return 1
   fi
   phase() { out=$("$tool" "$guest" "$1" 2>&1); printf '%s\n' "$out" >>"${serial%.log}.interop"; [ -n "$why" ] || why=$(grep -m1 '^ERROR' <<<"$out"); return 0; }
+  local bytes packets
+  received() { cat "/sys/class/net/$tap/statistics/rx_$1"; }
+  bytes=$(received bytes) packets=$(received packets)
   phase plain
+  bytes=$(($(received bytes) - bytes)) packets=$(($(received packets) - packets))
+  echo "the machine gave its interface $packets packets, of $((bytes / (packets + 1))) bytes on average" >>"${serial%.log}.interop"
+  [ $((bytes / (packets + 1))) -gt 1514 ] || why=${why:-"the interface was given TCP already cut into frames: segmentation offload is not in use"}
   sudo -n ip route replace "$guest/32" dev "$tap" advmss 536 window 8192 && phase small_mss_and_window \
     || why=${why:-"could not set the route's MSS and window"}
   sudo -n ip route del "$guest/32" dev "$tap" 2>/dev/null
