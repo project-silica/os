@@ -1,4 +1,5 @@
 mod bench;
+mod boot;
 mod check_deps;
 mod check_docs;
 mod check_protocols;

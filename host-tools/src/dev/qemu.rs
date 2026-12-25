@@ -5,6 +5,7 @@ use crate::workshop::Workshop;
 use crate::{Done, Stop, monitor, shell, stop};
 use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -178,25 +179,25 @@ fn told<T>(what: &str, path: &Path, done: std::io::Result<T>) -> Result<T, Stop>
     done.map_err(|e| Stop::Because(format!("{what} {}: {e}", path.display())))
 }
 
-fn on_path(program: &str) -> bool {
+pub fn on_path(program: &str) -> bool {
     let path = env::var_os("PATH").unwrap_or_default();
     env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
-fn new_run(runs: &Path) -> Result<PathBuf, Stop> {
+pub fn new_run(runs: &Path, tool: &str) -> Result<PathBuf, Stop> {
     for run in entries(runs).iter().filter(|run| older(run, OLD_RUN)) {
         open_up(run);
         let _ = fs::remove_dir_all(run);
     }
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let run = runs.join(format!("qemu.{}.{}", since.as_micros(), std::process::id()));
+    let run = runs.join(format!("{tool}.{}.{}", since.as_micros(), std::process::id()));
     told("cannot create a run", &run, fs::create_dir(&run))?;
     Ok(run)
 }
 
-fn dying(program: &str) -> Command {
+pub fn dying(signal: &str, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new("setpriv");
-    command.args(["--pdeathsig", "KILL"]).arg(program);
+    command.args(["--pdeathsig", signal]).arg(program);
     command
 }
 
@@ -223,7 +224,7 @@ fn start_tpm(state: &Path, run: &Path) -> Result<Running, Stop> {
     let log = run.join("swtpm.out");
     let out = told("cannot write", &log, File::create(&log))?;
     let err = told("cannot write", &log, out.try_clone())?;
-    let mut tpm = dying("swtpm");
+    let mut tpm = dying("KILL", "swtpm");
     tpm.args(["socket", "--tpm2", "--tpmstate"])
         .arg(format!("dir={}", state.display()))
         .args(["--ctrl", "type=unixio,path=tpm.sock", "--terminate"]);
@@ -773,10 +774,10 @@ fn start(a: &Asked, run: PathBuf) -> Result<Guest<'_>, Stop> {
         _ => None,
     };
     let mut qemu = match (&pins, &a.pin) {
-        (None, None) => dying(machine.program),
+        (None, None) => dying("KILL", machine.program),
         (pins, pin) => {
             let cpus = pins.as_ref().map(|p| &p.others).or(pin.as_ref());
-            let mut run = dying("taskset");
+            let mut run = dying("KILL", "taskset");
             run.arg("-c").args(cpus).arg(machine.program);
             run
         }
@@ -861,7 +862,7 @@ pub fn run(args: &[String]) -> Done {
     let mut again = !env::var_os("SILICA_FW_RETRIED").is_some_and(|v| !v.is_empty());
     let stamped = env::var_os("SILICA_STAMP").is_some_and(|v| !v.is_empty());
     loop {
-        let run = new_run(&out.dir.join("runs"))?;
+        let run = new_run(&out.dir.join("runs"), "qemu")?;
         let serial = a
             .serial
             .get_or_insert_with(|| run.join("serial.log"))
