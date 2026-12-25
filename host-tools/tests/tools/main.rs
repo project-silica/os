@@ -13,6 +13,7 @@ mod launcher;
 mod patched_crates;
 mod pin;
 mod prebuilt;
+mod profile;
 mod qemu;
 mod repro;
 mod sdk;
