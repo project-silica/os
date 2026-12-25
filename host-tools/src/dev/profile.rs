@@ -421,7 +421,8 @@ impl Profile {
             return Ok(plugin);
         }
         let missing = "the QEMU plugin header or glib is missing";
-        let glib = run(Command::new("pkg-config").args(["--cflags", "--libs", "glib-2.0"])).map_err(|_| missing)?;
+        let glib = run(Command::new("pkg-config").args(["--cflags", "--libs", "glib-2.0"]))
+            .map_err(|_| missing.to_string())?;
         let mut gcc = Command::new("gcc");
         gcc.args(["-O2", "-shared", "-fPIC", "-o"]).arg(&plugin).arg(&source);
         gcc.args(String::from_utf8_lossy(&glib).split_whitespace());
