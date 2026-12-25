@@ -32,7 +32,7 @@ struct Asked {
 fn resolution(text: &str) -> Option<(u32, u32)> {
     let side = |t: &str| {
         let digits = (3..=4).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
-        t.parse().ok().filter(|n| digits && *n >= 100)
+        t.parse().ok().filter(|_| digits && !t.starts_with('0'))
     };
     let (width, height) = text.split_once('x')?;
     Some((side(width)?, side(height)?))

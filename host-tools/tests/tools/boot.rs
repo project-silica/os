@@ -95,7 +95,7 @@ fn an_image_is_built_booted_and_its_output_shown() {
     let built = read(&b, "built");
     assert!(built.starts_with("plain amd64 /"), "{built}");
     assert!(built.ends_with("build.log test=caps init\n"), "{built}");
-    assert_eq!(given(&b, "--image"), [b.path("plain.img")]);
+    assert_eq!(given(&b, "--image"), [format!("{}/plain.img", b.path(""))]);
     assert_eq!(
         (given(&b, "--smp"), given(&b, "--mem")),
         (vec!["3".into()], vec!["512".into()])
