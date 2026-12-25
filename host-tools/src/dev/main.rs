@@ -9,6 +9,7 @@ mod git;
 mod init;
 mod json;
 mod landed;
+mod patched_crates;
 mod pin;
 mod pins;
 mod sha256;
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
         "gc" => gc::run(&args),
         "init" => init::run(&args),
         "landed" => landed::run(&args),
+        "patched-crates" => patched_crates::run(&args),
         "pin" => pin::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),

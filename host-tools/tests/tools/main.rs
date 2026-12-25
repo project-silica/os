@@ -6,6 +6,7 @@ mod gc;
 mod init;
 mod landed;
 mod launcher;
+mod patched_crates;
 mod pin;
 mod source_pins;
 mod symbolize;
