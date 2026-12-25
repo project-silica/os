@@ -241,7 +241,8 @@ mod tests {
 
     #[test]
     fn each_rule_knows_what_it_forbids() {
-        let cases: [(fn(&str) -> bool, &[&str], &[&str]); 9] = [
+        type Case = (fn(&str) -> bool, &'static [&'static str], &'static [&'static str]);
+        let cases: [Case; 9] = [
             (
                 hermit,
                 &["\"os\" :  \"hermit\"", "x silica-hosted.json"],

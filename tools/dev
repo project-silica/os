@@ -8,8 +8,11 @@ builds=$SILICA_TOOLS/../target/dev
 key=$(cat "$source"/*.rs | sha256sum | cut -c1-16)
 if [ ! -x "$builds/$key" ]; then
   mkdir -p "$builds"
-  rustc --edition 2024 -O -D warnings -o "$builds/$key.$$" "$source/main.rs"
-  find "$builds" -type f ! -name "*.$$" -mmin +60 -delete
-  mv "$builds/$key.$$" "$builds/$key"
+  work=$(mktemp -d "$builds/build.XXXXXX")
+  trap 'rm -rf "${work:?}"' EXIT
+  rustc --edition 2024 -O -D warnings -o "$work/dev" "$source/main.rs"
+  find "$builds" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} +
+  mv "$work/dev" "$builds/$key"
+  rm -rf "${work:?}"
 fi
 exec "$builds/$key" "$(basename "$0" .sh)" "$@"

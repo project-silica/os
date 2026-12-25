@@ -164,7 +164,12 @@ mod tests {
 
     #[test]
     fn a_document_is_named_by_its_whole_path() {
-        let line = "see `spec/A_b-1.md`, xspec/B.md, docs/C.toml. docs/D.mdx spec/.md docs/é.md";
-        assert_eq!(documents_named(line), ["spec/A_b-1.md", "docs/C.toml"]);
+        let line = "see `S/A_b-1.md`, xS/B.md, D/C.toml. D/D.mdx S/.md D/é.md"
+            .replace("S/", "spec/")
+            .replace("D/", "docs/");
+        assert_eq!(
+            documents_named(&line),
+            [concat!("spec", "/A_b-1.md"), concat!("docs", "/C.toml")]
+        );
     }
 }
