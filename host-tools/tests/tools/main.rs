@@ -10,6 +10,7 @@ mod landed;
 mod launcher;
 mod patched_crates;
 mod pin;
+mod prebuilt;
 mod repro;
 mod sdk;
 mod size;

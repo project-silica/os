@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
     --stop-after)
       STOP=${2:-}
       case "$STOP" in llvm-core|llvm) shift 2 ;; *) die "--stop-after takes llvm-core or llvm" ;; esac ;;
-    --prebuilt) [ $# = 1 ] || die "--prebuilt takes nothing else"; . "$TOOLS/lib/prebuilt.sh"; exit 0 ;;
+    --prebuilt) shift; exec "$TOOLS/lib/prebuilt.sh" "$@" ;;
     -h|--help)
       echo "usage: $0 [--arch amd64|aarch64|all] [--skip-llvm] [--skip-rust] [--stop-after llvm-core|llvm] | --prebuilt"
       exit 0 ;;
