@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod pe;
 pub mod ramdisk;
 
 use std::collections::BTreeMap;
@@ -39,7 +40,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::BadName(n) => write!(f, "not an upper-case 8.3 name: {n}"),
+            Error::BadName(n) => write!(f, "not an upper-case name with an extension of at most three: {n}"),
             Error::Conflict(n) => write!(f, "path used twice: {n}"),
             Error::TooLarge => write!(f, "files do not fit in the ESP"),
             Error::TooSmall => write!(f, "ESP too small for FAT32"),
@@ -67,6 +68,12 @@ fn components(path: &str) -> Result<Vec<String>, Error> {
     Ok(parts)
 }
 
+const SHORT_BASE: usize = 8;
+const LONG_BASE: usize = 60;
+const LONG_NAME: u8 = 0x0F;
+const UNITS: [std::ops::Range<usize>; 3] = [1..11, 14..26, 28..32];
+const UNITS_EACH: usize = 13;
+
 pub fn short_name(name: &str) -> Result<[u8; 11], Error> {
     let bad = || Error::BadName(name.to_owned());
     let (base, ext) = match name.split_once('.') {
@@ -78,13 +85,41 @@ pub fn short_name(name: &str) -> Result<[u8; 11], Error> {
             && s.bytes()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
     };
-    if base.is_empty() || !ok(base, 8) || !ok(ext, 3) || ext.contains('.') {
+    if base.is_empty() || !ok(base, LONG_BASE) || !ok(ext, 3) || ext.contains('.') {
         return Err(bad());
     }
     let mut out = [b' '; 11];
-    out[..base.len()].copy_from_slice(base.as_bytes());
+    if base.len() <= SHORT_BASE {
+        out[..base.len()].copy_from_slice(base.as_bytes());
+    } else {
+        out[..6].copy_from_slice(&base.as_bytes()[..6]);
+        out[6..8].copy_from_slice(b"~1");
+    }
     out[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
     Ok(out)
+}
+
+fn long_name(name: &str) -> Vec<[u8; 32]> {
+    let base = name.split_once('.').map_or(name, |(base, _)| base);
+    let Some(short) = short_name(name).ok().filter(|_| base.len() > SHORT_BASE) else {
+        return Vec::new();
+    };
+    let sum = short.iter().fold(0u8, |sum, c| sum.rotate_right(1).wrapping_add(*c));
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let parts = units.chunks(UNITS_EACH);
+    let last = parts.len();
+    let entry = |(i, part): (usize, &[u16])| {
+        let mut e = [0u8; 32];
+        e[0] = (i + 1) as u8 | if i + 1 == last { 0x40 } else { 0 };
+        e[11] = LONG_NAME;
+        e[13] = sum;
+        let text = part.iter().copied().chain([0]).chain(std::iter::repeat(0xFFFF));
+        for (at, unit) in UNITS.into_iter().flat_map(|r| r.step_by(2)).zip(text) {
+            put16(&mut e, at, unit);
+        }
+        e
+    };
+    parts.enumerate().map(entry).rev().collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,7 +343,14 @@ impl Fat<'_> {
     }
 
     fn dir(&mut self, d: &Dir, parent: u32, is_root: bool) -> Result<u32, Error> {
-        let count = d.dirs.len() + d.files.len() + if is_root { 0 } else { 2 };
+        let mut taken = std::collections::BTreeSet::new();
+        let mut count = if is_root { 0 } else { 2 };
+        for name in d.dirs.keys().chain(d.files.keys()) {
+            if !taken.insert(short_name(name)?) {
+                return Err(Error::Conflict(name.clone()));
+            }
+            count += 1 + long_name(name).len();
+        }
         let size = (count * 32).max(1);
         let me = self.store(&vec![0u8; size])?;
         let mut ents: Vec<[u8; 32]> = Vec::new();
@@ -318,11 +360,13 @@ impl Fat<'_> {
         }
         for (name, sub) in &d.dirs {
             let c = self.dir(sub, if is_root { 0 } else { me }, false)?;
+            ents.extend(long_name(name));
             ents.push(entry(short_name(name)?, 0x10, c, 0));
         }
         for (name, data) in &d.files {
             let c = if data.is_empty() { 0 } else { self.store(data)? };
             let len = u32::try_from(data.len()).map_err(|_| Error::TooLarge)?;
+            ents.extend(long_name(name));
             ents.push(entry(short_name(name)?, 0x20, c, len));
         }
         let bytes: Vec<u8> = ents.concat();
@@ -424,7 +468,10 @@ pub fn read_file(disk: &[u8], path: &str) -> Option<Vec<u8>> {
     let parts = components(path).ok()?;
     for (i, p) in parts.iter().enumerate() {
         let want = short_name(p).ok()?;
-        let e = dir.chunks(32).take_while(|e| e[0] != 0).find(|e| e[..11] == want)?;
+        let e = dir
+            .chunks(32)
+            .take_while(|e| e[0] != 0)
+            .find(|e| e[11] != LONG_NAME && e[..11] == want)?;
         let c = (u32::from(u16::from_le_bytes([e[20], e[21]])) << 16) | u32::from(u16::from_le_bytes([e[26], e[27]]));
         let is_dir = e[11] & 0x10 != 0;
         if i + 1 == parts.len() {

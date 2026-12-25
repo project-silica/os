@@ -68,9 +68,14 @@ fn output_is_reproducible() {
 
 #[test]
 fn rejects_bad_input() {
+    let mut alike = Image::new();
+    alike.add("LONGNAME1.EFI", vec![1]).unwrap();
+    alike.add("LONGNAME2.EFI", vec![1]).unwrap();
+    assert!(alike.build(64).is_err(), "both have the short name LONGNA~1.EFI");
     let mut img = Image::new();
     assert!(img.add("efi/boot.efi", vec![1]).is_err());
-    assert!(img.add("TOOLONGNAME.EFI", vec![1]).is_err());
+    assert!(img.add("NAME.LONG", vec![1]).is_err());
+    assert!(img.add(&"N".repeat(61), vec![1]).is_err());
     img.add("A/B", vec![1]).unwrap();
     assert!(img.add("A/B", vec![2]).is_err());
     assert!(img.add("A/B/C", vec![2]).is_err());

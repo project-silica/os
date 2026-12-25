@@ -22,6 +22,8 @@ while [ "$#" -gt 0 ]; do
       case "$target" in
         amd64-projectsilica-silica|aarch64-projectsilica-silica)
           [ "$kind" != kernel ] || { echo "error: $target is a program's target, not the kernel's" >&2; exit 2; } ;;
+        riscv64-projectsilica-silica)
+          [ "$kind" = freestanding ] || { echo "error: $target has the kernel's own programs only" >&2; exit 2; } ;;
         *) [ "$kind" = kernel ] || { echo "error: unsupported Silica target $target" >&2; exit 2; } ;;
       esac ;;
     --target-dir|--target-dir=*) echo "error: use CARGO_TARGET_DIR" >&2; exit 2 ;;

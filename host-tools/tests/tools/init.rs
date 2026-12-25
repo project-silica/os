@@ -7,9 +7,11 @@ const PINNED: &str = "1.99.0";
 const NIGHTLY: &str = "nightly-2026-01-01";
 const QEMU: &str = concat!("qemu-system-x86", "_64");
 const QEMU_ARM: &str = "qemu-system-aarch64";
+const QEMU_RISCV: &str = "qemu-system-riscv64";
 const FIRMWARE: &str = "fw/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_ARM: &str = "fw/usr/share/AAVMF/AAVMF_CODE.fd";
-const PROGRAMS: [&str; 20] = [
+const FIRMWARE_RISCV: &str = "fw/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd";
+const PROGRAMS: [&str; 21] = [
     "git",
     "jq",
     "cargo",
@@ -30,6 +32,7 @@ const PROGRAMS: [&str; 20] = [
     "xorriso",
     QEMU,
     QEMU_ARM,
+    QEMU_RISCV,
 ];
 const RUSTUP: &str = r#"dir=${0%/bin/rustup}
 if [ "$1" = run ]; then exec /bin/cat "$dir/silica"; fi
@@ -66,6 +69,7 @@ impl Machine {
         b.write("ws/kernel/rust-toolchain.toml", &channel);
         b.write(FIRMWARE, "");
         b.write(FIRMWARE_ARM, "");
+        b.write(FIRMWARE_RISCV, "");
         let manifest = format!("nightly = \"{NIGHTLY}\"\n\n[repos.kernel]\n\n[repos.\".github\"]\n");
         b.write("ws/os/manifest.toml", &manifest);
         for repo in ["kernel", ".github", "os"] {
@@ -156,19 +160,25 @@ fn emulation_will_do_unless_kvm_is_required() {
 #[test]
 fn what_a_later_milestone_needs_is_only_said_until_then() {
     let machine = Machine::new("init-later");
-    let later = "SKIP: init: qemu-system-aarch64 and edk2-aarch64 firmware (needed from M2; fix: install QEMU aarch64 and edk2-aarch64)";
-    let now = "qemu-system-aarch64 or its UEFI firmware is missing (fix: install QEMU aarch64 and edk2-aarch64)";
-    machine.remove(FIRMWARE_ARM);
-    machine.at_milestone(1);
-    machine.skips(later);
-    machine.at_milestone(2);
-    machine.wrong(now);
-    machine.0.write(FIRMWARE_ARM, "");
-    machine.remove(&format!("bin/{QEMU_ARM}"));
-    machine.wrong(now);
-    machine.at_milestone(0);
-    machine.skips(later);
-    machine.program(QEMU_ARM, "");
+    for (from, arch, emulator, firmware) in [
+        (2, "aarch64", QEMU_ARM, FIRMWARE_ARM),
+        (8, "riscv64", QEMU_RISCV, FIRMWARE_RISCV),
+    ] {
+        let fix = format!("install QEMU {arch} and edk2-{arch}");
+        let later = format!("SKIP: init: {emulator} and edk2-{arch} firmware (needed from M{from}; fix: {fix})");
+        let now = format!("{emulator} or its UEFI firmware is missing (fix: {fix})");
+        machine.remove(firmware);
+        machine.at_milestone(from - 1);
+        machine.skips(&later);
+        machine.at_milestone(from);
+        machine.wrong(&now);
+        machine.0.write(firmware, "");
+        machine.remove(&format!("bin/{emulator}"));
+        machine.wrong(&now);
+        machine.at_milestone(0);
+        machine.skips(&later);
+        machine.program(emulator, "");
+    }
     machine.program(QEMU, "exit 0\n");
     machine.at_milestone(5);
     machine.skips(

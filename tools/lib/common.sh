@@ -28,6 +28,9 @@ kernel_target() {
 has_userspace() {
   case "$1" in amd64|aarch64) return 0 ;; *) return 1 ;; esac
 }
+has_root() {
+  case "$1" in amd64|aarch64|riscv64) return 0 ;; *) return 1 ;; esac
+}
 backend_arch() {
   case "$1" in
     amd64) echo x86_64 ;;
@@ -183,6 +186,8 @@ firmware_of() {
     amd64:vars) set -- /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/edk2/x64/OVMF_VARS.4m.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2-ovmf/x64/OVMF_VARS.fd ;;
     aarch64:code) set -- /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw /usr/share/qemu-efi-aarch64/QEMU_EFI.fd ;;
     aarch64:vars) set -- /usr/share/AAVMF/AAVMF_VARS.fd /usr/share/edk2/aarch64/vars-template-pflash.raw ;;
+    riscv64:code) set -- /usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd /usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd ;;
+    riscv64:vars) set -- /usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd /usr/share/edk2/riscv64/RISCV_VIRT_VARS.fd ;;
     *) return 1 ;;
   esac
   for f in "$@"; do [ -f "$FW$f" ] && { echo "$FW$f"; return 0; }; done

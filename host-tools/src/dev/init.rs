@@ -32,6 +32,7 @@ const DISK_PROGRAMS: [(&str, &str); 7] = [
 ];
 const QEMU: &str = concat!("qemu-system-x86", "_64");
 const QEMU_ARM: &str = "qemu-system-aarch64";
+const QEMU_RISCV: &str = "qemu-system-riscv64";
 const FIRMWARE: [&str; 4] = [
     "/usr/share/OVMF/OVMF_CODE_4M.fd",
     "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
@@ -42,6 +43,10 @@ const FIRMWARE_ARM: [&str; 3] = [
     "/usr/share/AAVMF/AAVMF_CODE.fd",
     "/usr/share/edk2/aarch64/QEMU_EFI-pflash.raw",
     "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+];
+const FIRMWARE_RISCV: [&str; 2] = [
+    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
+    "/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd",
 ];
 
 struct Look {
@@ -184,10 +189,17 @@ fn machines(look: &mut Look) {
     if !firmware(&FIRMWARE) {
         look.need("OVMF firmware for amd64 not found", "install edk2-ovmf");
     }
-    if !installed(QEMU_ARM, &[]) || !firmware(&FIRMWARE_ARM) {
-        let what = format!("{QEMU_ARM} or its UEFI firmware is missing");
-        let later = format!("{QEMU_ARM} and edk2-aarch64 firmware");
-        look.need_from(2, &what, &later, "install QEMU aarch64 and edk2-aarch64");
+    let others: [(u32, &str, &str, &[&str]); 2] = [
+        (2, "aarch64", QEMU_ARM, &FIRMWARE_ARM),
+        (8, "riscv64", QEMU_RISCV, &FIRMWARE_RISCV),
+    ];
+    for (milestone, arch, emulator, files) in others {
+        if !installed(emulator, &[]) || !firmware(files) {
+            let what = format!("{emulator} or its UEFI firmware is missing");
+            let later = format!("{emulator} and edk2-{arch} firmware");
+            let fix = format!("install QEMU {arch} and edk2-{arch}");
+            look.need_from(milestone, &what, &later, &fix);
+        }
     }
 }
 
