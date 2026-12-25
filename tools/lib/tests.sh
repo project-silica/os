@@ -459,7 +459,7 @@ run_udp_dns() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver udp_dns.udp_starvation udp_dns.loopback_scope udp_dns.live_revoke udp_dns.delegates_go udp_dns.ipv6_stack; do
+  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver udp_dns.udp_starvation udp_dns.loopback_scope udp_dns.live_revoke udp_dns.delegates_go udp_dns.ipv6_stack udp_dns.tcp_shared udp_dns.dns_shared; do
     if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name"
     else record fail "$suite" "$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
   done
