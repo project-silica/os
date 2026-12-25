@@ -1,4 +1,5 @@
 mod boot;
+mod builds;
 mod cargo;
 mod check_deps;
 mod check_docs;
@@ -22,10 +23,12 @@ mod pins;
 mod prebuilt;
 mod qemu;
 mod repro;
+mod runs;
 mod sdk;
 mod sha256;
 mod shell;
 mod size;
+mod soak;
 mod symbolize;
 mod sync;
 mod workshop;
@@ -73,6 +76,7 @@ fn main() -> ExitCode {
         "repro" => repro::run(&args),
         "sdk" => sdk::run(&args),
         "size" => size::run(&args),
+        "soak" => soak::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),
         _ => {

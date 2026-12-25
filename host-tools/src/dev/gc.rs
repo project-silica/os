@@ -1,4 +1,5 @@
 use crate::files::{entries, name};
+use crate::runs::in_use;
 use crate::workshop::Workshop;
 use crate::{Done, stop};
 use std::collections::HashSet;
@@ -118,7 +119,7 @@ pub fn run(args: &[String]) -> Done {
         kept: Vec::new(),
     };
     for run in entries(&out.dir.join("runs")) {
-        if o.all || older(&run, o.runs_minutes * MINUTE) {
+        if (o.all || older(&run, o.runs_minutes * MINUTE)) && !in_use(&run) {
             sweep.remove(&run);
         }
     }

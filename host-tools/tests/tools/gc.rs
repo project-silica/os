@@ -104,3 +104,36 @@ fn what_it_does_not_understand_it_refuses() {
     }
     assert_eq!(left(&b), everything);
 }
+
+#[test]
+fn a_run_in_use_stays_however_old_it_is() {
+    let mut b = filled("gc-in-use");
+    b.build_lib("");
+    b.env.push(("SILICA_CONTAINED".into(), "1".into()));
+    let runs = b.at("ws/target/runs");
+    b.write("ws/target/runs/busy/in-use", "");
+    let held = fs::File::open(runs.join("busy/in-use")).unwrap();
+    held.lock().unwrap();
+    b.write("ws/target/runs/left/in-use", "");
+    let old = |name: &str| age(&runs.join(name), 7 * 60);
+    let has = |name: &str| runs.join(name).exists();
+    ["busy", "left", "old"].map(old);
+    let boot = b.run(&["boot", "--cmdline", "x"]);
+    assert_eq!(boot.code, 2, "{}", boot.out);
+    assert_eq!((has("busy"), has("left"), has("old")), (true, false, false));
+    b.write("ws/target/runs/left/in-use", "");
+    ["busy", "left"].map(old);
+    let shell = Command::new("bash")
+        .args(["-c", ". \"$0\"; new_run; sleep 0", &b.path("ws/os/tools/lib/common.sh")])
+        .env("SILICA_WS", b.at("ws"))
+        .env("SILICA_CONTAINED", "1")
+        .env("TMPDIR", b.at(""))
+        .status();
+    assert!(shell.unwrap().success());
+    assert_eq!((has("busy"), has("left")), (true, false));
+    assert_eq!(b.run(&["gc", "--all"]).code, 0);
+    assert!(has("busy") && !has("new"));
+    drop(held);
+    assert_eq!(b.run(&["gc", "--all"]).code, 0);
+    assert!(!has("busy"));
+}
