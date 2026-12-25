@@ -602,7 +602,7 @@ run_udp_dns() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --net user >"$serial.qemu" 2>&1
   rc=$?
   text=$(tr -d '\r\0' <"$serial")
-  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver udp_dns.udp_starvation udp_dns.loopback_scope udp_dns.live_revoke udp_dns.ipv6_stack; do
+  for name in udp_dns.scope_denied udp_dns.port_scope udp_dns.send_scope udp_dns.dns_isolation udp_dns.udp_roundtrip udp_dns.dns_resolver udp_dns.udp_starvation udp_dns.loopback_scope udp_dns.live_revoke udp_dns.delegates_go udp_dns.ipv6_stack; do
     if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "$name"
     else record fail "$suite" "$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
   done
@@ -1516,7 +1516,17 @@ run_pkg() {
   { "$pkgmake" keys "$dir/seed" "$dir/pkg.keys" && "$pkgmake" bundle "$dir/seed" demo-1 "$dir/one" "$dir/pkg.m1" "$dir/pkg.s1" \
     && "$pkgmake" bundle "$dir/seed" demo-2 "$dir/two" "$dir/pkg.m2" "$dir/pkg.s2" && "$pkgmake" bundle "$dir/other.seed" demo-1 "$dir/one" "$dir/pkg.mx" "$dir/pkg.sx"; } >>"$log" 2>&1 \
     || { record fail "$suite" pkg "pkgmake failed: $(grep -m1 '^ERROR' "$log") (log: $log)"; return 1; }
-  files="pkg.keys=$dir/pkg.keys pkg.m1=$dir/pkg.m1 pkg.s1=$dir/pkg.s1 pkg.m2=$dir/pkg.m2 pkg.s2=$dir/pkg.s2 pkg.sx=$dir/pkg.sx"
+  # Three whose manifests are nearly as long as one may be: 950 files, each of
+  # a path of a thousand bytes.
+  perl -e 'use File::Path "make_path"; my $n = "n" x 246;
+    for my $b (3, 4, 5) { my $d = "$ARGV[0]/large$b/$n-00/$n-01/$n-02"; make_path($d); chdir $d or die;
+      for my $f (0 .. 949) { open my $h, ">", sprintf("%s%04d", "n" x 240, $f) or die } }' "$dir" 2>>"$log"
+  for name in 3 4 5; do
+    "$pkgmake" bundle "$dir/seed" "large-$name" "$dir/large$name" "$dir/pkg.m$name" "$dir/pkg.s$name" >>"$log" 2>&1 \
+      || { record fail "$suite" pkg "pkgmake failed on a large bundle: $(grep -m1 '^ERROR' "$log") (log: $log)"; return 1; }
+    rm -rf "$dir/large$name"
+  done
+  files="pkg.keys=$dir/pkg.keys pkg.m3=$dir/pkg.m3 pkg.s3=$dir/pkg.s3 pkg.m4=$dir/pkg.m4 pkg.s4=$dir/pkg.s4 pkg.m5=$dir/pkg.m5 pkg.s5=$dir/pkg.s5 pkg.m1=$dir/pkg.m1 pkg.s1=$dir/pkg.s1 pkg.m2=$dir/pkg.m2 pkg.s2=$dir/pkg.s2 pkg.sx=$dir/pkg.sx"
   img=$(SYSTEM_FILES=$files build_system_image "$arch" "$log" "checks=pkg") && cp "$img" "$dir/first.img" && img=$dir/first.img \
     && again=$(SYSTEM_FILES=$files build_system_image "$arch" "$log" "checks=pkg pkgcheck.again=1") \
     || { record fail "$suite" pkg "image build failed: $(first_error "$log") (log: $log)"; return 1; }
@@ -1526,7 +1536,7 @@ run_pkg() {
   "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
     --timeout "${SILICA_QEMU_TIMEOUT:-180}" >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in unsigned_refused import read immutable scopes shared_files remove_collect; do
+  for name in unsigned_refused import read immutable scopes shared_files stays_open remove_collect; do
     if grep -qx "TEST pkg.$name PASS" <<<"$text"; then record pass "$suite" "pkg_$name"
     else record fail "$suite" "pkg_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
@@ -4127,7 +4137,7 @@ run_desktop() {
       record fail "$suite" desktop.live_modes "live scanout was not verified (serial: $serial)"
     fi
   fi
-  for c in login lease apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
+  for c in login lease app_network apps theme_capture a11y audio revoke quiet faults double_buffer shell_protocols; do
     pass_re="^TEST desktop\\.${c} PASS\$"
     if grep -qE "$pass_re" <<<"$text"; then
       record pass "$suite" "desktop.$c"

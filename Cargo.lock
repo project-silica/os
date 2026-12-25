@@ -71,6 +71,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "silica-interfaces"
+version = "0.0.0"
+
+[[package]]
 name = "silica-pkg"
 version = "0.0.0"
 dependencies = [
@@ -93,6 +97,7 @@ version = "0.0.0"
 dependencies = [
  "silica-idl-rt",
  "silica-idlc",
+ "silica-interfaces",
 ]
 
 [[package]]
