@@ -3,6 +3,7 @@ mod check_deps;
 mod check_docs;
 mod check_protocols;
 mod gc;
+mod init;
 mod landed;
 mod launcher;
 mod pin;

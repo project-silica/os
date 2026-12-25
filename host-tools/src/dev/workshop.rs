@@ -7,6 +7,7 @@ pub struct Workshop {
     pub root: PathBuf,
     pub os: PathBuf,
     pub repos: Vec<String>,
+    pub nightly: String,
     manifest: Vec<(String, String, String)>,
 }
 
@@ -38,10 +39,13 @@ impl Workshop {
         let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let (mut repos, mut manifest) = (Vec::new(), Vec::new());
         let mut repo = None;
+        let mut nightly = String::new();
         for line in text.lines() {
             if line.starts_with('[') {
                 repo = heading(line);
                 repos.extend(repo.map(String::from));
+            } else if let Some(("nightly", value)) = setting(line).filter(|_| repos.is_empty()) {
+                nightly = value.into();
             } else if let (Some(repo), Some((key, value))) = (repo, setting(line)) {
                 manifest.push((repo.into(), key.into(), value.into()));
             }
@@ -51,6 +55,7 @@ impl Workshop {
             root,
             os,
             repos,
+            nightly,
             manifest,
         })
     }

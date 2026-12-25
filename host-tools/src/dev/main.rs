@@ -6,6 +6,7 @@ mod check_target_purity;
 mod files;
 mod gc;
 mod git;
+mod init;
 mod json;
 mod landed;
 mod pin;
@@ -44,6 +45,7 @@ fn main() -> ExitCode {
         "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "gc" => gc::run(&args),
+        "init" => init::run(&args),
         "landed" => landed::run(&args),
         "pin" => pin::run(&args),
         "symbolize" => symbolize::run(&args),
