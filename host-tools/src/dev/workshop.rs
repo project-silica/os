@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub struct Workshop {
     pub root: PathBuf,
+    pub os: PathBuf,
     pub repos: Vec<String>,
     manifest: Vec<(String, String, String)>,
 }
@@ -32,7 +33,8 @@ impl Workshop {
                 .map(Path::to_path_buf),
         };
         let root = root.ok_or_else(|| format!("cannot find the workshop root above {}", tools.display()))?;
-        let file = tools.join("../manifest.toml");
+        let os = tools.parent().unwrap_or(&tools).to_path_buf();
+        let file = os.join("manifest.toml");
         let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let (mut repos, mut manifest) = (Vec::new(), Vec::new());
         let mut repo = None;
@@ -45,7 +47,12 @@ impl Workshop {
             }
         }
         repos.push("os".into());
-        Ok(Workshop { root, repos, manifest })
+        Ok(Workshop {
+            root,
+            os,
+            repos,
+            manifest,
+        })
     }
 
     pub fn manifest(&self, repo: &str, key: &str) -> Option<&str> {
@@ -53,6 +60,20 @@ impl Workshop {
             .iter()
             .find(|(r, k, _)| r == repo && k == key)
             .map(|(_, _, value)| value.as_str())
+    }
+
+    pub fn pinned(&self) -> &[String] {
+        &self.repos[..self.repos.len() - 1]
+    }
+
+    pub fn milestone(&self) -> Result<u32, String> {
+        let text = match env::var("SILICA_MILESTONE").ok().filter(|v| !v.is_empty()) {
+            Some(text) => text,
+            None => fs::read_to_string(self.root.join("MILESTONE")).unwrap_or("0".into()),
+        };
+        let text = text.trim();
+        text.parse()
+            .map_err(|_| format!("the milestone {text:?} is not a number"))
     }
 
     pub fn out(&self) -> Result<Out, String> {
@@ -80,11 +101,11 @@ impl Workshop {
     }
 }
 
-fn heading(line: &str) -> Option<&str> {
+pub fn heading(line: &str) -> Option<&str> {
     Some(line.strip_prefix("[repos.")?.strip_suffix(']')?.trim_matches('"'))
 }
 
-fn setting(line: &str) -> Option<(&str, &str)> {
+pub fn setting(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     let value = value.trim();
     let value = match value.strip_prefix('"') {

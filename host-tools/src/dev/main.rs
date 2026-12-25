@@ -1,3 +1,4 @@
+mod cargo;
 mod check_deps;
 mod check_docs;
 mod check_protocols;
@@ -7,9 +8,11 @@ mod gc;
 mod git;
 mod json;
 mod landed;
+mod pin;
 mod pins;
 mod sha256;
 mod symbolize;
+mod sync;
 mod workshop;
 
 use std::process::ExitCode;
@@ -42,7 +45,9 @@ fn main() -> ExitCode {
         "check-target-purity" => check_target_purity::run(&args),
         "gc" => gc::run(&args),
         "landed" => landed::run(&args),
+        "pin" => pin::run(&args),
         "symbolize" => symbolize::run(&args),
+        "sync" => sync::run(&args),
         _ => {
             println!("ERROR: dev: no tool is named {name:?}");
             return ExitCode::from(2);

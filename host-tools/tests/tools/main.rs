@@ -5,4 +5,7 @@ mod check_protocols;
 mod gc;
 mod landed;
 mod launcher;
+mod pin;
+mod source_pins;
 mod symbolize;
+mod sync;
