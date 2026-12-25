@@ -217,6 +217,7 @@ build_system() {
       + (if $s.start then ["start=\($s.start)"] else [] end)
       + (if $s.restart then ["restart=\($s.restart)"] else [] end)
       + (if $s.cpu != null then ["cpu=\($s.cpu)"] else [] end)
+      + (if $s.deadline then ["deadline=\($s.deadline)"] else [] end)
       + (if $s.seed then ["seed"] else [] end)
       + (if $s.keeps then ["keeps"] else [] end)
       + (if $s.ends then ["ends"] else [] end)
