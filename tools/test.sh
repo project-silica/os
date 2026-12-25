@@ -379,8 +379,9 @@ suite_systest() {
     [ -z "$only" ] || [ "$only" = "systest.$label" ] || continue
     unit any "systest.amd64/$label" "${GIN[@]}" -- run_systest amd64 systest.amd64 "$label" "$model" "$features"
   done <<EOF
-no_sha|max,-sha-ni|Features(2)
+no_sha|max,-sha-ni|Features(6)
 no_clmul|max,-pclmulqdq|Features(1)
+no_aes|max,-aes|Features(3)
 EOF
 }
 
@@ -836,7 +837,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [[ $guest == systest* ]]; then
