@@ -21,6 +21,7 @@ mod patched_crates;
 mod pin;
 mod pins;
 mod prebuilt;
+mod profile;
 mod qemu;
 mod repro;
 mod runs;
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
         "init" => init::run(&args),
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
+        "profile" => profile::profile(&args),
         "pin" => pin::run(&args),
         "prebuilt" => prebuilt::run(&args),
         "qemu" => qemu::run(&args),

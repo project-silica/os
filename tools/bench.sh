@@ -276,7 +276,7 @@ count_finish() {
   return "$failed"
 }
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
-IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/profile.sh path:os:tools/profile host:qemu-amd64 fn:count_start fn:count_finish
+IN_COUNTS=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev path:os:tools/profile host:qemu-amd64 fn:count_start fn:count_finish
   "specs:$(IFS='|'; echo "${COUNT_SPECS[*]}" | tr ' ' _)" "file:${SILICA_BENCH_COUNTS:-}")
 
 if [ -z "$compare$sweep" ]; then
