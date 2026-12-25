@@ -31,8 +31,7 @@ const PROGRAMS: [&str; 20] = [
     QEMU,
     QEMU_ARM,
 ];
-const RUSTUP: &str = r#"#!/bin/sh
-dir=${0%/bin/rustup}
+const RUSTUP: &str = r#"dir=${0%/bin/rustup}
 if [ "$1" = run ]; then exec /bin/cat "$dir/silica"; fi
 [ "$*" = "component list --installed --toolchain $5" ] || exit 2
 exec /bin/cat "$dir/toolchains/$5"
@@ -48,9 +47,9 @@ impl Machine {
         }
         let machine = Machine(b);
         for program in PROGRAMS {
-            machine.program(program, "#!/bin/sh\nexit 0\n");
+            machine.program(program, "exit 0\n");
         }
-        let devices = "#!/bin/sh\n[ \"$*\" = '-device help' ] && echo 'name \"virtio-gpu-pci\", bus PCI'\n";
+        let devices = "[ \"$*\" = '-device help' ] && echo 'name \"virtio-gpu-pci\", bus PCI'\n";
         machine.program(QEMU, devices);
         machine.program("rustup", RUSTUP);
         let b = &machine.0;
@@ -77,9 +76,7 @@ impl Machine {
     }
 
     fn program(&self, name: &str, text: &str) {
-        let file = format!("bin/{name}");
-        self.0.write(&file, text);
-        fs::set_permissions(self.0.at(&file), fs::Permissions::from_mode(0o755)).unwrap();
+        self.0.script(&format!("bin/{name}"), text);
     }
 
     fn at_milestone(&self, milestone: u32) {
@@ -172,7 +169,7 @@ fn what_a_later_milestone_needs_is_only_said_until_then() {
     machine.at_milestone(0);
     machine.skips(later);
     machine.program(QEMU_ARM, "");
-    machine.program(QEMU, "#!/bin/sh\nexit 0\n");
+    machine.program(QEMU, "exit 0\n");
     machine.at_milestone(5);
     machine.skips(
         "SKIP: init: QEMU virtio-gpu-pci device (qemu-system-gui) (needed from M6; fix: install qemu-system-gui)",

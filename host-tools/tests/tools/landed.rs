@@ -1,6 +1,5 @@
 use crate::bench::{Bench, Ran, git};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn publish(dir: &Path, what: &str) {
@@ -105,9 +104,8 @@ fn work_not_committed_not_pushed_or_not_pulled_is_named() {
 #[test]
 fn open_pull_requests_are_named_and_a_failed_question_hides_no_other() {
     let mut b = workshop("landed-pulls");
-    let gh = "#!/bin/sh\ncase \"$PWD\" in\n*/idl) exit 1 ;;\n*/os) printf '42\\topen-branch\\tA pending change\\n' ;;\nesac\n";
-    b.write("bin/gh", gh);
-    fs::set_permissions(b.at("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let gh = "case \"$PWD\" in\n*/idl) exit 1 ;;\n*/os) printf '42\\topen-branch\\tA pending change\\n' ;;\nesac\n";
+    b.script("bin/gh", gh);
     b.env.push((
         "PATH".into(),
         format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap()),

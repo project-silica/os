@@ -1,10 +1,9 @@
 use crate::bench::Bench;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
 
-const COMPILER: &str = r#"#!/bin/sh
-while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+const COMPILER: &str = r#"while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
 part=$(dirname "$out")/part.o
 [ ! -e "$part" ] || { echo "two compilers share $part"; exit 1; }
 : >"$part"
@@ -17,12 +16,11 @@ chmod 700 "$out"
 fn launcher(name: &str) -> Bench {
     let b = Bench::new(name);
     b.write("ws/os/host-tools/src/dev/main.rs", "fn main() {}");
-    b.write("bin/rustc", COMPILER);
+    b.script("bin/rustc", COMPILER);
     let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/dev");
-    fs::copy(launcher, b.at("ws/os/tools/dev")).unwrap();
-    for f in ["bin/rustc", "ws/os/tools/dev"] {
-        fs::set_permissions(b.at(f), fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let to = b.at("ws/os/tools/dev");
+    let copied = Command::new("cp").arg(launcher).arg(to).status().unwrap();
+    assert!(copied.success());
     symlink("dev", b.at("ws/os/tools/gc.sh")).unwrap();
     b
 }
@@ -75,7 +73,7 @@ fn a_machine_without_a_compiler_is_told_to_get_one() {
 #[test]
 fn what_an_app_developer_makes_keeps_their_own_permissions() {
     let b = launcher("launcher-umask");
-    b.write("bin/rustc", &COMPILER.replace("echo \"ran $*\"", "umask"));
+    b.script("bin/rustc", &COMPILER.replace("echo \"ran $*\"", "umask"));
     symlink("dev", b.at("ws/os/tools/sdk.sh")).unwrap();
     let path = format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap());
     for (tool, want) in [("gc", "0077\n"), ("sdk", "0022\n")] {

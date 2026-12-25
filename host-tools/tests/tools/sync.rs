@@ -1,6 +1,6 @@
 use crate::bench::{Bench, Ran, git, rust_homes};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
 const PATCH: &str = "ws/target/cargo-patch.toml";
@@ -225,9 +225,8 @@ fn files_that_appear_while_it_clones_are_kept() {
     for code in [1, 0] {
         fs::remove_dir_all(shop.at(".dot")).unwrap();
         let dot = shop.b.path("ws/.dot");
-        let hook = format!("#!/bin/sh\nmkdir -p '{dot}'\necho concurrent >'{dot}/notes.txt'\nexit {code}\n");
-        shop.b.write(HOOK, &hook);
-        fs::set_permissions(shop.b.at(HOOK), fs::Permissions::from_mode(0o755)).unwrap();
+        let hook = format!("mkdir -p '{dot}'\necho concurrent >'{dot}/notes.txt'\nexit {code}\n");
+        shop.b.script(HOOK, &hook);
         shop.wrong(&[], 1, "cannot clone .dot");
         assert_eq!(
             fs::read_to_string(shop.at(".dot").join("notes.txt")).unwrap(),

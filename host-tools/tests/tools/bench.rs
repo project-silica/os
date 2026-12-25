@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -43,8 +43,12 @@ impl Bench {
     }
 
     pub fn script(&self, path: &str, text: &str) {
-        self.write(path, &format!("#!/bin/sh\n{text}"));
-        fs::set_permissions(self.at(path), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
+        let mut writer = Command::new("sh");
+        writer.args(["-c", "cat >\"$0\"; chmod 755 \"$0\"", &self.path(path)]);
+        let mut writer = writer.stdin(Stdio::piped()).spawn().unwrap();
+        write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{text}").unwrap();
+        assert!(writer.wait().unwrap().success());
     }
 
     pub fn build_lib(&self, text: &str) {
