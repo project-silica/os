@@ -145,7 +145,7 @@ struct Guests<'a> {
     logs: PathBuf,
 }
 
-fn clip(bad: &[String], log: &Path) -> String {
+fn clip(bad: &[String], log: Option<&Path>) -> String {
     if bad.is_empty() {
         return String::new();
     }
@@ -156,7 +156,8 @@ fn clip(bad: &[String], log: &Path) -> String {
         format!("; and {more} more")
     };
     let told = bad[..bad.len().min(TOLD)].join("; ").replace(['\t', '\n'], " ");
-    format!("{told}{more} (serial: {})", log.display())
+    let at = log.map(|log| format!(" (serial: {})", log.display()));
+    format!("{told}{more}{}", at.unwrap_or_default())
 }
 
 impl Guests<'_> {
@@ -248,7 +249,10 @@ impl Guests<'_> {
         } else if env::var_os("SILICA_KEEP_RUN").is_none() {
             let _ = fs::remove_dir_all(&dir);
         }
-        (if good { "pass" } else { "fail" }, clip(&bad, &log))
+        (
+            if good { "pass" } else { "fail" },
+            clip(&bad, Some(log.as_path()).filter(|l| l.is_file())),
+        )
     }
 
     fn all(
@@ -510,12 +514,13 @@ mod tests {
     #[test]
     fn a_failure_names_its_first_reasons_and_where_the_rest_is() {
         let bad: Vec<String> = (1..=6).map(|n| format!("why {n}\tso")).collect();
-        let told = clip(&bad, Path::new("/logs/x.log"));
+        let told = clip(&bad, Some(Path::new("/logs/x.log")));
         assert_eq!(
             told,
             "why 1 so; why 2 so; why 3 so; why 4 so; and 2 more (serial: /logs/x.log)"
         );
-        assert_eq!(clip(&[], Path::new("/logs/x.log")), "");
+        assert_eq!(clip(&bad[..1], None), "why 1 so");
+        assert_eq!(clip(&[], None), "");
     }
 
     fn chosen(args: &[&str], differs: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<String>, String> {

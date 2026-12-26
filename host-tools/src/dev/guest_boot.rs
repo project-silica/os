@@ -1,6 +1,6 @@
 use crate::gc::older;
 use crate::guest_choice::passes;
-use crate::guest_judge::{Heard, judge};
+use crate::guest_judge::{Heard, judge, misplaced};
 use crate::workshop::Workshop;
 use crate::{qemu, shell};
 use devtools::files::{entries, name};
@@ -62,7 +62,7 @@ fn option(said: &str) -> (&str, Option<&str>) {
 }
 
 pub fn fault(boot: &Boot) -> Option<String> {
-    boot.machine.iter().find_map(|said| {
+    let machine = boot.machine.iter().find_map(|said| {
         let (name, value) = option(said);
         if RESERVED.contains(&name) {
             return Some(format!("machine: {name} is a key of its own, or the runner's"));
@@ -73,7 +73,8 @@ pub fn fault(boot: &Boot) -> Option<String> {
             (Some(false), Some(_)) => Some(format!("machine: {name} takes no value")),
             _ => None,
         }
-    })
+    });
+    machine.or_else(|| misplaced(boot))
 }
 
 fn pattern_rules(
@@ -165,7 +166,8 @@ impl Place<'_> {
             let one = |(name, path): &(String, String)| Ok(format!("{name}={}", at(path)?));
             Ok(all.iter().map(one).collect::<Result<Vec<_>, String>>()?.join(" "))
         };
-        let options: Vec<String> = boot.image.iter().map(|o| at(o)).collect::<Result<_, _>>()?;
+        let option = |said: &String| Ok(format!("--{}", at(said)?));
+        let options: Vec<String> = boot.image.iter().map(option).collect::<Result<_, String>>()?;
         let settings = [
             named(&boot.files)?,
             boot.drivers.join("\n"),

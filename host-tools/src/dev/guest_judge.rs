@@ -17,6 +17,16 @@ pub struct Heard {
     pub beside: Vec<String>,
 }
 
+pub fn misplaced(boot: &Boot) -> Option<String> {
+    let declared = |line: &Line| boot.alarms.iter().any(|a| a.line.said == line.said);
+    let mut lines = boot.lines.iter().chain(&boot.order).map(|s| &s.line);
+    if let Some(line) = lines.find(|l| alarm(&l.said) && !declared(l)) {
+        return Some(format!("{:?} is an alarm: it belongs in alarms", line.said));
+    }
+    let other = boot.alarms.iter().find(|a| !alarm(&a.line.said));
+    other.map(|a| format!("alarms: {:?} is no alarm: it belongs in lines", a.line.said))
+}
+
 fn alarm(line: &str) -> bool {
     line.starts_with("ERROR")
         || line.starts_with("PANIC")
@@ -217,7 +227,7 @@ pub fn program(tests: &[String], good: bool, said: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Heard, LATE, REFUSED, STOPPED, judge, program};
+    use super::{Heard, LATE, REFUSED, STOPPED, judge, misplaced, program};
     use devtools::guests::{Boot, Ends, INIT, Say, Tests};
     use devtools::lines::{Held, Line};
 
@@ -494,5 +504,26 @@ BOOT OK
             program(&[], false, ""),
             ["the program failed: it said nothing (no panic)"]
         );
+    }
+
+    #[test]
+    fn an_alarm_is_declared_as_one_and_nothing_else_is() {
+        let boot = |lines: &[&str], order: &[&str], alarms: &[&str]| {
+            let all = |said: &[&str]| said.iter().map(|s| say(s, 1, 1)).collect();
+            let (lines, order, alarms) = (all(lines), all(order), all(alarms));
+            misplaced(&Boot {
+                lines,
+                order,
+                alarms,
+                ..boot()
+            })
+        };
+        let there = |said: &str| Some(format!("{said:?} is an alarm: it belongs in alarms"));
+        assert_eq!(boot(&["fine"], &["ERROR: {}"], &["ERROR: {}"]), None);
+        assert_eq!(boot(&["ERROR: {}"], &[], &[]), there("ERROR: {}"));
+        assert_eq!(boot(&[], &["fine", "PANIC: b"], &["ERROR: {}"]), there("PANIC: b"));
+        assert_eq!(boot(&["devmgr: restarting {} for {}, as asked"], &[], &[]), None);
+        let other = "alarms: \"WARNING: {}\" is no alarm: it belongs in lines";
+        assert_eq!(boot(&[], &[], &["WARNING: {}"]), Some(other.into()));
     }
 }
