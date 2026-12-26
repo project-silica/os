@@ -48,8 +48,11 @@ if [ -z "$arch_scope" ]; then
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
-if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#guests[@]}" = 0 ]; then
-  SHARD_HOST_ONLY=1
+if [ "$tier" = fast ] && [ "${#guests[@]}" = 0 ]; then
+  case "$repo" in
+    system) [ "$SHARD_N" -lt 3 ] || SHARD_HOSTS=1 ;;
+    "") [ "$SHARD_N" -lt 4 ] || SHARD_HOSTS=2 ;;
+  esac
 fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
@@ -1008,6 +1011,7 @@ awk -F'\t' '
   { s = $2; seen[s] = 1; if (!(s in order)) { order[s] = ++n; name[n] = s }
     if ($1 == "pass") p[s]++; else if ($1 == "fail") f[s]++; else k[s]++ }
   END { for (i = 1; i <= n; i++) { s = name[i]; printf "%s: pass=%d fail=%d skipped=%d\n", s, p[s], f[s], k[s] } }' "$RES" | sort
+awk -F'\t' '$1 == "skip" { printf "SKIP: %s::%s: %s\n", $2, $3, ($4 == "" ? "no reason given" : $4) }' "$RES"
 awk -F'\t' '$1 == "fail" { r = $4; if (r == "") r = "failed"; printf "ERROR: %s::%s: %s\n", $2, $3, r }' "$RES"
 read -r P F K < <(awk -F'\t' '{ if ($1 == "pass") p++; else if ($1 == "fail") f++; else k++ } END { print p+0, f+0, k+0 }' "$RES")
 units_summary

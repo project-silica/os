@@ -209,7 +209,7 @@ ev_last() {
 
 held() { ev_unit 0 "$@"; }
 held_bg() { ev_unit 1 "$@"; }
-SHARD_K=1 SHARD_N=1 SHARD_SEEN=0 SHARD_HOST_ONLY=0
+SHARD_K=1 SHARD_N=1 SHARD_SEEN=0 SHARD_HOSTS=0
 if [ -n "${SILICA_SHARD:-}" ]; then
   SHARD_K=${SILICA_SHARD%/*} SHARD_N=${SILICA_SHARD#*/}
   [[ "$SHARD_K" =~ ^[1-9][0-9]*$ && "$SHARD_N" =~ ^[1-9][0-9]*$ && "$SHARD_K" -le "$SHARD_N" ]] || die "SILICA_SHARD=$SILICA_SHARD: want <k>/<n>, 1 <= k <= n"
@@ -221,12 +221,13 @@ in_shard() {
     inos.*/manifest) [ "$SHARD_K" = 1 ] ;;
     inos.*/* | system.*/* | systest.*/* | entry.*/*)
       SHARD_SEEN=$((SHARD_SEEN + 1))
-      if [ "$SHARD_HOST_ONLY" = 1 ]; then
-        [ $((2 + (SHARD_SEEN - 1) % (SHARD_N - 1))) = "$SHARD_K" ]
+      if [ "$SHARD_HOSTS" != 0 ]; then
+        [ $((SHARD_HOSTS + 1 + (SHARD_SEEN - 1) % (SHARD_N - SHARD_HOSTS))) = "$SHARD_K" ]
         return
       fi
       local p=$(((SHARD_SEEN - 1) % (2 * SHARD_N - 1)))
       [ $((p < SHARD_N - 1 ? p + 2 : p == SHARD_N - 1 ? 1 : p - SHARD_N + 2)) = "$SHARD_K" ] ;;
+    system.*) [ "$SHARD_K" = $((SHARD_HOSTS == 2 ? 2 : 1)) ] ;;
     *) [ "$SHARD_K" = 1 ] ;;
   esac
 }
@@ -283,9 +284,19 @@ ev_run() {
   return $rc
 }
 units_summary() {
-  awk -F'\t' '$1 == "ran" { r++; s += $3 } $1 == "held" { h++ }
-    END { if (r + h) printf "%s: ran %d checks (%d s of work), held %d that passed on these inputs before%s\n", tool, r, s, h, (h ? " (--fresh runs them again)" : "") }' \
-    tool="$TOOL_NAME" "$RUN/units.tsv"
+  awk -F'\t' '$1 == "ran" { r++; s += $3; took[r] = $3; unit[r] = $2 } $1 == "held" { h++ }
+    END {
+      if (r + h) printf "%s: ran %d checks (%d s of work), held %d that passed on these inputs before%s\n", tool, r, s, h, (h ? " (--fresh runs them again)" : "")
+      if (r < 2) exit
+      printf "%s: the longest:", tool
+      for (k = 1; k <= 5 && k <= r; k++) {
+        m = 0
+        for (i in took) if (!m || took[i] > took[m]) m = i
+        printf "%s %s %d s", (k > 1 ? "," : ""), unit[m], took[m]
+        delete took[m]
+      }
+      print ""
+    }' tool="$TOOL_NAME" "$RUN/units.tsv"
 }
 plan_summary() {
   awk -F'\t' '
