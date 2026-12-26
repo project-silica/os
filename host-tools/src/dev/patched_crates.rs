@@ -1,7 +1,7 @@
-use crate::files::{Scratch, entries, replace};
-use crate::sha256;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, stop};
+use devtools::files::{Scratch, entries, replace};
+use devtools::sha256;
+use devtools::{Done, Stop, stop};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

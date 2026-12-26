@@ -1,8 +1,8 @@
-use crate::files::{Scratch, walk};
-use crate::git::git;
-use crate::pins::{fields, is_commit};
-use crate::workshop::{Out, Workshop};
-use crate::{Done, Stop, stop};
+use crate::workshop::Workshop;
+use devtools::files::{Scratch, walk};
+use devtools::git::{git, quiet};
+use devtools::workspace::{FILE, Manifest, Out};
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,15 +17,7 @@ pub fn run(args: &[String]) -> Done {
     let workshop = Workshop::find()?;
     let out = workshop.out()?;
     let idl = workshop.root.join("idl");
-    let bootstrap = read(&workshop.root.join("bootstrap.pins"))?;
-    let shipped = fields(&bootstrap, "idl")
-        .iter()
-        .map(|l| l[1..].join(" "))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut pins = vec![shipped];
-    pins.push(workshop.manifest("idl", "commit").unwrap_or_default().to_string());
-    pins.dedup();
+    let pins = pins(&workshop)?;
     let retire = milestone(&workshop.root)? < FROZEN_FROM;
     let scratch = Scratch::new(&out.dir.join("runs"), "idl-compat")?;
     let compiler = compiler(&workshop, &out, &idl)?;
@@ -40,9 +32,6 @@ pub fn run(args: &[String]) -> Done {
     }
     succeeds(Command::new(&compiler).arg("check").args(&current))?;
     for pin in pins {
-        if !is_commit(&pin) {
-            return stop(format!("missing or invalid IDL pin: {pin}"));
-        }
         let Some(published) = git(&idl, &["ls-tree", "-rz", "--name-only", &pin, "--", PROTOCOLS]) else {
             return stop(format!("cannot list the protocols published at {pin}"));
         };
@@ -69,6 +58,18 @@ pub fn run(args: &[String]) -> Done {
         println!("protocols: {count} compatible with {pin}{allowed}");
     }
     Ok(())
+}
+
+fn pins(workshop: &Workshop) -> Result<Vec<String>, String> {
+    let published = quiet(&workshop.root, &["show", &format!("refs/remotes/origin/main:{FILE}")]);
+    let published = published.map(|text| Manifest::parse(&text)).transpose()?;
+    let manifests = published.iter().chain([&workshop.manifest]);
+    let mut pins: Vec<String> = manifests.filter_map(|m| Some(m.repo("idl")?.commit.clone())).collect();
+    pins.dedup();
+    if pins.is_empty() {
+        return Err(format!("{FILE} lists no idl"));
+    }
+    Ok(pins)
 }
 
 fn read(file: &Path) -> Result<String, String> {

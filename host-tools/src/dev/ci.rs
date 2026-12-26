@@ -1,5 +1,5 @@
 use crate::workshop::Workshop;
-use crate::{Done, Stop};
+use devtools::{Done, Stop};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

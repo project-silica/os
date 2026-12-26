@@ -1,6 +1,7 @@
-use crate::files::{Scratch, entries, name, put, replace};
+use crate::shell;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, shell, stop};
+use devtools::files::{Scratch, entries, name, put, replace};
+use devtools::{Done, Stop, stop};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;

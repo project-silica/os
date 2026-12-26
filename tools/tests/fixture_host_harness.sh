@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/hostfix.XXXX") || exit 2
 FX=$(cd "$FX" && pwd -P)
@@ -15,13 +16,12 @@ RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel
 mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel-core/src/lib.rs` | host-harness UB fixture |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/dev" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
-mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
+echo 0 >"$WS/MILESTONE"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
-install -D "$SRC/../host-tools/src/rules.rs" "$OS/host-tools/src/rules.rs"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
-{ grep '^nightly' "$SRC/../manifest.toml"; printf '\n[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n'; } >"$OS/manifest.toml"
+fake_workspace "$WS" kernel os
 cp "$TOOLCHAIN" "$K/rust-toolchain.toml"
 cat >"$K/Cargo.toml" <<'EOF'
 [workspace]

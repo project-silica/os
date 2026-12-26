@@ -15,6 +15,7 @@ impl Shop {
         b.env = rust_homes();
         let idl = concat!(env!("CARGO_MANIFEST_DIR"), "/../../idl");
         git(&b.dir, &["clone", "-q", "--local", idl, "ws/idl"]);
+        git(&b.at("ws"), &["init", "-q"]);
         b.write("ws/MILESTONE", "5\n");
         let shipped = git(&b.at("ws/idl"), &["rev-parse", "HEAD"]);
         let terminal = fs::read_to_string(b.at(TERMINAL)).unwrap();
@@ -24,9 +25,13 @@ impl Shop {
     }
 
     fn pin(&self, shipped: &str, integrated: &str) {
-        self.b.write("ws/bootstrap.pins", &format!("idl {shipped}\n"));
-        let manifest = format!("[repos.idl]\ncommit = \"{integrated}\"\n");
-        self.b.write("ws/os/manifest.toml", &manifest);
+        let text = |pin: &str| format!("[repos.idl]\ngroup = \"core\"\ncommit = \"{pin}\"\n");
+        let ws = self.b.at("ws");
+        self.b.write("ws/workspace.toml", &text(shipped));
+        git(&ws, &["add", "workspace.toml"]);
+        git(&ws, &["commit", "-q", "--allow-empty", "-m", "shipped"]);
+        git(&ws, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        self.b.write("ws/workspace.toml", &text(integrated));
     }
 
     fn commit(&self, what: &str) -> String {
@@ -100,7 +105,7 @@ fn a_protocol_retires_whole_before_m9_and_its_ordinals_stay_taken() {
 }
 
 #[test]
-fn a_protocol_only_the_manifest_pins_is_held_to_as_well() {
+fn a_pin_that_moves_is_held_to_the_published_one_as_well() {
     let shop = Shop::new("protocols-integrated");
     let more = shop
         .terminal
@@ -120,7 +125,7 @@ fn what_cannot_be_checked_is_an_error() {
     let idl = shop.b.at("ws/idl");
     for pins in [[shop.shipped.as_str(), "main"], ["", shop.shipped.as_str()]] {
         shop.pin(pins[0], pins[1]);
-        shop.wrong(2, "missing or invalid IDL pin");
+        shop.wrong(2, "idl needs one whole commit");
     }
     let unknown = "0123456789".repeat(4);
     shop.pin(&unknown, &unknown);

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/evidencetest.XXXX") || exit 2
 FX=$(cd "$FX" && pwd -P)
@@ -13,7 +14,7 @@ gx() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c init.defaultBr
 WS=$FX/ws; OS=$WS/os; LIBR=$WS/lib; COUNT=$FX/count
 mkdir -p "$OS/tools" "$LIBR/a/src" "$LIBR/b/src" "$LIBR/c/src" "$LIBR/a/fuzz"
 cp -r "$SRC/lib" "$OS/tools/"
-printf '[repos.lib]\nurl = "https://example.invalid/lib"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
+fake_workspace "$WS" lib os
 printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c"]\n' >"$LIBR/Cargo.toml"
 for c in a b c; do
   printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n' "$c" >"$LIBR/$c/Cargo.toml"
@@ -43,7 +44,7 @@ units_summary
 EOF
 chmod +x "$OS/tools/drive.sh"
 for r in "$OS" "$LIBR"; do gx -C "$r" init -q && gx -C "$r" add -A && gx -C "$r" commit -qm one; done
-echo x >"$WS/bootstrap.pins"; printf '/os/\n/lib/\n/target/\n' >"$WS/.gitignore"
+printf '/os/\n/lib/\n/target/\n' >"$WS/.gitignore"
 gx -C "$WS" init -q && gx -C "$WS" add -A && gx -C "$WS" commit -qm one
 
 drive() { OUT=$(SILICA_WS=${WSNOW:-$WS} COUNT=$COUNT SCRIPT=$1 bash "${WSNOW:-$WS}/os/tools/drive.sh" 2>&1); }
@@ -58,6 +59,10 @@ runs_now "first run" "$U"
 has '^pass	suite	one	$' && has '^drive: ran 1 checks .*held 0 ' || bad "first run: result and summary: $OUT"
 held_now "second run" "$U"
 has '^pass	suite	one	$' && has '^drive: ran 0 checks .*held 1 that passed on these inputs before' || bad "held: the result is read back and the run says so: $OUT"
+
+mkdir -p "$WS/stray"; echo one >"$WS/stray/file"; V='held v repo:stray -- check two'
+runs_now "a repository workspace.toml does not list" "$V"; held_now "after it" "$V"
+echo two >"$WS/stray/file"; runs_now "a change in it" "$V"; rm -r "$WS/stray"
 
 echo "pub fn a2() {}" >>"$LIBR/a/src/lib.rs"; runs_now "a tracked file changed (not committed)" "$U"; held_now "after it" "$U"
 echo new >"$LIBR/new.txt"; runs_now "an untracked file appeared" "$U"; held_now "after it" "$U"
@@ -161,7 +166,7 @@ echo "// w2" >>"$W2/lib/a/src/lib.rs"; fresh; WSNOW=$W2 drive "$U"
 held_now "and not in the first" "$U"
 
 PW=$FX/plain; mkdir -p "$PW/os/tools" "$PW/lib"
-cp -r "$OS/tools/lib" "$OS/tools/drive.sh" "$PW/os/tools/"; cp "$OS/manifest.toml" "$PW/os/"; echo x >"$PW/bootstrap.pins"; echo one >"$PW/lib/file"
+cp -r "$OS/tools/lib" "$OS/tools/drive.sh" "$PW/os/tools/"; cp "$WS/workspace.toml" "$PW/"; echo one >"$PW/lib/file"
 fresh; WSNOW=$PW drive "$U"; fresh; WSNOW=$PW drive "$U"
 [ "$(ran)" = 0 ] || bad "plain files: held on the same contents: $OUT"
 echo two >"$PW/lib/file"; fresh; WSNOW=$PW drive "$U"; [ "$(ran)" = 1 ] || bad "plain files: a changed file must run the unit"

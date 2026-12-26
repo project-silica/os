@@ -1,7 +1,8 @@
 use crate::builds::{Builds, machine_key};
-use crate::files::{Scratch, entries};
 use crate::workshop::Workshop;
-use crate::{Done, Stop, runs, shell, stop};
+use crate::{runs, shell};
+use devtools::files::{Scratch, entries};
+use devtools::{Done, Stop, stop};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -247,10 +248,10 @@ impl Soak<'_> {
 }
 
 fn keep(from: &Path, logs: &Path) -> String {
-    let to = logs.join(crate::files::name(from));
+    let to = logs.join(devtools::files::name(from));
     let _ = fs::create_dir_all(&to);
     for file in entries(from) {
-        let name = crate::files::name(&file);
+        let name = devtools::files::name(&file);
         if name.ends_with(".log") || name.starts_with("build.log") {
             let _ = fs::copy(&file, to.join(name));
         }

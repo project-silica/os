@@ -1,6 +1,6 @@
-use crate::files::{entries, name, walk};
 use crate::workshop::Workshop;
-use crate::{Done, Stop, stop};
+use devtools::files::{entries, name, walk};
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -186,7 +186,7 @@ pub fn run(args: &[String]) -> Done {
     if let Some(arg) = args.first() {
         return stop(format!("unknown argument: {arg}"));
     }
-    let root = Workshop::find()?.root;
+    let root = Workshop::find()?.root.clone();
     let mut bad: Vec<String> = Vec::new();
     for (label, places, wrong) in rules(&root) {
         let mut hits = Vec::new();

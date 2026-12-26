@@ -1,5 +1,5 @@
 use crate::workshop::Workshop;
-use crate::{Done, Stop, stop};
+use devtools::{Done, Stop, stop};
 use std::env;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};

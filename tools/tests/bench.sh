@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/benchtest.XXXX") || exit 2
 FX=$(cd "$FX" && pwd -P)
@@ -16,9 +17,9 @@ fi
 
 WS=$FX/ws; OS=$WS/os; SER=$FX/serials
 mkdir -p "$OS/tools" "$OS/bench" "$SER"
-echo x >"$WS/bootstrap.pins"
+
 cp -r "$SRC/lib" "$SRC/bench.sh" "$OS/tools/"
-printf '# fake manifest\n' >"$OS/manifest.toml"
+fake_workspace "$WS" os
 : >"$FX/silica.img"
 cat >"$OS/tools/qemu.sh" <<STUB
 #!/usr/bin/env bash

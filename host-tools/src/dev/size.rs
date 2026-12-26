@@ -1,7 +1,8 @@
 use crate::elf::{Section, sections, symbols};
-use crate::files::walk;
+use crate::shell;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, shell, stop};
+use devtools::files::walk;
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;

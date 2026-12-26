@@ -16,6 +16,7 @@ chmod 700 "$out"
 fn launcher(name: &str) -> Bench {
     let b = Bench::new(name);
     b.write("ws/os/host-tools/src/dev/main.rs", "fn main() {}");
+    b.write("ws/devtools/src/lib.rs", "");
     b.script("bin/rustc", COMPILER);
     let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/dev");
     let to = b.at("ws/os/tools/dev");

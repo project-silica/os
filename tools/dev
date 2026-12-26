@@ -5,15 +5,28 @@ umask 077
 SILICA_TOOLS=$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)
 export SILICA_TOOLS
 source=$SILICA_TOOLS/../host-tools/src/dev
+shared=$SILICA_TOOLS/../../devtools/src
 builds=$SILICA_TOOLS/../target/dev
 tool=$(basename "$0" .sh)
-key=$(cat "$source"/*.rs | sha256sum | cut -c1-16)
+if [ "$tool" = dev ]; then
+  tool=${1:-}
+  [ $# = 0 ] || shift
+fi
+if [ -z "${SILICA_WS:-}" ]; then
+  at=$SILICA_TOOLS
+  while [ "$at" != / ] && [ ! -f "$at/workspace.toml" ]; do at=$(dirname "$at"); done
+  [ "$at" != / ] || { echo "ERROR: $tool: no workspace.toml above $SILICA_TOOLS"; exit 2; }
+  export SILICA_WS=$at
+fi
+[ -f "$shared/lib.rs" ] || { echo "ERROR: $tool: devtools is not cloned beside os (fix: run ./bootstrap.sh)"; exit 2; }
+key=$(cat "$shared"/*.rs "$source"/*.rs | sha256sum | cut -c1-16)
 if [ ! -x "$builds/$key" ]; then
   command -v rustc >/dev/null || { echo "ERROR: $tool: rustc is not installed (fix: install rustup)"; exit 2; }
   mkdir -p "$builds"
   work=$(mktemp -d "$builds/build.XXXXXX")
   trap 'rm -rf "${work:?}"' EXIT
-  rustc --edition 2024 -O -D warnings -o "$work/dev" "$source/main.rs"
+  rustc --edition 2024 -O -D warnings --crate-type rlib --crate-name devtools -o "$work/libdevtools.rlib" "$shared/lib.rs"
+  rustc --edition 2024 -O -D warnings --extern "devtools=$work/libdevtools.rlib" -o "$work/dev" "$source/main.rs"
   find "$builds" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || :
   mv "$work/dev" "$builds/$key"
   rm -rf "${work:?}"

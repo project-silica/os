@@ -75,14 +75,11 @@ name = "vmview"
 path = "src/vmview.rs"
 
 [[bin]]
-name = "rules"
-path = "src/rules.rs"
-
-[[bin]]
 name = "dev"
 path = "src/dev/main.rs"
 
 [dependencies]
+silica-devtools = { path = "../../devtools" }
 silica-crypto = { path = "../../system/crypto" }
 silica-remote = { path = "../../system/remote/proto" }
 silica-protocols = { path = "../../system/protocols" }

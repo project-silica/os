@@ -1,8 +1,9 @@
-use crate::files::{entries, name};
 use crate::machine::{self, Asked, RESETS, Rule};
 use crate::runs::{self, Run};
 use crate::workshop::Workshop;
-use crate::{Done, Stop, monitor, shell, stop};
+use crate::{monitor, shell};
+use devtools::files::{entries, name};
+use devtools::{Done, Stop, stop};
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;

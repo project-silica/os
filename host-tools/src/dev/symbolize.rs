@@ -1,6 +1,6 @@
 use crate::elf::int;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, stop};
+use devtools::{Done, Stop, stop};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};

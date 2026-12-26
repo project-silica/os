@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/outtest.XXXX") || exit 2
 trap 'rm -rf "$FX"' EXIT
@@ -10,15 +11,14 @@ bad() { echo "ERROR: output-test: $1"; fails=$((fails + 1)); }
 WS=$FX/ws
 OS=$WS/os
 mkdir -p "$FX/bin" "$OS/tools/tests"
-echo x >"$WS/bootstrap.pins"
+
 mkdir -p "$WS/spec" && printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/dev" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
-mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
-install -D "$SRC/../host-tools/src/rules.rs" "$OS/host-tools/src/rules.rs"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
-: >"$OS/manifest.toml"
+fake_workspace "$WS" os
 
 T=$OS/tools/tests
 printf '#!/bin/bash\necho fine\nexit 0\n' >"$T/pass_a.sh"
@@ -77,6 +77,16 @@ run --fast --repo os
 has '^ERROR: rules::comments: .*os/tools/tests/said\.sh:1: echo hi # why' || bad "rules: the ERROR does not show the comment: $OUT"
 has '^ERROR: rules::interpreters: .*os/tools/x\.py: ' || bad "rules: the ERROR does not name the script: $OUT"
 rm -f "$T/said.sh" "$OS/tools/x.py"
+
+printf 'fn f() {\n    unsafe { g() }\n}\n' >"$OS/x.rs"
+run --fast --repo os
+[ "$RC" != 0 ] && [ "$(errs)" = 1 ] && has '^ERROR: unsafe::modules: .*os/x\.rs' || bad "unsafe outside the allowlist must be one ERROR that names the file: $OUT"
+rm -f "$OS/x.rs"
+
+mv "$WS/devtools/src/lib.rs" "$FX/lib.rs"; echo broken >"$WS/devtools/src/lib.rs"
+run --fast --repo os
+[ "$RC" != 0 ] && has '^ERROR: unsafe::' && has '^ERROR: rules::' || bad "tools that do not compile must fail what they check: $OUT"
+mv "$FX/lib.rs" "$WS/devtools/src/lib.rs"
 
 printf '#!/bin/bash\necho "assertion failed: boom"\nexit 1\n' >"$T/fail_x.sh"
 run --full --repo os

@@ -102,10 +102,7 @@ impl Shop {
             b.script(&format!("bin/{name}"), text);
         }
         b.script("fuzzbin", FUZZER);
-        b.write(
-            "ws/os/manifest.toml",
-            "nightly = \"nightly-1\"\n\n[repos.kernel]\nurl = \"https://example.invalid/kernel\"\ncommit = \"x\"\n",
-        );
+        b.lists("nightly = \"nightly-1\"\n", &["kernel", "os"]);
         let shop = Shop { b };
         let fuzzed = "[dependencies]\nlibfuzzer-sys = \"0.4\"\n";
         let core = ["ok_parse", "crash_decode", "hang_loop", "buildfail_x"];

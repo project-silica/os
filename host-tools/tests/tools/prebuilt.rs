@@ -54,8 +54,8 @@ impl Shop {
     }
 
     fn pin(&self, release: &str, sum: &str) {
-        let pin = format!("toolchain = \"{release}\"\ntoolchain_sha256 = \"{sum}\"\n\n[repos.idl]\n");
-        self.b.write("ws/os/manifest.toml", &pin);
+        let pin = format!("toolchain = \"{release}\"\ntoolchain_sha256 = \"{sum}\"\n");
+        self.b.lists(&pin, &["idl"]);
     }
 
     fn good(name: &str) -> (Shop, String) {
@@ -127,7 +127,7 @@ fn the_toolchain_the_manifest_names_is_put_in_place_once() {
 #[test]
 fn what_is_not_the_named_toolchain_or_does_not_run_leaves_nothing() {
     let (shop, good) = Shop::good("prebuilt-refused");
-    let unnamed = "os/manifest.toml names no published toolchain";
+    let unnamed = "workspace.toml names no published toolchain";
     let short = &good[1..];
     for (release, sum) in [
         ("bootstrap-1", short),
@@ -138,8 +138,7 @@ fn what_is_not_the_named_toolchain_or_does_not_run_leaves_nothing() {
         shop.pin(release, sum);
         shop.refused(unnamed);
     }
-    let elsewhere = format!("[repos.idl]\ntoolchain = \"bootstrap-1\"\ntoolchain_sha256 = \"{good}\"\n");
-    shop.b.write("ws/os/manifest.toml", &elsewhere);
+    shop.b.lists("", &["idl"]);
     shop.refused(unnamed);
     assert_eq!(shop.urls(), "");
     shop.pin("bootstrap-1", &good);
@@ -147,7 +146,7 @@ fn what_is_not_the_named_toolchain_or_does_not_run_leaves_nothing() {
     shop.refused("cannot download bootstrap-1");
     shop.b.write("other", "something else\n");
     let other = shop.serve("other");
-    shop.refused("bootstrap-1 is not what os/manifest.toml names");
+    shop.refused("bootstrap-1 is not what workspace.toml names");
     shop.pin("bootstrap-1", &other);
     let ran = shop.run();
     let last = ran.out.lines().find(|l| l.starts_with("ERROR"));

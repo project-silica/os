@@ -1,5 +1,5 @@
 use crate::workshop::{Workshop, setting};
-use crate::{Done, Stop, stop};
+use devtools::{Done, Stop, stop};
 use std::env;
 use std::fs;
 use std::io::{Read, pipe};

@@ -1,8 +1,9 @@
-use crate::files::{entries, name};
 use crate::qemu::dying;
 use crate::runs::Run;
+use crate::shell;
 use crate::workshop::Workshop;
-use crate::{Stop, shell};
+use devtools::Stop;
+use devtools::files::{entries, name};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/archbound.XXXX") || exit 2
 trap 'rm -rf "$FX"' EXIT
@@ -12,25 +13,14 @@ OS=$WS/os
 mkdir -p "$OS/tools/tests" "$WS/spec" \
   "$WS/kernel/kernel-core/src" "$WS/kernel/formats/src" \
   "$WS/system/drivers/framework/src" "$WS/system/services/foo/src"
-echo x >"$WS/bootstrap.pins"
+
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/dev" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
-mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
-install -D "$SRC/../host-tools/src/rules.rs" "$OS/host-tools/src/rules.rs"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
-cat >"$OS/manifest.toml" <<'EOF'
-[repos.kernel]
-url = "fake"
-milestone = 0
-commit = "0000000"
-
-[repos.system]
-url = "fake"
-milestone = 0
-commit = "0000000"
-EOF
+fake_workspace "$WS" kernel system os
 cat >"$WS/kernel/kernel-core/src/lib.rs" <<'EOF'
 pub fn portable() -> u64 { 1 }
 EOF
