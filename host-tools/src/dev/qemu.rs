@@ -38,6 +38,21 @@ fn rule(text: &str) -> Rule {
     }
 }
 
+fn alone(a: &mut Asked, flag: &str) -> bool {
+    match flag {
+        "--qmp" => a.qmp = true,
+        "--el2" => a.el2 = true,
+        "--plic" => a.plic = true,
+        "--no-iommu" => a.iommu = None,
+        "--memfd-share" => a.shared = true,
+        "--no-exit-device" => a.no_exit_device = true,
+        "--reboot" => a.reboot = true,
+        "--no-rng" => a.no_rng = true,
+        _ => return false,
+    }
+    true
+}
+
 fn options(args: &[String], here: &Path) -> Result<Asked, Stop> {
     let mut a = Asked {
         arch: "amd64".into(),
@@ -53,24 +68,15 @@ fn options(args: &[String], here: &Path) -> Result<Asked, Stop> {
     let (mut image, mut numbers) = (None, BTreeMap::new());
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        match flag.as_str() {
-            "--qmp" => a.qmp = true,
-            "--el2" => a.el2 = true,
-            "--plic" => a.plic = true,
-            "--no-iommu" => a.iommu = None,
-            "--memfd-share" => a.shared = true,
-            "--no-exit-device" => a.no_exit_device = true,
-            "--reboot" => a.reboot = true,
-            "--no-rng" => a.no_rng = true,
-            _ => {
-                let value = args.next().map(String::as_str);
-                let Some(known) = with_value(&mut a, flag, value, here, &mut image, &mut numbers)? else {
-                    return stop(format!("unknown argument {flag}"));
-                };
-                if !known {
-                    return stop(format!("{flag} needs a value"));
-                }
-            }
+        if alone(&mut a, flag) {
+            continue;
+        }
+        let value = args.next().map(String::as_str);
+        let Some(known) = with_value(&mut a, flag, value, here, &mut image, &mut numbers)? else {
+            return stop(format!("unknown argument {flag}"));
+        };
+        if !known {
+            return stop(format!("{flag} needs a value"));
         }
     }
     let Some(image) = image else {
@@ -173,6 +179,15 @@ fn with_value(
         _ => return Ok(None),
     }
     Ok(Some(value.is_some()))
+}
+
+pub fn takes(option: &str) -> Option<bool> {
+    let (mut a, flag) = (Asked::default(), format!("--{option}"));
+    if alone(&mut a, &flag) {
+        return Some(false);
+    }
+    let known = with_value(&mut a, &flag, None, Path::new(""), &mut None, &mut BTreeMap::new());
+    (!matches!(known, Ok(None))).then_some(true)
 }
 
 fn told<T>(what: &str, path: &Path, done: std::io::Result<T>) -> Result<T, Stop> {

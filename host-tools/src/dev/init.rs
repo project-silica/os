@@ -188,7 +188,11 @@ fn machines(look: &mut Look) {
     }
 }
 
-fn kvm() -> bool {
+pub fn installs(program: &str) -> bool {
+    PROGRAMS.contains(&program) || DISK_PROGRAMS.iter().any(|(name, _)| *name == program)
+}
+
+pub fn kvm() -> bool {
     let device = Path::new("/dev/kvm");
     !set("SILICA_NO_KVM")
         && fs::metadata(device).is_ok_and(|m| m.file_type().is_char_device())

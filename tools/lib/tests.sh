@@ -608,150 +608,6 @@ run_hotplug_cycle() {
 run_hotplug_nvme_4k() { run_hotplug "$1" "$2" nvme_4k; }
 run_hotplug_nvme_namespaces() { run_hotplug "$1" "$2" nvme_namespaces; }
 
-run_partitions() {
-  local arch=$1 suite=$2 log img serial rc text name
-  log=$(logfile "$suite" build.partitions)
-  img=$(build_system_image "$arch" "$log" "checks=partitions") || { record fail "$suite" partitions "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" partitions)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
-  rc=$?
-  text=$(tr -d '\r\0' <"$serial")
-  for name in listed_whole size offset confined write scopes opens_bounded narrowing_bounded flush_bounded holders_apart windows_kept connections_bounded reclaimed_with_inner device_list; do
-    if grep -qx "TEST partitions.$name PASS" <<<"$text"; then record pass "$suite" "partitions_$name"
-    else record fail "$suite" "partitions_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"; fi
-  done
-}
-
-run_partitions_peers() {
-  local arch=$1 suite=$2 name=partitions_peers log img serial port text
-  log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=partitions partcheck.hold=1") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" "$name")
-  port=$serial.port
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-90}" \
-    --console-port "$port" --port-type '^partcheck: holding [0-9]+ partitions=trace\rrestart-driver 00:01.0\r' \
-    --port-type "^partcheck: heard its partition's driver end=shutdown\r" >"$serial.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial")
-  if ! grep -q '^partcheck: holding [0-9]* partitions' <<<"$text"; then
-    record fail "$suite" "$name" "partcheck did not hold the disk: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-140) (serial: $serial)"
-  elif ! tr -d '\r' <"$port" 2>/dev/null | grep -aq 'accepted by the device'; then
-    record fail "$suite" "$name" "the shell's trace of a partition failed while another program held its share: $(tr -d '\r' <"$port" 2>/dev/null | grep -am1 '^trace' | cut -c1-120) (port: $port)"
-  elif ! grep -q "^partcheck: heard its partition's driver end" <<<"$text"; then
-    record fail "$suite" "$name" "partcheck did not hear its partition's driver end after another program opened the disk (serial: $serial)"
-  else
-    record pass "$suite" "$name"
-  fi
-}
-
-run_partitions_delegator() {
-  local arch=$1 suite=$2 name=partitions_delegator log img serial text
-  log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=partitions partitions.hostile_delegate=1 partcheck.direct=1") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" "$name")
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial")
-  if ! grep -q '^partitions: a hostile delegator holds' <<<"$text"; then
-    record fail "$suite" "$name" "the hostile block server did not run (serial: $serial)"
-  elif grep -qx "TEST partitions.direct PASS" <<<"$text"; then
-    record pass "$suite" "$name"
-  else
-    record fail "$suite" "$name" "$(grep -m1 -aE "^(ERROR|PANIC|partitions: a hostile)" <<<"$text" | cut -c1-160) (serial: $serial)"
-  fi
-}
-
-
-run_partitions_full_table() {
-  local arch=$1 suite=$2 name=partitions_full_table log img serial disk gptdisk text
-  log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=partitions partcheck.partitions=129") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" "$name" "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" "$name")
-  disk=${serial%.log}.gpt128.img
-  "$gptdisk" "$disk" 128 || { record fail "$suite" "$name" "gptdisk failed"; return 1; }
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" >"$serial.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial")
-  if grep -q '^partitions: disk 0x[0-9a-f]*: 128 partitions$' <<<"$text" && grep -qx "TEST partitions.listed_whole PASS" <<<"$text" \
-      && grep -q '^partcheck: 129 partitions listed, in [2-9] parts$' <<<"$text"; then
-    record pass "$suite" "$name"
-  else
-    record fail "$suite" "$name" "not every partition of a full table was listed: $(grep -m1 -aE "^(ERROR|PANIC|partcheck: [0-9])" <<<"$text" | cut -c1-140) (serial: $serial)"
-  fi
-  rm -f "$disk"
-}
-
-run_partitions_backup_gpt() {
-  local arch=$1 suite=$2 name=partitions_backup_gpt log img serial disk gptdisk text
-  log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" "$name" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" "$name" "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" "$name")
-  disk=${serial%.log}.gpt4.img
-  "$gptdisk" "$disk" 4 || { record fail "$suite" "$name" "gptdisk failed"; return 1; }
-  dd if=/dev/zero of="$disk" bs=1 count=4 seek=$((512 + 16)) conv=notrunc status=none || { record fail "$suite" "$name" "cannot damage the disk"; return 1; }
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" --hotplug "$disk" \
-    --on '^devmgr: 00:02\.0 takes devices while the system runs$=device_add virtio-blk-pci,id=hotdisk,bus=hp0,drive=hot,disable-legacy=on,iommu_platform=on' \
-    --device virtio-keyboard-pci,disable-legacy=on,iommu_platform=on --type '^devmgr: 01:00\.0 1af4:1042 class 01\.00\.00 arrived: virtio-blk$=trace\n' \
-    --until '^partitions: disk 0x100: [0-9]+ partitions$' >"$serial.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial")
-  if grep -q '^partitions: disk 0x100: its GPT header.s checksum is wrong; its backup GPT is used$' <<<"$text" \
-      && grep -q '^partitions: disk 0x100: 4 partitions$' <<<"$text"; then
-    record pass "$suite" "$name"
-  else
-    record fail "$suite" "$name" "a disk whose primary GPT is damaged did not list its partitions from the backup: $(grep -m1 -aE "^(ERROR|PANIC|partitions: disk 0x100)" <<<"$text" | cut -c1-140) (serial: $serial)"
-  fi
-  rm -f "$disk"
-}
-
-run_fs() {
-  local arch=$1 suite=$2 log img serial dir disk gptdisk text name last found why=""
-  log=$(logfile "$suite" build.fs)
-  img=$(build_system_image "$arch" "$log" "checks=fs") || { record fail "$suite" fs "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  gptdisk=$(host_tool gptdisk "$log") || { record fail "$suite" fs "gptdisk did not build: $(first_error "$log") (log: $log)"; return 1; }
-  dir=${UNIT_DIR:-$RUN}/fs; rm -rf "$dir"; mkdir -p "$dir"
-  disk=$dir/data.img
-  "$gptdisk" "$disk" data 64 || { record fail "$suite" fs "gptdisk failed"; return 1; }
-  serial=$(logfile "$suite" fs)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
-    --timeout "${SILICA_QEMU_TIMEOUT:-120}" --until '^fscheck: committed 450$' >"$serial.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial")
-  for name in volume files frames listing rename names_confined scopes rename_target_checked badge_unforgeable frames_confined revoked removed_is_gone watch locks mapped restart_under_load; do
-    if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
-    else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
-  done
-  local said=$text
-  [ -z "$(tail -c 1 "$serial")" ] || said=${text%$'\n'*}
-  last=$(sed -n 's/^fscheck: committed \([0-9]*\)$/\1/p' <<<"$said" | tail -n 1)
-  [ "${last:-0}" -ge 450 ] || { record fail "$suite" fs_power_cut "the first boot did not reach the record the power is cut at: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial)"; return 1; }
-
-  if LC_ALL=C grep -qa -e 'what was written is what is read' -e 'file-with-a-name' -e 'fscheck' "$disk"; then
-    record fail "$suite" fs_sealed_at_rest "the data disk holds a file's bytes or a name in the clear ($disk)"
-  else record pass "$suite" fs_sealed_at_rest; fi
-
-  cp "$disk" "$dir/taken.img"
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial.taken" --disk "$dir/taken.img" --vars "$dir/other-vars.fd" --smp 2 \
-    --timeout "${SILICA_QEMU_TIMEOUT:-60}" --until '^fsd: (no volume: the volume|new volume|volume mounted)' >"$serial.taken.qemu" 2>&1
-  if serial_has "$serial.taken" '^fsd: no volume: the volume on the data partition is sealed to another key; it is left as it is$' && cmp -s "$disk" "$dir/taken.img"; then
-    record pass "$suite" fs_sealed_to_machine
-  else
-    record fail "$suite" fs_sealed_to_machine "a machine with another secret did not refuse the volume and leave it alone: $(tr -d '\r' <"$serial.taken" | grep -m1 -aE '^(fsd:|ERROR|PANIC)' | cut -c1-160) (serial: $serial.taken)"
-  fi
-  rm -f "$dir/taken.img"
-
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial.second" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
-    --timeout "${SILICA_QEMU_TIMEOUT:-180}" >"$serial.second.qemu" 2>&1
-  text=$(tr -d '\r\0' <"$serial.second")
-  found=$(sed -n 's/^fscheck: found \([0-9]*\) records$/\1/p' <<<"$text")
-  if [ -n "$found" ] && [ "$found" -gt "$last" ]; then record pass "$suite" fs_power_cut
-  else record fail "$suite" fs_power_cut "records 0 to $last were committed when the power was cut; the next boot found ${found:-none}: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
-  for name in kept_across_boots full_volume; do
-    if grep -qx "TEST fs.$name PASS" <<<"$text"; then record pass "$suite" "fs_$name"
-    else record fail "$suite" "fs_$name" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC)" <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
-  done
-  if grep -qx 'FSCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" fs
-  else record fail "$suite" fs "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
-  rm -f "$disk"
-}
-
 run_hosted() {
   local arch=$1 suite=$2 log img gptdisk dir disk serial text name port qemu i reply=""
   local silica_cc=${SILICA_CC:-${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}/bin/clang}
@@ -1238,7 +1094,6 @@ run_pkg() {
   else record fail "$suite" pkg "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial.second)"; fi
 }
 
-
 run_remote_install() {
   local arch=$1 suite=$2 log img rmt pkgmake gptdisk dir serial port qemu machine why="" out i
   log=$(logfile "$suite" build.remote_install)
@@ -1422,21 +1277,6 @@ run_boot_secret() {
   record pass "$suite" $label
 }
 
-run_partitions_small_transfer() {
-  local arch=$1 suite=$2 name=partitions_small_transfer log img serial
-  log=$(logfile "$suite" "build.$name")
-  img=$(build_system_image "$arch" "$log" "checks=") || { record fail "$suite" "$name" "image build failed: $(first_error "$log")"; return 1; }
-  serial=$(logfile "$suite" "$name")
-  if "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-60}" \
-      --nvme "$img" --nvme-props mdts=1,addr=0x4 --until '^partitions: disk 0x20:' >"$serial.qemu" 2>&1 \
-      && serial_has "$serial" '^nvme: .* blocks of 512 bytes, .*max 16 blocks per request$' \
-      && serial_has "$serial" '^partitions: disk 0x20: 1 partitions$'; then
-    record pass "$suite" "$name"
-  else
-    record fail "$suite" "$name" "the partition on the transfer-limited NVMe namespace was not found (serial: $serial)"
-  fi
-}
-
 run_faults() {
   local arch=$1 suite=$2 log img serial rc text token driver config fault restarts other want name say missing
   local -a faults=(garbage stuck spurious missed reset)
@@ -1508,33 +1348,6 @@ run_faults() {
     done
   done
 }
-
-run_recovery() {
-  local arch=$1 suite=$2 test=recovery${3:+_$3} log img serial rc scratch ram bad driver
-  local -a disk
-  log=$(logfile "$suite" "build.$test")
-  img=$(build_system_image "$arch" "$log" "checks=load") || { record fail "$suite" "$test" "image build failed: $(first_error "$log") (log: $log)"; return 1; }
-  serial=$(logfile "$suite" "$test")
-  scratch=$(dirname "$serial")/$test.scratch.img
-  rm -f "$scratch"
-  ram=$(mktemp -p /dev/shm silica-recovery.XXXXXX) && truncate -s 16M "$ram" || { record fail "$suite" "$test" "cannot create a disk in /dev/shm"; return 1; }
-  disk=(--disk "$ram"); [ "${3:-}" != nvme ] || disk=(--nvme-disk "$ram")
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp 2 --timeout "${SILICA_QEMU_TIMEOUT:-120}" "${disk[@]}" >"$serial.qemu" 2>&1
-  rc=$?
-  mv "$ram" "$scratch" || { rm -f "$ram"; record fail "$suite" "$test" "cannot keep the disk as $scratch"; return 1; }
-  if [ $rc != 0 ] || ! serial_has "$serial" -x 'BLKLOAD OK'; then
-    record fail "$suite" "$test" "$(tr -d '\r' <"$serial" | grep -m1 -aE '^(ERROR|PANIC)' | cut -c1-140) (exit status $rc; serial: $serial)"; return 1
-  fi
-  driver=virtio-blk; [ "${3:-}" != nvme ] || driver=nvme
-  if ! serial_has "$serial" "^devmgr: restarting $driver for "; then
-    record fail "$suite" "$test" "blkload did not restart $driver (serial: $serial)"; return 1
-  fi
-  record pass "$suite" "$test"
-  bad=$(od -An -v -tx8 -w8 -N $((16384 * 512)) "$scratch" | awk '{ w = strtonum("0x" $1); b = int((NR - 1) / 64); i = (NR - 1) % 64; if (w != 4 * 2^40 + b * 65536 + i) { n++; if (n == 1) first = b } } END { if (n) printf "%d words wrong, the first in block %d", n, first }')
-  if [ -z "$bad" ]; then record pass "$suite" "${test}_no_write_lost"
-  else record fail "$suite" "${test}_no_write_lost" "the scratch disk read by the host: $bad ($scratch)"; fi
-}
-run_recovery_nvme() { run_recovery "$1" "$2" nvme; }
 
 run_svcload() {
   local arch=$1 suite=$2 log img serial rc text n want
@@ -1667,7 +1480,6 @@ run_http_quit() {
   elif serial_has "$serial" '^ERROR'; then record fail "$suite" http_quit "$(tr -d '\r' <"$serial" | grep -m1 -a '^ERROR' | cut -c1-140)"
   else record pass "$suite" http_quit; fi
 }
-
 
 remote_restart_evidence() {
   awk '
@@ -2846,7 +2658,6 @@ run_hostile_clients() {
   elif grep -q '^blkcheck: a client broke its ring' <<<"$text"; then record pass "$suite" hostile_no_dma_fault
   else record fail "$suite" hostile_no_dma_fault "the ring was never broken (serial: $serial)"; fi
 }
-
 
 run_unstartable_driver() {
   local arch=$1 suite=$2 log img serial rc text port name=unstartable_driver

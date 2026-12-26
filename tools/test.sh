@@ -5,7 +5,7 @@
 . "$TOOLS/lib/tests.sh" || die "cannot load the guest tests"
 
 unset SILICA_RELEASE
-tier=fast arch_scope="" repo="" smoke="" guests=() only=()
+tier=fast arch_scope="" repo="" smoke="" old="" guests=() only=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --fresh) FRESH=1; shift ;;
     --plan) PLAN=1; shift ;;
     --smoke) smoke=1; shift ;;
+    --old) old=1; shift ;;
     --guest) [ $# -ge 2 ] || die "--guest needs a test name"; guests+=("$2"); shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -61,30 +62,53 @@ evidence_init
 [ "${#guests[@]}" = 0 ] || FRESH=1
 [ "$PLAN" = 1 ] || { patch_config "${TMPDIR:-/tmp}/silica-patch.$$.toml"; PATCH_DONE=1; }
 
-SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg rogue_amd rogue_amd_msi partitions http
-  system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit recovery entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
-  dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
-  recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
-QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart fs "
+SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console rogue_tcg rogue_amd rogue_amd_msi http
+  system unconfined server_unconfined rogue rogue_net dhcp net_config http_quit entropy console_port shutdown shutdown_flush shutdown_flush_owner server_image typeahead nvme ahci net net_mac net_e1000e
+  dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle
+  nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
+KNOWN_SYSTEM_TESTS=("${SYSTEM_TESTS[@]}")
+QUIET_SYSTEM=" net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart "
 SMOKE_TESTS=(system server_image recovery net_recovery rogue hostile_clients)
+declare -A DECLARED_ON=()
+if [ -z "$old" ]; then
+  _declared=$("$TOOLS/guests.sh" --names) || die "the guest tests cannot be read: $(grep -m1 '^ERROR' <<<"$_declared")"
+  while read -r _name _arches; do
+    [ -n "$_name" ] && DECLARED_ON[$_name]=" ${_arches:-amd64} "
+  done <<<"$_declared"
+else
+  [ "${#guests[@]}" -gt 0 ] || die "--old goes with --guest"
+fi
+is_declared() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9_.-]+$ ]] && [ -n "${DECLARED_ON[$1]:-}" ] || return 1
+  [ -z "${2:-}" ] || [[ "${DECLARED_ON[$1]}" == *" $2 "* ]]
+}
 if [ -n "$smoke" ]; then
   [ "$tier" = fast ] || die "--smoke is for the fast tier"
-  SYSTEM_TESTS=("${SMOKE_TESTS[@]}")
+  _small=() DECLARED_TESTS=()
+  if { [ -z "$repo" ] || [ "$repo" = kernel ] || [ "$repo" = os ]; } && [ -d "$(checkout_of kernel)/kernel/arch/amd64" ] && is_declared boot_ok amd64; then
+    DECLARED_TESTS+=(boot_ok)
+  fi
+  for _t in "${SMOKE_TESTS[@]}"; do
+    if is_declared "$_t" amd64; then DECLARED_TESTS+=("$_t")
+    elif [[ " ${SYSTEM_TESTS[*]} " == *[[:space:]]"$_t"[[:space:]]* ]]; then _small+=("$_t")
+    else die "the small set names $_t, and no test has that name"; fi
+  done
+  SYSTEM_TESTS=("${_small[@]}")
 elif [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
   _sdir=$(checkout_of system)
   if git -C "$_sdir" cat-file -e "$SILICA_CHANGED_BASE" 2>/dev/null; then
-    _scoped=() _all=0
+    _scoped=() _all=0 _moved=0
     while IFS= read -r _p; do
       [ -n "$_p" ] || continue
       case "$_p" in
         *.md|LICENSE*) ;;
-        storage/fs/*|storage/fskey/*|checks/fscheck/*|checks/fsbench/*) _scoped+=(fs installed install system_update) ;;
-        storage/partitions/*|checks/partcheck/*) _scoped+=(partitions partitions_peers partitions_full_table partitions_delegator partitions_backup_gpt partitions_small_transfer) ;;
+        storage/fs/*|storage/fskey/*|checks/fscheck/*|checks/fsbench/*) _scoped+=(installed install system_update) ;;
+        storage/partitions/*|checks/partcheck/*) _moved=1 ;;
         storage/volumes/*|storage/volfs/*|storage/interop/*|checks/volcheck/*) _scoped+=(volumes) ;;
         pkgstore/*|storage/pkg/*|checks/pkgcheck/*) _scoped+=(pkg remote_install) ;;
         slots/*) _scoped+=(installed installed_rollback system_update install) ;;
-        drivers/nvme/*|checks/blkload/*) _scoped+=(nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
-        checks/blkcheck/*) _scoped+=(system ahci nvme recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
+        drivers/nvme/*|checks/blkload/*) _scoped+=(nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
+        checks/blkcheck/*) _scoped+=(system ahci nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces) ;;
         drivers/ahci/*) _scoped+=(ahci) ;;
         drivers/tpm2/*|checks/tpmcheck/*) _scoped+=(tpm) ;;
         drivers/e1000e/*) _scoped+=(net_e1000e dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery_e1000e net_unplug_e1000e ntp_e1000e) ;;
@@ -108,15 +132,19 @@ elif [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fa
         *) _all=1; break ;;
       esac
     done < <(git -C "$_sdir" diff --name-only --no-renames "$SILICA_CHANGED_BASE" HEAD)
-    if [ "$_all" = 0 ] && [ "${#_scoped[@]}" -gt 0 ]; then
-      mapfile -t SYSTEM_TESTS < <(printf '%s\n' "${_scoped[@]}" | awk '!seen[$0]++')
+    if [ "$_all" = 0 ] && [ $((${#_scoped[@]} + _moved)) -gt 0 ]; then
+      mapfile -t SYSTEM_TESTS < <(for _t in "${_scoped[@]}"; do [ -n "$_t" ] && ! is_declared "$_t" amd64 && echo "$_t"; done | awk '!seen[$0]++')
       echo "test: impact-scoped PR guests (${#SYSTEM_TESTS[@]}): ${SYSTEM_TESTS[*]}"
     fi
   fi
 fi
+mapfile -t SYSTEM_TESTS < <(for _t in "${SYSTEM_TESTS[@]}"; do [ -z "$_t" ] || is_declared "$_t" amd64 || echo "$_t"; done)
 PHASE=rest
 unit() {
-  local q=$1; shift
+  local q=$1 id=$2 s=${2%%/*} name=${2#*/}
+  is_declared "$name" "${s#*.}" && return 0
+  [ "${s%%.*}" = systest ] && is_declared "systest.$name" "${s#*.}" && return 0
+  shift
   if [ "$q" = quiet ]; then [ "$PHASE" != quiet ] || held "$@"
   else [ "$PHASE" != rest ] || held_bg "$@"; fi
   return 0
@@ -152,7 +180,7 @@ suite_fmt() {
 suite_clippy() {
   local r=$1 s="$1.clippy" log; log=$(logfile "$s" clippy)
   local -a targets=(--all-targets)
-  [ "$r" = system ] && targets=(--lib --tests)
+  [ "$r" = system ] && targets=(--lib --tests --examples)
   if cargo_run "$r" "$log" clippy "${targets[@]}" -- -D warnings; then record pass "$s" clippy
   else record fail "$s" clippy "$({ grep -m1 -E '^error' "$log" || grep -m1 -E '^warning' "$log"; } | cut -c1-140)"; fi
   log=$(logfile "$s" docs)
@@ -833,8 +861,64 @@ guests() {
   fi
 }
 
+declared_guests() {
+  local rc=0
+  local -a args=(--into "$RUN")
+  [ "${#DECLARED_ON[@]}" -gt 0 ] && [ "$SHARD_K" -gt "$SHARD_HOSTS" ] || return 0
+  [ "$FRESH" != 1 ] || args+=(--fresh)
+  [ "$PLAN" != 1 ] || args+=(--plan)
+  [ "$tier" = fast ] || args+=(--nightly)
+  SILICA_SHARD=$((SHARD_K - SHARD_HOSTS))/$((SHARD_N - SHARD_HOSTS)) "$TOOLS/guests.sh" "${args[@]}" "$@" || rc=$?
+  [ "$rc" = 0 ] || record fail guest run "the runner of the declared guest tests ended with status $rc"
+}
+declared_suite() {
+  local a
+  local -a which=(all) on=()
+  in_scope kernel || in_scope os || in_scope system || return 0
+  ! want_axis guests || on+=(--arch amd64)
+  if [ "$arch_scope" = all ] && { [ "$tier" != fast ] || explicit_only; }; then
+    for a in aarch64 riscv64; do ! want_axis "$a" || on+=(--arch "$a"); done
+  fi
+  [ "${#on[@]}" -gt 0 ] || return 0
+  [ -z "$repo" ] || on+=(--repo "$repo")
+  if [ -n "$smoke" ]; then
+    [ "${#DECLARED_TESTS[@]}" -gt 0 ] || return 0
+    which=("${DECLARED_TESTS[@]}")
+  elif [ -n "${SILICA_CHANGED_BASE:-}" ] && [ -n "$repo" ] && [ "$tier" = fast ]; then which=(); fi
+  declared_guests "${on[@]}" "${which[@]+"${which[@]}"}"
+}
+is_amd64_shell_guest() {
+  case "$1" in
+    hosted_aarch64 | toolchain_aarch64 | rogue_smmuv3 | rogue_riscv* | panic_backtrace_secondary) return 1 ;;
+    cpu.armv8_0 | cpu.no_sstc | cpu.no_sv48 | cpu.vectors* | cpu.messages | cpu.plic*) return 1 ;;
+    cpu.* | boot_ok* | error.* | fault_* | panic_backtrace | panic_reset | null_object_faults | panic_screen | stall_named) return 0 ;;
+  esac
+  case " ${KNOWN_SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog " in
+    *" $1 "*) return 0 ;;
+  esac
+  local m="$(checkout_of kernel)/tests/inos-amd64.txt"
+  [ -f "$m" ] && awk -v t="$1" '$1 == t { found = 1; exit } END { exit !found }' "$m"
+}
+
 fn_hashes
 if [ "${#guests[@]}" -gt 0 ]; then
+  named=() arm=()
+  for guest in "${guests[@]}"; do
+    if [ "$guest" = faults ]; then
+      for _t in "${FAULT_DRIVERS[@]}"; do is_declared "faults.$_t" amd64 && named+=("faults.$_t"); done
+    elif { [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; } && is_declared "${guest%_aarch64}" aarch64; then
+      arm+=("${guest%_aarch64}")
+    elif [ "$arch_scope" = all ] && is_declared "$guest"; then
+      named+=("$guest")
+    elif is_declared "$guest" amd64; then
+      named+=("$guest")
+    elif is_declared "$guest" && ! is_amd64_shell_guest "$guest"; then
+      named+=("$guest")
+    fi
+  done
+  [ "$arch_scope" != all ] || [ "${#named[@]}" = 0 ] || named+=(--arch all)
+  [ "${#named[@]}" = 0 ] || declared_guests "${named[@]}"
+  [ "${#arm[@]}" = 0 ] || declared_guests --arch aarch64 "${arm[@]}"
   guest_arches=(amd64)
   if [ "$arch_scope" = all ] && [ -n "$have_aarch64" ]; then guest_arches+=(aarch64); fi
   if [ "$arch_scope" = all ] && [ -n "$have_riscv64" ]; then guest_arches+=(riscv64); fi
@@ -852,7 +936,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
+      case " ${KNOWN_SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [[ $guest == systest* ]]; then
@@ -916,7 +1000,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
         gin "$a"
         unit "$INOS_QUIET" "inos.$a/$guest" "${GIN[@]}" -- inos_on "$a" "inos.$a" "$guest" "$guest" "${INOS_QEMU[@]+"${INOS_QEMU[@]}"}"
       done
-      if [ -z "$found" ] && [ "$PHASE" = rest ]; then record fail inos "$guest" "unknown test for $arch_scope"; fi
+      if [ -z "$found" ] && ! is_declared "$guest" && [ "$PHASE" = rest ]; then record fail inos "$guest" "unknown test for $arch_scope"; fi
     done
   done
   INOS_QEMU=()
@@ -926,6 +1010,7 @@ else
     held "kernel.build.$arch_scope" repo+:kernel "${LIB[@]}" -- suite_builds "" "$arch_scope"
   fi
   PHASE=quiet; guests
+  declared_suite
   PHASE=rest
   if [ "$tier" != fast ] || explicit_only; then
     if in_scope kernel; then

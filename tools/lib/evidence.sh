@@ -45,20 +45,32 @@ tree_now() {
   fi
   plain_hash "$d"
 }
+repo_tree() {
+  local r=$1 d
+  if [ -z "${TREE[$r]+x}" ]; then
+    d=$(checkout_of "$r")
+    if [ -d "$d" ]; then
+      EV_GIT[$r]=0
+      if is_own_git "$d"; then
+        EV_GIT[$r]=1
+        EV_OBJECTS[$r]=$(git -C "$d" rev-parse --path-format=absolute --git-path objects)
+      fi
+      TREE[$r]=$(tree_now "$r")
+    else
+      TREE[$r]=absent
+    fi
+  fi
+  EV_VAL=${TREE[$r]}
+}
 evidence_init() {
-  local r d
+  local r
   [ -n "${RUN:-}" ] || die "evidence_init before new_run"
   mkdir -p "$EVID" "$RUN/objects" || die "cannot create the evidence store $EVID"
   find "$EVID" -type f -mtime +30 -delete 2>/dev/null
   : >>"$RUN/units.tsv"
   for r in $(all_repos); do
-    d=$(checkout_of "$r"); [ -d "$d" ] || continue
-    EV_GIT[$r]=0
-    if is_own_git "$d"; then
-      EV_GIT[$r]=1
-      EV_OBJECTS[$r]=$(git -C "$d" rev-parse --path-format=absolute --git-path objects)
-    fi
-    TREE[$r]=$(tree_now "$r")
+    [ -d "$(checkout_of "$r")" ] || continue
+    repo_tree "$r"
   done
 }
 
@@ -171,7 +183,7 @@ ev_resolve() {
   local t=$1 v r o rest
   if [ -n "${EV_MEMO[$t]+x}" ]; then EV_VAL=${EV_MEMO[$t]}; return; fi
   case "$t" in
-    repo:*) r=${t#repo:}; v=${TREE[$r]:-$(plain_hash "$(checkout_of "$r")")} ;;
+    repo:*) repo_tree "${t#repo:}"; v=$EV_VAL ;;
     repo+:*) r=${t#repo+:}; v=${TREE[$r]:-absent}; for o in $(repo_deps "$r"); do v="$v+${TREE[$o]:-absent}"; done ;;
     crate:*:*) rest=${t#crate:}; v=$(crate_hash "${rest%%:*}" "${rest#*:}") ;;
     path:*:*) rest=${t#path:}; v=$(path_hash "${rest%%:*}" "${rest#*:}") ;;

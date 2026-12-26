@@ -103,6 +103,7 @@ shape() {
     case "$l" in
       RESULT:* | ERROR:*) ;;
       "test: ran "*" checks ("*" s of work), held "*) ;;
+      "test: the longest: "*" s") ;;
       *)
         grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' <<<"$l" ||
           { bad "$1: line is neither a suite summary, ERROR nor RESULT: $l"; continue; }
