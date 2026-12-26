@@ -100,7 +100,7 @@ CLANG_RES="$LLVM_PREFIX/lib/clang/$CLANG_VER"
 build_sysroot() {
   (
     cd "$MLIBC_SRC"
-    CARGO_TARGET_DIR="$WS/target/mlibc-tools" \
+    CARGO_TARGET_DIR="$WS/target/mlibc-tools" SILICA_RUSTC_WRAPPER="$TOOLS/lib/rustc.sh" \
       cargo run --release --offline --manifest-path tools/build-sysroot/Cargo.toml -- "$@"
   )
 }
