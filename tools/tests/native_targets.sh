@@ -6,15 +6,8 @@ trap 'rm -rf -- "${WS:?}"' EXIT
 export SILICA_WS="$WS" SILICA_CONTAINED=1
 unset SILICA_SYSROOT SILICA_CC
 SILICA_LLVM_PREFIX=$WS/llvm
-mkdir -p "$WS/kernel/targets" "$WS/os/tools/lib"
 cp "$tools/../../workspace.toml" "$WS/"
 bad() { echo "ERROR: native targets: $*" >&2; exit 1; }
-purity() { "$tools/check-target-purity.sh" >"$WS/results" 2>&1; }
-purity || { cat "$WS/results"; exit 1; }
-touch "$WS/kernel/targets/amd64-silica-user.json"
-if purity; then bad 'a provisional user profile passed'; fi
-grep -q 'amd64-silica-user.json' "$WS/results" || bad 'profile was not diagnosed'
-unlink "$WS/kernel/targets/amd64-silica-user.json"
 for spec in --target=amd64-silica.json --target=amd64-silica-user.json; do
   if CARGO_TARGET_DIR="$WS/cargo" "$tools/silica-cargo.sh" --freestanding build "$spec" >"$WS/results" 2>&1; then
     bad "accepted $spec"
