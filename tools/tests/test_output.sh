@@ -43,7 +43,9 @@ shape() {
     case "$l" in
       RESULT:*) ;;
       ERROR:*) ;;
+      "SKIP: "*::*": "*) ;;
       "test: ran "*" checks ("*" s of work), held "*) ;;
+      "test: the longest: "*" s") ;;
       *)
         grep -qE '^[A-Za-z0-9_.-]+: pass=[0-9]+ fail=[0-9]+ skipped=[0-9]+$' <<<"$l" ||
           { bad "$1: line is neither a suite summary, ERROR nor RESULT: $l"; continue; }
@@ -113,6 +115,7 @@ for i in $(seq 1 45); do printf '#!/bin/bash\nexit 0\n' >"$T/many_$i.sh"; done
 run --full --repo os
 [ "$RC" = 0 ] && [ "$(nlines)" -le 30 ] || bad "many: exit $RC, $(nlines) lines (want 0 and at most 30)"
 has '^os\.tools: pass=47 fail=0 skipped=0$' || bad "many: summary line wrong: $OUT"
+has '^test: the longest: [^ ,]+ [0-9]+ s(, [^ ,]+ [0-9]+ s){4}$' || bad "many: the five longest checks are not named with their time: $OUT"
 shape many
 for i in 1 2 3; do printf '#!/bin/bash\necho "assertion failed: f%s"\nexit 1\n' "$i" >"$T/many_$i.sh"; done
 run --full --repo os
@@ -157,6 +160,7 @@ run --release --repo os
 echo 'run_named() { record skip "$3" "$2" "not here"; }' >>"$OS/tools/lib/tests.sh"
 run --deep --repo os
 [ "$RC" = 0 ] && has '^RESULT: .* skipped=2 ' || bad "deep: two skipped checks must be counted and allowed: $OUT"
+for t in a b; do has "^SKIP: os\\.tools::tools/tests/pass_$t\\.sh: not here\$" || bad "deep: a skipped check is not named with its reason: $OUT"; done
 run --release --repo os
 [ "$RC" != 0 ] && has '^ERROR: test::release: cannot declare a release with 2 skipped check' || bad "release: a skipped check must refuse it: $OUT"
 
