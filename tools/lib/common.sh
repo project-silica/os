@@ -75,7 +75,6 @@ manifest_get() {
 }
 url_of() { local url; url=$(manifest_get "$1" url); echo "${url:-https://github.com/project-silica/$1}"; }
 nightly() { sed -n 's/^nightly *= *"\([^"]*\)".*/\1/p' "$MANIFEST"; }
-milestone() { if [ -n "${SILICA_MILESTONE:-}" ]; then echo "$SILICA_MILESTONE"; elif [ -f "$WS/MILESTONE" ]; then cat "$WS/MILESTONE"; else echo 0; fi; }
 
 declare -A SRC=() CLONED_AT=()
 while read -r _repo _path; do CLONED_AT[$_repo]=$_path; done < <(

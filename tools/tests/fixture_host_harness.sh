@@ -16,8 +16,7 @@ RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel
 mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel-core/src/lib.rs` | host-harness UB fixture |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/qemu.sh" "$OS/tools/"
 fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
 cp "$SRC/../rust-toolchain.toml" "$OS/"

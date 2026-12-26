@@ -5,50 +5,50 @@
 start=$SECONDS
 export LC_ALL=C
 
-METRICS='ipc_roundtrip ns lower none 0 2
-ctx_switch ns lower none 0 2
-boot_userspace ms lower none 0 2
-timer_overshoot_p99 ns lower none 0 2 40
-ipc_pairs1 ops/s higher none 0 2
-ipc_pairs8 ops/s higher none 0 2
-ipc_scaling x higher min 7 2
-ipc_cross_pairs1 ops/s higher none 0 2
-ipc_cross_pairs4 ops/s higher none 0 2
-ipc_cross_scaling x higher min 3.5 2
-page_fault ns lower none 0 2
-null_syscall ns lower none 0 2
-unmap_shared ns lower none 0 2
-ipc_roundtrip_p99 ns lower none 0 2
-ctx_switch_p99 ns lower none 0 2
-timer_overshoot ns lower none 0 2 25
-insns_null_syscall insns lower none 0 2
-insns_ipc_roundtrip insns lower none 0 2
-insns_ctx_switch insns lower none 0 2
-insns_page_fault insns lower none 0 2
-insns_notify_roundtrip insns lower none 0 2
-blk_read4k_qd1 ns lower none 0 3
-blk_read4k_qd1_p99 ns lower none 0 3
-blk_read4k_qd32 ops/s higher none 0 3
-blk_read4k_qd1_confined ns lower none 0 3
-blk_read4k_qd1_p99_confined ns lower none 0 3
-blk_read4k_qd32_confined ops/s higher none 0 3
-net_rtt ns lower none 0 3
-net_rtt_p99 ns lower none 0 3
-net_tx frames/s higher none 0 3
-net_rtt_confined ns lower none 0 3
-net_rtt_p99_confined ns lower none 0 3
-net_tx_confined frames/s higher none 0 3
-spawn ns lower none 0 3
-spawn_p99 ns lower none 0 3
-sched_latency_p999 ns lower none 0 3 40
-sched_latency_max ns lower none 0 3 40
-http_p50 ns lower none 0 4
-http_p99 ns lower none 0 4
-tcp_cpu_gb ms lower none 0 4
-boot_server ms lower none 0 4
-fs_open_read_close ns lower max 2000 5
-fs_write4k_sync_p99 ns lower none 0 5
-fs_metadata_ops ops/s higher min 400000 5'
+METRICS='ipc_roundtrip ns lower none 0
+ctx_switch ns lower none 0
+boot_userspace ms lower none 0
+timer_overshoot_p99 ns lower none 0 40
+ipc_pairs1 ops/s higher none 0
+ipc_pairs8 ops/s higher none 0
+ipc_scaling x higher min 7
+ipc_cross_pairs1 ops/s higher none 0
+ipc_cross_pairs4 ops/s higher none 0
+ipc_cross_scaling x higher min 3.5
+page_fault ns lower none 0
+null_syscall ns lower none 0
+unmap_shared ns lower none 0
+ipc_roundtrip_p99 ns lower none 0
+ctx_switch_p99 ns lower none 0
+timer_overshoot ns lower none 0 25
+insns_null_syscall insns lower none 0
+insns_ipc_roundtrip insns lower none 0
+insns_ctx_switch insns lower none 0
+insns_page_fault insns lower none 0
+insns_notify_roundtrip insns lower none 0
+blk_read4k_qd1 ns lower none 0
+blk_read4k_qd1_p99 ns lower none 0
+blk_read4k_qd32 ops/s higher none 0
+blk_read4k_qd1_confined ns lower none 0
+blk_read4k_qd1_p99_confined ns lower none 0
+blk_read4k_qd32_confined ops/s higher none 0
+net_rtt ns lower none 0
+net_rtt_p99 ns lower none 0
+net_tx frames/s higher none 0
+net_rtt_confined ns lower none 0
+net_rtt_p99_confined ns lower none 0
+net_tx_confined frames/s higher none 0
+spawn ns lower none 0
+spawn_p99 ns lower none 0
+sched_latency_p999 ns lower none 0 40
+sched_latency_max ns lower none 0 40
+http_p50 ns lower none 0
+http_p99 ns lower none 0
+tcp_cpu_gb ms lower none 0
+boot_server ms lower none 0
+fs_open_read_close ns lower max 2000
+fs_write4k_sync_p99 ns lower none 0
+fs_metadata_ops ops/s higher min 400000'
 
 runs=5 out="" update=0 compare="" sweep="" only="" aa=0 steps=0 now=0
 while [ $# -gt 0 ]; do
@@ -73,7 +73,6 @@ OS=$(checkout_of os)
 RATCHET=$OS/bench/ratchet.tsv
 ROOFLINE=$OS/bench/roofline.tsv
 OPEN=$OS/bench/open.tsv
-ms=$(milestone)
 mkdir -p "$LOGS/bench"
 new_run
 evidence_init
@@ -96,8 +95,8 @@ finish() {
 ok() { echo "bench: $1"; pass=$((pass + 1)); }
 gated() { [ $accel = kvm ] || [ "${1#insns_}" != "$1" ]; }
 enforce() {
-  if [ "$ms" -ge "$2" ] && gated "$1"; then echo "ERROR: bench::$1: $3"; fail=$((fail + 1))
-  else echo "SKIP: bench: $1: $3 (required from M$2 under KVM)"; skipped=$((skipped + 1)); fi
+  if gated "$1"; then echo "ERROR: bench::$1: $2"; fail=$((fail + 1))
+  else echo "SKIP: bench: $1: $2 (required under KVM)"; skipped=$((skipped + 1)); fi
 }
 declare -A missed=()
 miss() {
@@ -525,7 +524,7 @@ if [ -n "$compare$sweep" ]; then
       done
       cmp_rows+=("$(printf '%s\n' "${vals[@]}" | jq -s --arg n "$name" --arg u "$unit" --arg b "$better" '{key: $n, value: {unit: $u, better: $b, variants: from_entries}}')")
     done <<<"$METRICS"
-    printf '%s\n' "${cmp_rows[@]+"${cmp_rows[@]}"}" | jq -s --argjson ms "$ms" --arg accel "$accel" --argjson runs "$runs" '{schema: 2, mode: "compare", milestone: $ms, accel: $accel, runs: $runs, metrics: from_entries}' >"$out" 2>/dev/null ||
+    printf '%s\n' "${cmp_rows[@]+"${cmp_rows[@]}"}" | jq -s --arg accel "$accel" --argjson runs "$runs" '{schema: 2, mode: "compare", accel: $accel, runs: $runs, metrics: from_entries}' >"$out" 2>/dev/null ||
       echo "ERROR: bench: cannot write $out"
     echo "bench: results in $out"
   fi
@@ -542,7 +541,6 @@ host=${host:-unknown}
 [ "$tuned" = yes ] && [ "${SILICA_BENCH_SHIELD:-0}" = 1 ] && host=$host+shielded
 
 open_row() { [ -f "$OPEN" ] && awk -F'\t' -v m="$1" -v k="$2" '$1 == m && $2 == k { print $3, $4; exit }' "$OPEN"; }
-declaring() { [ -n "${SILICA_MILESTONE:-}" ] && [ "$ms" -ge "$1" ]; }
 declare -A open_now=() judged=()
 opened() {
   echo "OPEN: bench: $1: $5 (open gap, bench/open.tsv: recorded at $(fmt "$4"))"
@@ -551,10 +549,10 @@ opened() {
 
 openlist="" results=() newratchet=$RUN/ratchet.tsv
 : >"$newratchet"
-while read -r name unit better gate limit from repeat; do
+while read -r name unit better gate limit repeat; do
   wanted "$name" || { ratchet_row "$name" >>"$newratchet"; continue; }
   read -r o omad <<<"$(stat silica "$name")"
-  if [ -z "${o:-}" ]; then ratchet_row "$name" >>"$newratchet"; enforce "$name" "$from" "Silica reported no value"; continue; fi
+  if [ -z "${o:-}" ]; then ratchet_row "$name" >>"$newratchet"; enforce "$name" "Silica reported no value"; continue; fi
   judged[$name]=1
   desc="silica $(fmt "$o") $unit (noise $(fmt "$omad"))"
   hw_floor=$(roofline_floor "$name")
@@ -582,9 +580,9 @@ while read -r name unit better gate limit from repeat; do
   regressed() {
     local obound ohost
     read -r obound ohost <<<"$(open_row "$name" ratchet)"
-    if [ -n "${obound:-}" ] && { [ "$ohost" = - ] || [ "$ohost" = "$host" ]; } && ! declaring "$from" && gated "$name" && ! worse_than "$1" "$obound" "$(floor "$3" "$obound")" "$4"; then
+    if [ -n "${obound:-}" ] && { [ "$ohost" = - ] || [ "$ohost" = "$host" ]; } && [ -z "${SILICA_RELEASE:-}" ] && gated "$name" && ! worse_than "$1" "$obound" "$(floor "$3" "$obound")" "$4"; then
       opened "$name" ratchet "$1" "$obound" "$5"
-    else miss "$name" "$5${obound:+ (an open gap recorded at $(fmt "$obound"): now worse, on another host, or a milestone is being declared)}"; fi
+    else miss "$name" "$5${obound:+ (an open gap recorded at $(fmt "$obound"): now worse, on another host, or a release is being declared)}"; fi
   }
   keep=${rbest:-$o} keep_host=${rhost:-$mhost}
   ratchet_skipped=0
@@ -597,7 +595,7 @@ while read -r name unit better gate limit from repeat; do
     fi
   elif [ -n "$rbest" ] && [ "$gate" = none ]; then
     ratchet_skipped=1
-    if [ -n "${SILICA_MILESTONE:-}" ]; then
+    if [ -n "${SILICA_RELEASE:-}" ]; then
       [ $good = 0 ] || miss "$name" "$desc; ratchet host mismatch ($rhost != $host)"
       good=0
     else
@@ -637,8 +635,8 @@ if [ -z "$out" ]; then
   if [ -n "$only" ]; then out=$LOGS/bench/results.${RUN##*.}.json
   else out=$LOGS/bench/results.json; fi
 fi
-printf '%s\n' "${results[@]+"${results[@]}"}" | jq -s --argjson ms "$ms" --arg accel "$accel" --argjson runs "$runs" --arg pin "$pin" --arg tuned "$tuned" \
-  --arg held "${note# }" '{schema: 3, milestone: $ms, accel: $accel, runs: $runs, host_cpus: $pin, host_tuned: $tuned, not_measured_again: $held, metrics: from_entries}' >"$out" 2>/dev/null ||
+printf '%s\n' "${results[@]+"${results[@]}"}" | jq -s --arg accel "$accel" --argjson runs "$runs" --arg pin "$pin" --arg tuned "$tuned" \
+  --arg held "${note# }" '{schema: 3, accel: $accel, runs: $runs, host_cpus: $pin, host_tuned: $tuned, not_measured_again: $held, metrics: from_entries}' >"$out" 2>/dev/null ||
   echo "ERROR: bench: cannot write $out"
 echo "bench: results in $out"
 [ "$fail" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ] && rm -rf "$RUN"

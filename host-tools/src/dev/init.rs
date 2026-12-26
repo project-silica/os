@@ -50,7 +50,6 @@ const FIRMWARE_RISCV: [&str; 2] = [
 ];
 
 struct Look {
-    milestone: u32,
     good: bool,
 }
 
@@ -58,14 +57,6 @@ impl Look {
     fn need(&mut self, what: &str, fix: &str) {
         println!("ERROR: init: {what} (fix: {fix})");
         self.good = false;
-    }
-
-    fn need_from(&mut self, milestone: u32, what: &str, later: &str, fix: &str) {
-        if self.milestone >= milestone {
-            self.need(what, fix);
-        } else {
-            println!("SKIP: init: {later} (needed from M{milestone}; fix: {fix})");
-        }
     }
 
     fn toolchain(&mut self, name: &str, components: &[&str]) {
@@ -93,10 +84,7 @@ pub fn run(args: &[String]) -> Done {
         return stop(format!("unknown argument: {arg}"));
     }
     let workshop = Workshop::find()?;
-    let mut look = Look {
-        milestone: workshop.milestone()?,
-        good: true,
-    };
+    let mut look = Look { good: true };
     for program in PROGRAMS {
         if !installed(program, &[]) {
             look.need(&format!("{program} is not installed"), &format!("install {program}"));
@@ -181,25 +169,22 @@ fn machines(look: &mut Look) {
         let fix = "install QEMU (qemu-system-x86 and qemu-system-gui)";
         look.need(&format!("{QEMU} is not installed"), fix);
     } else if !said(QEMU, &["-device", "help"]).contains("name \"virtio-gpu-pci\"") {
-        let later = "QEMU virtio-gpu-pci device (qemu-system-gui)";
-        look.need_from(6, "QEMU lacks virtio-gpu-pci", later, "install qemu-system-gui");
+        look.need("QEMU lacks virtio-gpu-pci", "install qemu-system-gui");
     }
     let root = env::var("SILICA_FW_ROOT").unwrap_or_default();
     let firmware = |files: &[&str]| files.iter().any(|f| Path::new(&format!("{root}{f}")).is_file());
     if !firmware(&FIRMWARE) {
         look.need("OVMF firmware for amd64 not found", "install edk2-ovmf");
     }
-    let others: [(u32, &str, &str, &[&str]); 2] = [
-        (2, "aarch64", QEMU_ARM, &FIRMWARE_ARM),
-        (8, "riscv64", QEMU_RISCV, &FIRMWARE_RISCV),
-    ];
-    for (milestone, arch, emulator, files) in others {
-        if !installed(emulator, &[]) || !firmware(files) {
-            let what = format!("{emulator} or its UEFI firmware is missing");
-            let later = format!("{emulator} and edk2-{arch} firmware");
-            let fix = format!("install QEMU {arch} and edk2-{arch}");
-            look.need_from(milestone, &what, &later, &fix);
-        }
+    let lacks = |emulator: &str, files: &[&str]| !installed(emulator, &[]) || !firmware(files);
+    if lacks(QEMU_ARM, &FIRMWARE_ARM) {
+        let what = format!("{QEMU_ARM} or its UEFI firmware is missing");
+        look.need(&what, "install QEMU aarch64 and edk2-aarch64");
+    }
+    if lacks(QEMU_RISCV, &FIRMWARE_RISCV) {
+        println!(
+            "SKIP: init: {QEMU_RISCV} or its UEFI firmware is missing (test.sh --arch all needs it; fix: install QEMU riscv64 and edk2-riscv64)"
+        );
     }
 }
 

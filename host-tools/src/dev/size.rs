@@ -13,7 +13,6 @@ const FAST: &str = ".text.fast";
 const MIB: u64 = 1 << 20;
 
 struct Look {
-    milestone: u32,
     good: bool,
 }
 
@@ -23,12 +22,8 @@ impl Look {
         self.good = false;
     }
 
-    fn missing(&mut self, what: &str, from: u32) {
-        if self.milestone >= from {
-            self.bad(&format!("{what}: artifact missing (required from M{from})"));
-        } else {
-            println!("SKIP: size: {what}: not built yet (required from M{from})");
-        }
+    fn missing(&mut self, what: &str) {
+        self.bad(&format!("{what}: artifact missing"));
     }
 
     fn check(&mut self, what: &str, size: u64, limit: u64, unit: &str) {
@@ -43,7 +38,7 @@ impl Look {
         let places = ["production/kernel.elf", "kernel.elf"].map(|f| artifacts.join(arch).join(f));
         let Some(file) = places.iter().find(|f| f.is_file()) else {
             if arch == "amd64" {
-                self.missing("kernel image (amd64)", 1);
+                self.missing("kernel image (amd64)");
             }
             return;
         };
@@ -56,7 +51,7 @@ impl Look {
         self.check(&format!("kernel data+bss ({arch})"), sum(&parts, &DATA), MIB, " bytes");
         if arch == "amd64" {
             match sum(&parts, &[FAST]) {
-                0 => self.missing("IPC fast path section .text.fast", 2),
+                0 => self.missing("IPC fast path section .text.fast"),
                 fast => {
                     let what = "IPC fast path + context switch + syscall entry";
                     self.check(what, fast, 32 << 10, " bytes");
@@ -74,16 +69,16 @@ impl Look {
         }
     }
 
-    fn file(&mut self, what: &str, file: &Path, limit: u64, from: u32) {
+    fn file(&mut self, what: &str, file: &Path, limit: u64) {
         match fs::metadata(file) {
             Ok(file) if file.is_file() => self.check(what, file.len(), limit, " bytes"),
-            _ => self.missing(what, from),
+            _ => self.missing(what),
         }
     }
 
     fn server_image(&mut self, files: &Path) {
         let Ok(text) = fs::read_to_string(files) else {
-            return self.missing("minimal server image", 4);
+            return self.missing("minimal server image");
         };
         match text.trim().parse() {
             Ok(size) => self.check("minimal server image (its files)", size, 16 * MIB, " bytes"),
@@ -182,28 +177,24 @@ pub fn run(args: &[String]) -> Done {
         return stop(format!("unknown argument: {arg}"));
     }
     let workshop = Workshop::find()?;
-    let mut look = Look {
-        milestone: workshop.milestone()?,
-        good: true,
-    };
+    let mut look = Look { good: true };
     let builds = workshop.root.join("system/Cargo.toml").is_file();
     if builds {
         shell::contain(&workshop, "size", args)?;
     }
     let out = workshop.out()?;
     if builds {
-        let log = out.dir.join("size.server-image.log");
-        let mut build = shell::call(&workshop, "size", "");
-        let built = build
-            .args(["build_server_image", "amd64"])
-            .arg(&log)
-            .stdout(Stdio::null())
-            .status();
-        if !built.is_ok_and(|s| s.success()) {
-            look.bad(&format!(
-                "minimal server image: the build failed (log: {})",
-                log.display()
-            ));
+        for kind in ["server", "desktop"] {
+            let log = out.dir.join(format!("size.{kind}-image.log"));
+            let mut build = shell::call(&workshop, "size", "");
+            let built = build
+                .args([&format!("build_{kind}_image"), "amd64"])
+                .arg(&log)
+                .stdout(Stdio::null())
+                .status();
+            if !built.is_ok_and(|s| s.success()) {
+                look.bad(&format!("{kind} image: the build failed (log: {})", log.display()));
+            }
         }
     }
     let artifacts = workshop.cache(&out, "kernel").join("artifacts");
@@ -212,9 +203,9 @@ pub fn run(args: &[String]) -> Done {
     }
     let images = artifacts.join("amd64");
     let what = "kernel + core servers resident text";
-    look.file(what, &images.join("core-text.bin"), 2 * MIB, 5);
+    look.file(what, &images.join("core-text.bin"), 2 * MIB);
     look.server_image(&images.join("server.img.files"));
-    look.file("desktop image", &images.join("desktop.img"), 128 * MIB, 6);
+    look.file("desktop image", &images.join("desktop.img"), 128 * MIB);
     let kernel = workshop.root.join("kernel");
     if kernel.is_dir() {
         look.source(&kernel);

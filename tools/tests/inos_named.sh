@@ -14,8 +14,7 @@ K=$WS/kernel
 mkdir -p "$FX/bin" "$OS/tools/tests" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
 
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$OS/tools/"
 fake_workspace "$WS" os
 for a in amd64 aarch64 riscv64; do mkdir -p "$K/kernel/arch/$a"; touch "$K/kernel/arch/$a/mod.rs"; done
 
@@ -147,7 +146,6 @@ rm "$FX/short-boot"
 run --fresh --guest boot_ok.smp64.mem256
 [ "$RC" = 0 ] && [ "$(status boot_ok.smp64.mem256)" = pass ] || bad "rejected a complete 64-way boot: $OUT"
 
-echo 2 >"$WS/MILESTONE"
 mkdir -p "$K/tests"
 printf '%s\n' ok_full fail_full >"$K/tests/inos-amd64.txt"
 echo ok_arm >"$K/tests/inos-aarch64.txt"
@@ -183,6 +181,5 @@ grep -q $'pass\tinos.amd64\tok_full' "$RES" || bad "full omitted passing guest"
 grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" && bad "default --full ran aarch64 guest without --arch all"
 run --full --arch all --repo os
 grep -qE $'^(pass|fail)\tinos.aarch64\tok_arm' "$RES" || bad "full --arch all omitted required aarch64 guest"
-echo 0 >"$WS/MILESTONE"
 
 [ "$fails" = 0 ]

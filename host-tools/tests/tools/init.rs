@@ -74,16 +74,11 @@ impl Machine {
         for repo in ["kernel", ".github", "os"] {
             fs::create_dir_all(b.at("ws").join(repo).join(".git")).unwrap();
         }
-        machine.at_milestone(0);
         machine
     }
 
     fn program(&self, name: &str, text: &str) {
         self.0.script(&format!("bin/{name}"), text);
-    }
-
-    fn at_milestone(&self, milestone: u32) {
-        self.0.write("ws/MILESTONE", &format!("{milestone}\n"));
     }
 
     fn remove(&self, file: &str) {
@@ -157,33 +152,26 @@ fn emulation_will_do_unless_kvm_is_required() {
 }
 
 #[test]
-fn what_a_later_milestone_needs_is_only_said_until_then() {
-    let machine = Machine::new("init-later");
-    for (from, arch, emulator, firmware) in [
-        (2, "aarch64", QEMU_ARM, FIRMWARE_ARM),
-        (8, "riscv64", QEMU_RISCV, FIRMWARE_RISCV),
+fn other_architectures_and_the_gpu_are_looked_for() {
+    let machine = Machine::new("init-machines");
+    for (arch, emulator, firmware) in [
+        ("aarch64", QEMU_ARM, FIRMWARE_ARM),
+        ("riscv64", QEMU_RISCV, FIRMWARE_RISCV),
     ] {
-        let fix = format!("install QEMU {arch} and edk2-{arch}");
-        let later = format!("SKIP: init: {emulator} and edk2-{arch} firmware (needed from M{from}; fix: {fix})");
-        let now = format!("{emulator} or its UEFI firmware is missing (fix: {fix})");
+        let fix = format!("fix: install QEMU {arch} and edk2-{arch}");
+        let what = format!("{emulator} or its UEFI firmware is missing");
+        let is_said = || match arch {
+            "aarch64" => machine.wrong(&format!("{what} ({fix})")),
+            _ => machine.skips(&format!("SKIP: init: {what} (test.sh --arch all needs it; {fix})")),
+        };
         machine.remove(firmware);
-        machine.at_milestone(from - 1);
-        machine.skips(&later);
-        machine.at_milestone(from);
-        machine.wrong(&now);
+        is_said();
         machine.0.write(firmware, "");
         machine.remove(&format!("bin/{emulator}"));
-        machine.wrong(&now);
-        machine.at_milestone(0);
-        machine.skips(&later);
+        is_said();
         machine.program(emulator, "");
     }
     machine.program(QEMU, "exit 0\n");
-    machine.at_milestone(5);
-    machine.skips(
-        "SKIP: init: QEMU virtio-gpu-pci device (qemu-system-gui) (needed from M6; fix: install qemu-system-gui)",
-    );
-    machine.at_milestone(6);
     machine.wrong("QEMU lacks virtio-gpu-pci (fix: install qemu-system-gui)");
 }
 
