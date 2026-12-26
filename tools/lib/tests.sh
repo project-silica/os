@@ -922,7 +922,7 @@ EOF
     "$tsrc/libplugin.cpp" -o "$dir/libplugin.so" >>"$log" 2>&1 || b_ok=0
   "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
     "$tsrc/libdirplugin.c" -o "$dir/libdirplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -pie \
     "$tsrc/test_cxx20.cpp" -o "$dir/test-cxx-dyn" >>"$log" 2>&1 || b_ok=0
   "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
     "$tsrc/test_c11.c" -o "$dir/test-c-static-pie" >>"$log" 2>&1 || b_ok=0
