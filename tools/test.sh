@@ -753,6 +753,8 @@ system_test() {
     toolchain) host+=("file:$WS/mlibc/tests/silica" "file:$WS/llvm-project/silica/cmake" env:SILICA_CXX repo+:idl
                      path:os:host-tools/src/pkgmake.rs path:os:host-tools/src/sdk.rs) ;;
     gpu_e2e|gpu_software) host+=("file:$WS/target/gpu-dist") ;;
+    native_sdk) host+=("file:$WS/target/native-sdk/$a" "file:$WS/rust/src/tools/cargo" "file:$WS/mlibc/crates/libc"
+                      "file:$WS/toolchain/src/bin/cargosource.rs" path:os:crates path:os:tools/silica-cargo.sh) ;;
   esac
   case "$t" in
     faults.*) unit any "system.$a/$t" "${GIN[@]}" -- run_faults "$a" "system.$a" "${t#faults.}" ;;
@@ -792,6 +794,7 @@ guests() {
         system_test watchdog
         system_test idle
         system_test http_restart
+        system_test native_sdk
         suite_systest
       fi
     fi
@@ -805,6 +808,7 @@ guests() {
       system_test rogue_smmuv3 aarch64
       system_test hosted aarch64
       system_test toolchain aarch64
+      system_test native_sdk aarch64
       unit any system.aarch64/wasi "${GIN[@]}" -- run_wasi aarch64 system.aarch64
     fi
     if { in_scope kernel || in_scope os; } && [ -n "$have_aarch64" ]; then
@@ -852,7 +856,7 @@ if [ "${#guests[@]}" -gt 0 ]; then
           esac
         done
       fi
-      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog toolchain_aarch64 hosted_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
+      case " ${SYSTEM_TESTS[*]} desktop_virtio browser_foundations faults systest svcload systest.no_sha systest.no_clmul systest.no_aes http_load http_load_e1000e http_restart idle interop watchdog native_sdk toolchain_aarch64 hosted_aarch64 native_sdk_aarch64 rogue_smmuv3 rogue_riscv rogue_riscv_msi " in
         *" $guest "*)
           if [ "$guest" = faults ]; then for t in "${FAULT_DRIVERS[@]}"; do system_test "faults.$t"; done
           elif [[ $guest == systest* ]]; then
@@ -863,14 +867,14 @@ if [ "${#guests[@]}" -gt 0 ]; then
                 unit any systest.aarch64/systest "${GIN[@]}" -- run_systest aarch64 systest.aarch64
               fi
             fi
-          elif [ "$guest" = hosted_aarch64 ] || [ "$guest" = toolchain_aarch64 ]; then
+          elif [[ $guest == *_aarch64 ]]; then
             system_test "${guest%_aarch64}" aarch64
           elif [ "$guest" = rogue_smmuv3 ]; then system_test "$guest" aarch64
           elif [[ $guest == rogue_riscv* ]]; then system_test "$guest" riscv64
           else
             system_test "$guest"
             if [ "$arch_scope" = all ]; then
-              case "$guest" in hosted|toolchain) system_test "$guest" aarch64 ;; esac
+              case "$guest" in hosted|toolchain|native_sdk) system_test "$guest" aarch64 ;; esac
             fi
           fi
           continue ;;
