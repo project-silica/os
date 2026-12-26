@@ -90,7 +90,7 @@ run() {
   : >"$CALLS"
   OUT=$(cd "$FX" && env -i PATH="$FX/bin:${PATH:-/usr/bin:/bin}" HOME="$FX" TMPDIR="$FX" RUSTUP_HOME="$RUSTUP_HOME" \
     SILICA_WS="$WS" FAKE_CALLS="$CALLS" FAKE_FX="$FX" REAL_CARGO="$REAL_CARGO" SILICA_MIRI_RUNNER="$SILICA_MIRI_RUNNER" \
-    SILICA_FRESH=1 bash "$OS/tools/test.sh" "$@" 2>&1)
+    SILICA_FRESH="${FRESH-1}" SILICA_SHARD="${SHARD-}" bash "$OS/tools/test.sh" "$@" 2>&1)
   RC=$?
 }
 nlines() { printf '%s\n' "$OUT" | wc -l; }
@@ -201,5 +201,20 @@ has 'miri|loom' && bad "fast: Miri or loom suites ran in --fast: $OUT"
 called 'miri|--cfg loom' && bad "fast: Miri or loom was invoked in --fast: $(cat "$CALLS")"
 has '^kernel\.host: pass=1 fail=0 skipped=0$' || bad "fast: kernel-core host tests must still run: $OUT"
 shape fast
+
+write_lib
+echo "#[cfg(test)] mod shared { #[test] fn a() {} #[test] fn b() {} #[test] fn c() {} #[test] fn d() {} }" >>"$K/kernel-core/src/lib.rs"
+log=$WS/target/logs/kernel.miri/kernel-core.log
+all=
+for shard in 1/2 2/2; do
+  rm -f "$log"
+  SHARD=$shard FRESH= run --full --only miri --repo kernel
+  [ "$RC" = 0 ] || bad "shard $shard: exit $RC: $OUT"
+  part=$(sed -n "s/^test \\(.*\\) \\.\\.\\. ok\$/\\1/p" "$log" 2>/dev/null)
+  [ "$(grep -c . <<<"$part")" -ge 2 ] || bad "shard $shard: it has no fair share of the five Miri tests: $part"
+  all+=$part$'\n'
+done
+[ "$(sort <<<"$all" | sed "/^\$/d" | tr "\n" " ")" = "shared::a shared::b shared::c shared::d tests::adds " ] ||
+  bad "shards: every Miri test must run once on one of them, and none is held for another: $all"
 
 [ "$fails" = 0 ]
