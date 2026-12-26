@@ -1,4 +1,5 @@
 use crate::files::{entries, name};
+use crate::runs::in_use;
 use crate::workshop::Workshop;
 use crate::{Done, stop};
 use std::collections::HashSet;
@@ -55,7 +56,7 @@ struct Sweep {
     kept: Vec<String>,
 }
 
-fn older(path: &Path, than: u64) -> bool {
+pub fn older(path: &Path, than: u64) -> bool {
     let changed = fs::symlink_metadata(path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::now());
@@ -75,7 +76,7 @@ fn size(path: &Path, counted: &mut HashSet<(u64, u64)>) -> u64 {
     meta.blocks() * 512 + inside
 }
 
-fn open_up(dir: &Path) {
+pub fn open_up(dir: &Path) {
     let Ok(meta) = fs::symlink_metadata(dir) else { return };
     if !meta.is_dir() {
         return;
@@ -118,7 +119,7 @@ pub fn run(args: &[String]) -> Done {
         kept: Vec::new(),
     };
     for run in entries(&out.dir.join("runs")) {
-        if o.all || older(&run, o.runs_minutes * MINUTE) {
+        if (o.all || older(&run, o.runs_minutes * MINUTE)) && !in_use(&run) {
             sweep.remove(&run);
         }
     }

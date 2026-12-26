@@ -1,3 +1,5 @@
+mod boot;
+mod builds;
 mod cargo;
 mod check_deps;
 mod check_docs;
@@ -6,21 +8,28 @@ mod check_target_purity;
 mod ci;
 mod elf;
 mod files;
+mod fuzz;
 mod gc;
 mod git;
 mod golden;
 mod init;
 mod json;
 mod landed;
+mod machine;
+mod monitor;
 mod patched_crates;
 mod pin;
 mod pins;
 mod prebuilt;
+mod profile;
+mod qemu;
 mod repro;
+mod runs;
 mod sdk;
 mod sha256;
 mod shell;
 mod size;
+mod soak;
 mod symbolize;
 mod sync;
 mod workshop;
@@ -50,21 +59,26 @@ fn main() -> ExitCode {
     let name = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
     let done = match name.as_str() {
+        "boot" => boot::boot(&args),
         "check-deps" => check_deps::run(&args),
         "check-docs" => check_docs::run(&args),
         "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "ci" => ci::run(&args),
+        "fuzz" => fuzz::run(&args),
         "gc" => gc::run(&args),
         "golden" => golden::run(&args),
         "init" => init::run(&args),
         "landed" => landed::run(&args),
         "patched-crates" => patched_crates::run(&args),
+        "profile" => profile::profile(&args),
         "pin" => pin::run(&args),
         "prebuilt" => prebuilt::run(&args),
+        "qemu" => qemu::run(&args),
         "repro" => repro::run(&args),
         "sdk" => sdk::run(&args),
         "size" => size::run(&args),
+        "soak" => soak::run(&args),
         "symbolize" => symbolize::run(&args),
         "sync" => sync::run(&args),
         _ => {
