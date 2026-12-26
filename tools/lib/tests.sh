@@ -794,6 +794,7 @@ run_hosted() {
     if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
     else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
   done
+  if text=$(grep -m1 "^ERROR: hostedcheck: " <<<"$text"); then record fail "$suite" hosted "${text#ERROR: } (serial: $serial)"; fi
   rm -rf "$dir"
 }
 
