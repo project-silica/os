@@ -48,8 +48,11 @@ if [ -z "$arch_scope" ]; then
   else arch_scope=amd64; fi
 fi
 start=$(date +%s)
-if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#guests[@]}" = 0 ]; then
-  SHARD_HOST_ONLY=1
+if [ "$tier" = fast ] && [ "${#guests[@]}" = 0 ]; then
+  case "$repo" in
+    system) [ "$SHARD_N" -lt 3 ] || SHARD_HOSTS=1 ;;
+    "") [ "$SHARD_N" -lt 4 ] || SHARD_HOSTS=2 ;;
+  esac
 fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
