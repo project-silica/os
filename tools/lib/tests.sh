@@ -1349,7 +1349,7 @@ host_cargo() {
 }
 
 run_native_sdk() {
-  local arch=$1 suite=$2 limit=900 log img rmt pkgmake gptdisk sdktool dir serial port qemu machine="" name text out i src
+  local arch=$1 suite=$2 limit=900 log img rmt pkgmake gptdisk sdktool dir serial port qemu machine="" failed="" name text out i src
   local sdk=$WS/target/native-sdk/$arch target=$1-projectsilica-silica
   if [ "$arch" != amd64 ]; then limit=10800; fi
   if [ ! -x "$sdk/bin/rustc" ]; then
@@ -1414,8 +1414,9 @@ run_native_sdk() {
     else record fail "$suite" "native_sdk_${name/./_}" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC|error)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
   if grep -qx 'SDKCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" native_sdk
-  else record fail "$suite" native_sdk "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; return 1; fi
-  workbench "$arch" "$suite" "$dir" && rm -rf "$dir"
+  else record fail "$suite" native_sdk "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; failed=1; fi
+  workbench "$arch" "$suite" "$dir" || failed=1
+  [ -z "$failed" ] && rm -rf "$dir"
 }
 
 workbench() {
