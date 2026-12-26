@@ -70,8 +70,7 @@ impl Machine {
         b.write(FIRMWARE, "");
         b.write(FIRMWARE_ARM, "");
         b.write(FIRMWARE_RISCV, "");
-        let manifest = format!("nightly = \"{NIGHTLY}\"\n\n[repos.kernel]\n\n[repos.\".github\"]\n");
-        b.write("ws/os/manifest.toml", &manifest);
+        b.lists(&format!("nightly = \"{NIGHTLY}\"\n"), &["kernel", ".github", "os"]);
         for repo in ["kernel", ".github", "os"] {
             fs::create_dir_all(b.at("ws").join(repo).join(".git")).unwrap();
         }

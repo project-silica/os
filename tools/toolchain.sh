@@ -176,8 +176,6 @@ lld = false
 optimize = true
 debug = false
 debuginfo-level = 0
-# Its libraries name no directory of the machine that built them: the same
-# sources give the same bytes wherever they are.
 remap-debuginfo = true
 incremental = true
 backtrace = false
@@ -196,8 +194,6 @@ ar = "$LLVM_PREFIX/bin/llvm-ar"
 ranlib = "$LLVM_PREFIX/bin/llvm-ranlib"
 
 $(for a in amd64 aarch64 riscv64; do
-  # The kernel's core. Its memory routines are Rust; the bootstrap asks for a
-  # C compiler of every target all the same.
   printf '[target.%s]\ncc = "%s"\nar = "%s"\nranlib = "%s"\n\n' "$(kernel_target "$a")" \
     "$LLVM_PREFIX/bin/clang" "$LLVM_PREFIX/bin/llvm-ar" "$LLVM_PREFIX/bin/llvm-ranlib"
 done)

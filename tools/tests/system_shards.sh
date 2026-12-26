@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+SRC=$src
+. "$SRC/lib/fixture.sh"
 fx=$(mktemp -d "${SILICA_RUN:-${TMPDIR:-/tmp}}/system-shards.XXXXXX")
 trap 'rm -rf "${fx:?}"' EXIT
 ws=$fx/ws
 mkdir -p "$ws/os/tools" "$ws/system/src"
 cp -r "$src/lib" "$src/test.sh" "$src/size.sh" "$ws/os/tools/"
-echo '[repos.system]' >"$ws/os/manifest.toml"
-touch "$ws/bootstrap.pins" "$ws/system/src/lib.rs"
+fake_workspace "$ws" system os
+touch "$ws/system/src/lib.rs"
 printf '[package]\nname="sample"\nversion="0.1.0"\nedition="2021"\n' >"$ws/system/Cargo.toml"
 export SILICA_CONTAINED=1 SILICA_WS=$ws SILICA_EVIDENCE=$fx/evidence
 unset SILICA_CHANGED_BASE
@@ -31,7 +33,7 @@ for i in 2 3 4; do
     { echo "ERROR: expected guest checks alone on shard $i"; exit 1; }
 done
 mkdir "$ws/idl"
-echo "[repos.idl]" >>"$ws/os/manifest.toml"
+fake_workspace "$ws" system os idl
 "$ws/os/tools/test.sh" --repo idl --fast --plan --fresh >"$fx/idl" || { cat "$fx/idl"; exit 1; }
 grep -q "^plan: idl.compat:" "$fx/idl" || { echo "ERROR: the fast tier of idl leaves out its compatibility check"; exit 1; }
 echo "SYSTEM SHARDS: OK"

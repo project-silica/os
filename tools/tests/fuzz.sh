@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/fuzztest.XXXX") || exit 2
 FX=$(cd "$FX" && pwd -P)
@@ -11,11 +12,12 @@ bad() { echo "ERROR: fuzz-test: $1"; fails=$((fails + 1)); }
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel; BIN=$FX/bin; RUNS=$FX/runs.log
 mkdir -p "$BIN" "$OS/tools" "$K" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo x >"$WS/bootstrap.pins"; echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/dev" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
-mkdir -p "$OS/host-tools/src"; cp -r "$SRC/../host-tools/src/dev" "$OS/host-tools/src/"
-printf '[repos.kernel]\nurl = "https://example.invalid/kernel"\nmilestone = 0\ncommit = "x"\n' >"$OS/manifest.toml"
-rustc --edition 2024 -o "$FX/dev" "$OS/host-tools/src/dev/main.rs" || { bad "the tools do not compile"; exit 1; }
+echo 0 >"$WS/MILESTONE"
+cp -r "$SRC/lib" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+fake_dev "$WS"
+fake_workspace "$WS" kernel os
+rustc --edition 2024 --crate-type rlib --crate-name devtools -o "$FX/libdevtools.rlib" "$WS/devtools/src/lib.rs" &&
+  rustc --edition 2024 --extern "devtools=$FX/libdevtools.rlib" -o "$FX/dev" "$OS/host-tools/src/dev/main.rs" || { bad "the tools do not compile"; exit 1; }
 
 cat >"$BIN/rustc" <<'EOS'
 #!/bin/bash
@@ -25,7 +27,7 @@ case "$*" in
   *dev/main.rs*)
     while [ "$1" != -o ]; do shift; done
     printf '#!/bin/bash\n[ "$1" != fuzz ] || exec "$FAKE_FX/dev" "$@"\n' >"$2"; chmod +x "$2" ;;
-  *rules.rs*) while [ "$1" != -o ]; do shift; done; printf '#!/bin/bash\n' >"$2"; chmod +x "$2" ;;
+  *devtools/src/lib.rs*) while [ "$1" != -o ]; do shift; done; : >"$2" ;;
 esac
 EOS
 printf '#!/bin/bash\nexit 0\n' >"$BIN/cargo"

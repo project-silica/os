@@ -1,6 +1,7 @@
-use crate::files::{Scratch, entries, name, put, replace};
+use crate::shell;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, shell, stop};
+use devtools::files::{Scratch, entries, name, put, replace};
+use devtools::{Done, Stop, stop};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
@@ -623,7 +624,7 @@ fn declares(manifest: &str, target: &str) -> bool {
 fn discover(workshop: &Workshop, repos: &[String]) -> Vec<Target> {
     let mut all = Vec::new();
     for repo in repos {
-        let root = workshop.root.join(repo);
+        let root = workshop.at(repo);
         let mut crates = Vec::new();
         fuzz_crates(&root, 1, &mut crates);
         for dir in crates {

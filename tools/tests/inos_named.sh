@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)
+. "$SRC/lib/fixture.sh"
 BASE=${SILICA_RUN:-${TMPDIR:-/tmp}}; mkdir -p "$BASE"
 FX=$(mktemp -d "$BASE/inosnamed.XXXX") || exit 2
 trap 'rm -rf "$FX"' EXIT
@@ -12,10 +13,10 @@ OS=$WS/os
 K=$WS/kernel
 mkdir -p "$FX/bin" "$OS/tools/tests" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo x >"$WS/bootstrap.pins"
+
 echo 0 >"$WS/MILESTONE"
 cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$OS/tools/"
-printf '# fake manifest: no pinned repositories\n' >"$OS/manifest.toml"
+fake_workspace "$WS" os
 for a in amd64 aarch64 riscv64; do mkdir -p "$K/kernel/arch/$a"; touch "$K/kernel/arch/$a/mod.rs"; done
 
 cat >>"$OS/tools/lib/build.sh" <<'EOF'
@@ -26,7 +27,6 @@ build_image_tool() {
   local o; o=$(cache_of os)/fake-silica-image; mkdir -p "$(dirname "$o")"
   cat >"$o" <<'TOOL'
 #!/bin/bash
-# the fake image tool: "<dst>\t<file contents on one line>" per argument
 out=""; : >/dev/null
 while [ $# -gt 0 ]; do
   case "$1" in

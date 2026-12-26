@@ -116,7 +116,7 @@ unit() {
 LIB=(path:os:tools/lib/common.sh path:os:tools/lib/build.sh)
 NATIVE=(path:os:tools/silica-cargo.sh env:SILICA_CC env:SILICA_SYSROOT)
 gin() {
-  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev "host:qemu-$1"
+  GIN=(repo+:kernel crate:os:silica-image "${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev repo:devtools "host:qemu-$1"
        env:SILICA_QEMU_TIMEOUT env:SILICA_FW_TIMEOUT env:SILICA_NO_KVM env:SILICA_REQUIRE_KVM)
   if has_root "$1"; then GIN+=("${NATIVE[@]}" "host:silica-$1"); fi
   [ -z "${2:-}" ] || GIN+=(repo+:system env:SILICA_SYSTEST_TIMEOUT)
@@ -159,43 +159,25 @@ suite_clippy() {
 }
 
 suite_unsafe() {
-  local s=unsafe table="$WS/spec/UNSAFE_MODULES.md" r dir f bad="" n=0
-  [ -f "$table" ] || { record fail "$s" table "no $table"; return; }
-  for r in $(all_repos); do
-    dir=$(checkout_of "$r"); [ -d "$dir" ] || continue
-    local -a allowed=()
-    while IFS= read -r p; do allowed+=("$p"); done < <(awk -F'|' -v r="$r" '{ gsub(/ /, "", $2) } $2 == r { print $3 }' "$table" | grep -o '`[^`]*`' | tr -d '`')
-    while IFS= read -r f; do
-      n=$((n + 1))
-      local rel=${f#"$dir"/} ok=0
-      for p in "${allowed[@]}"; do case "$rel" in "$p"*) ok=1; break ;; esac; done
-      [ $ok = 1 ] || bad="$bad $r/$rel"
-    done < <(grep -rlE --include='*.rs' --exclude-dir=target --exclude-dir=vendor '^[^/]*(unsafe *\{|unsafe impl)' "$dir" 2>/dev/null)
-  done
-  if [ -z "$bad" ]; then record pass "$s" modules
-  else record fail "$s" modules "unsafe code outside spec/UNSAFE_MODULES.md:$bad"; fi
+  local s=unsafe log; log=$(logfile "$s" modules)
+  if SILICA_WS=$WS "$TOOLS/dev" check-unsafe >"$log" 2>&1; then record pass "$s" modules
+  else record fail "$s" modules "$(grep -m3 "^ERROR" "$log" | sed "s/^ERROR: check-unsafe: //" | cut -c1-140 | paste -sd" ")"; fi
 }
 
 own_files() {
   git -C "$1" ls-files --cached --others --exclude-standard 2>/dev/null | grep -vE '(^|/)vendor/'
 }
 suite_rules() {
-  local s=rules log tool rule r dir rc
-  log=$(logfile "$s" build); tool=$(cache_of os)/rules
-  if ! ( mkdir -p "${tool%/*}" && cd "$(checkout_of os)" && rustc --edition 2024 -O -D warnings -o "$tool.$BASHPID" host-tools/src/rules.rs &&
-    mv "$tool.$BASHPID" "$tool" ) >"$log" 2>&1; then
-    record fail "$s" build "$(first_error "$log")"
+  local s=rules log rule found rc=0; log=$(logfile "$s" rules)
+  SILICA_WS=$WS "$TOOLS/dev" rules >"$log" 2>&1 || rc=$?
+  if [ "$rc" != 0 ] && ! grep -qE "^ERROR: rules: (comments|interpreters): " "$log"; then
+    record fail "$s" run "$(tail -n 1 "$log" | cut -c1-140)"
     return
   fi
   for rule in comments interpreters; do
-    log=$(logfile "$s" "$rule"); : >"$log"; rc=0
-    for r in . $(all_repos); do
-      if [ "$r" = . ]; then dir=$WS; else dir=$(checkout_of "$r"); fi
-      [ -d "$dir" ] || continue
-      "$tool" "$rule" "$dir" 2>&1 | sed "s|^|$r/|" >>"$log" || rc=1
-    done
-    if [ $rc = 0 ]; then record pass "$s" "$rule"
-    else record fail "$s" "$rule" "banned, $(wc -l <"$log") in all: $(head -n 3 "$log" | cut -c1-100 | paste -sd' ')"; fi
+    found=$(sed -n "s/^ERROR: rules: $rule: //p" "$log")
+    if [ -z "$found" ]; then record pass "$s" "$rule"
+    else record fail "$s" "$rule" "banned, $(wc -l <<<"$found") in all: $(head -n 3 <<<"$found" | cut -c1-100 | paste -sd" ")"; fi
   done
 }
 
@@ -582,7 +564,7 @@ suite_miri() {
           IFS=$(printf "\t") read -r -a names <<<"$rest"
           "$2" runner "$exe" --exact "${names[@]}" >"$3/b.$bid.out" 2>&1; rc=$?
           case $rc in
-            0|101) ;; # 101: a test failed, and says why
+            0|101) ;;
             *) printf "\nmiri: ended with exit %s in: %s\n" "$rc" "$(grep "^test " "$3/b.$bid.out" | tail -n 1)" >>"$3/b.$bid.out" ;;
           esac
           printf "%s\t%s\n" "$bkey" "$SECONDS" >"$3/b.$bid.time"
@@ -607,7 +589,6 @@ suite_miri() {
           }
           close(f)
         }
-        # A test Miri stopped (undefined behaviour) prints no result: a failure.
         if (!((bid SUBSEP $3) in seen)) printf "test %s ... FAILED\n", $3
       }
     ' "$dir/map" >"$log"
@@ -694,7 +675,7 @@ schedule_fuzz() {
       cpath=${id%%::*}
       if [ "$cpath" = "$r" ]; then cdir=.; fuzz_rel=fuzz
       else cdir=${cpath#"$r"/}; fuzz_rel=$cdir/fuzz; fi
-      fin=("${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev "path:$r:$fuzz_rel" "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT)
+      fin=("${LIB[@]}" path:os:tools/dev path:os:host-tools/src/dev repo:devtools "path:$r:$fuzz_rel" "time:${SILICA_FUZZ_TIME:-600}" env:SILICA_FUZZ_UNIT_TIMEOUT)
       pkg=${pkg_by_dir["$r:$cdir"]:-}
       if [ -n "$pkg" ]; then
         fin+=("crate:$r:$pkg")
@@ -958,19 +939,19 @@ else
   fi
   guests
   if want_axis guests; then
-    if { in_scope idl || in_scope os; } && { manifest_repos | grep -Fx idl >/dev/null || grep -q '^idl ' "$WS/bootstrap.pins"; }; then
-      held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:bootstrap.pins path:os:manifest.toml \
-        path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-protocols.sh idl.compat
+    if { in_scope idl || in_scope os; } && [ -d "$(checkout_of idl)" ]; then
+      held_bg idl.compat crate:idl:silica-idlc path:idl:protocols/silica ws:workspace.toml \
+        path:os:tools/dev path:os:host-tools/src/dev repo:devtools -- run_named os tools/check-protocols.sh idl.compat
     fi
     in=(); for r in $(all_repos); do in+=("repo:$r"); done
-    held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md -- suite_unsafe
+    held_bg unsafe "${in[@]}" ws:spec/UNSAFE_MODULES.md path:os:tools/dev path:os:host-tools/src/dev repo:devtools -- suite_unsafe
     while IFS= read -r f; do in+=("ws:$f"); done < <(git -C "$WS" ls-files --cached --others --exclude-standard | grep -v "/$")
-    held_bg rules "${in[@]}" path:os:host-tools/src/rules.rs -- suite_rules
+    held_bg rules "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev repo:devtools -- suite_rules
     if [ -x "$TOOLS/check-docs.sh" ]; then
-      held_bg docs "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-docs.sh docs
+      held_bg docs "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev repo:devtools -- run_named os tools/check-docs.sh docs
     fi
     if [ -x "$TOOLS/check-target-purity.sh" ]; then
-      held_bg target_purity "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev -- run_named os tools/check-target-purity.sh target_purity
+      held_bg target_purity "${in[@]}" path:os:tools/dev path:os:host-tools/src/dev repo:devtools -- run_named os tools/check-target-purity.sh target_purity
     fi
     if { in_scope kernel || in_scope idl || in_scope system; } && { [ -d "$(checkout_of kernel)/kernel-core/src" ] || [ -f "$(checkout_of system)/Cargo.toml" ]; }; then
       ab_in=()
@@ -993,7 +974,7 @@ else
       done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev ws:spec/SPEC.md "ms:$ms" -- suite_size
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md "ms:$ms" -- suite_size
     fi
   fi
   if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
@@ -1001,7 +982,7 @@ else
   fi
   wait
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev ws:spec/SPEC.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md "ms:$ms" -- suite_size
   fi
   if [ "$tier" = deep ] || explicit_only; then
     want_axis fuzz && schedule_fuzz

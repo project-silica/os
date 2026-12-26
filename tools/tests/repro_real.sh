@@ -5,7 +5,7 @@ find_ws() {
   if [ -n "${SILICA_WS:-}" ]; then (cd "$SILICA_WS" && pwd -P); return; fi
   local d=$SRC_OS
   while [ "$d" != / ]; do
-    if [ -f "$d/bootstrap.pins" ]; then echo "$d"; return; fi
+    if [ -f "$d/workspace.toml" ]; then echo "$d"; return; fi
     d=$(dirname "$d")
   done
   return 1
@@ -29,10 +29,10 @@ copy_repo() {
   (cd "$2" && gx init -q -b main . && gx add -A && gx commit -qm base) >/dev/null 2>&1
 }
 
-W=$FX/ws; mkdir -p "$W"; touch "$W/bootstrap.pins"
+W=$FX/ws; mkdir -p "$W"; cp "$REAL_WS/workspace.toml" "$W/"
 copy_repo "$SRC_OS" "$W/os"
 copy_repo "$SRC_KERNEL" "$W/kernel"
-for r in idl system; do
+for r in idl system devtools; do
   copy_repo "$REAL_WS/$r" "$W/$r" || { echo "ERROR: repro-real: cannot copy the $r checkout"; exit 2; }
 done
 { [ -f "$W/os/tools/repro.sh" ] && [ -f "$W/os/image-builder/src/lib.rs" ] && [ -f "$W/kernel/Cargo.toml" ]; } ||

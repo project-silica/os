@@ -7,6 +7,7 @@ export SILICA_WS="$WS" SILICA_CONTAINED=1
 unset SILICA_SYSROOT SILICA_CC
 SILICA_LLVM_PREFIX=$WS/llvm
 mkdir -p "$WS/kernel/targets" "$WS/os/tools/lib"
+cp "$tools/../../workspace.toml" "$WS/"
 bad() { echo "ERROR: native targets: $*" >&2; exit 1; }
 purity() { "$tools/check-target-purity.sh" >"$WS/results" 2>&1; }
 purity || { cat "$WS/results"; exit 1; }

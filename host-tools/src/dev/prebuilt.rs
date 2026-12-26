@@ -1,6 +1,6 @@
-use crate::files::{Scratch, entries, name};
 use crate::workshop::Workshop;
-use crate::{Done, Stop, stop};
+use devtools::files::{Scratch, entries, name};
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
@@ -36,7 +36,7 @@ fn install(args: &[String]) -> Done {
     let named = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     if release.is_empty() || !release.bytes().all(named) || sum.len() != 64 || !sum.bytes().all(hex) {
-        return stop("os/manifest.toml names no published toolchain");
+        return stop("workspace.toml names no published toolchain");
     }
     let target = workshop.root.join("target");
     let all = target.join("toolchains");
@@ -87,7 +87,7 @@ fn fetch(all: &Path, release: &str, sum: &str, installed: &Path) -> Result<(), S
     let read = Command::new("sha256sum").arg("--").arg(&archive).output();
     let read = read.map_err(|e| format!("cannot run sha256sum: {e}"))?;
     if !read.status.success() || !read.stdout.starts_with(sum.as_bytes()) {
-        return Err(format!("{release} is not what os/manifest.toml names"));
+        return Err(format!("{release} is not what workspace.toml names"));
     }
     fs::create_dir(&image).map_err(|e| format!("cannot create {}: {e}", image.display()))?;
     let mut tar = Command::new("tar");

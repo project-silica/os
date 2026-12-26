@@ -636,6 +636,7 @@ fn launched(s: &Shop, name: &str) -> Child {
     assert!(copied.unwrap().success());
     symlink("dev", s.b.at("ws/os/tools/qemu.sh")).unwrap();
     s.b.write("ws/os/host-tools/src/dev/main.rs", name);
+    s.b.write("ws/devtools/src/lib.rs", "");
     s.b.script(
         "bin/rustc",
         &format!(

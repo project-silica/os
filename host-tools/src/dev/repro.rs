@@ -1,7 +1,8 @@
-use crate::files::{Scratch, walk};
-use crate::sha256;
+use crate::shell;
 use crate::workshop::Workshop;
-use crate::{Done, Stop, shell, stop};
+use devtools::files::{Scratch, walk};
+use devtools::sha256;
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -9,9 +10,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const REPOS: [&str; 4] = ["kernel", "os", "idl", "system"];
 const PLACES: [&str; 2] = ["build-one", "build-two-in-another-directory"];
-const COPIES: &str = "OUTBASE=$1 RUN=$1; for r in kernel os idl system; do SRC[$r]=$1/$r; done; shift;";
 const ONE_RUN_ONLY: [&str; 4] = ["PIECES_ONCE", "PIECES_DIR", "UNIT_DIR", "PATCH_DONE"];
 
 struct Stage {
@@ -50,6 +49,7 @@ const STAGES: [Stage; 4] = [
 
 struct Repro<'a> {
     workshop: &'a Workshop,
+    repos: Vec<&'a str>,
     logs: PathBuf,
     run: Scratch,
     stages: &'a [Stage],
@@ -62,15 +62,19 @@ impl Repro<'_> {
 
     fn build(&self, n: usize, locale: &str) -> Result<(), String> {
         let place = self.run.0.join(PLACES[n - 1]);
-        for repo in REPOS {
-            let from = self.workshop.root.join(repo);
+        for repo in &self.repos {
+            let from = self.workshop.at(repo);
             copy_tree(&from, &place.join(repo)).map_err(|e| format!("build {n}: cannot copy {repo}: {e}"))?;
         }
         let kept = |e| format!("build {n}: cannot keep what it makes: {e}");
         fs::create_dir_all(self.made(n, "")).map_err(kept)?;
+        let copies = format!(
+            "OUTBASE=$1 RUN=$1; for r in {}; do SRC[$r]=$1/$r; done; shift;",
+            self.repos.join(" ")
+        );
         for stage in self.stages {
             let log = self.logs.join(format!("build{n}.{}.log", stage.log));
-            let mut build = shell::call(self.workshop, "repro", COPIES);
+            let mut build = shell::call(self.workshop, "repro", &copies);
             build.arg(&place).args(stage.build).arg(&log);
             build.env("LC_ALL", locale).env("TMPDIR", place.join("tmp"));
             ONE_RUN_ONLY.iter().for_each(|v| {
@@ -172,8 +176,15 @@ pub fn run(args: &[String]) -> Done {
         [first, ..] => return stop(format!("unknown argument {first} (usage: repro.sh [--system])")),
     };
     let workshop = Workshop::find()?;
-    for repo in REPOS {
-        if !workshop.root.join(repo).is_dir() {
+    let needs_os = |repo: &str| workshop.manifest.below(repo).contains("os");
+    let repos: Vec<&str> = workshop
+        .repos
+        .iter()
+        .map(String::as_str)
+        .filter(|r| !needs_os(r))
+        .collect();
+    for repo in &repos {
+        if !workshop.at(repo).is_dir() {
             return stop(format!("no checkout of {repo}"));
         }
     }
@@ -184,6 +195,7 @@ pub fn run(args: &[String]) -> Done {
     fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
     let repro = Repro {
         workshop: &workshop,
+        repos,
         logs,
         run: Scratch::new(&out.dir.join("runs"), "repro")?,
         stages,

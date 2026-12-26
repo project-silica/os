@@ -1,7 +1,8 @@
-use crate::files::{entries, name};
-use crate::git::git;
+use crate::shell;
 use crate::workshop::{Workshop, setting};
-use crate::{Done, Stop, shell, stop};
+use devtools::files::{entries, name};
+use devtools::git::git;
+use devtools::{Done, Stop, stop};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -20,13 +20,9 @@ impl Bench {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("ws/os/tools")).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
-        fs::write(dir.join("ws/bootstrap.pins"), "x\n").unwrap();
-        fs::write(
-            dir.join("ws/os/manifest.toml"),
-            "[repos.idl]\ncommit = \"x\"\n\n[repos.\"kernel\"]\n",
-        )
-        .unwrap();
-        Bench { dir, env: Vec::new() }
+        let b = Bench { dir, env: Vec::new() };
+        b.lists("", &["idl", "kernel", "os"]);
+        b
     }
 
     pub fn at(&self, path: &str) -> PathBuf {
@@ -40,6 +36,13 @@ impl Bench {
     pub fn write(&self, path: &str, text: &str) {
         fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), text).unwrap();
+    }
+
+    pub fn lists(&self, settings: &str, repos: &[&str]) {
+        let none = "0".repeat(40);
+        let entry = |r: &&str| format!("\n[repos.\"{r}\"]\ngroup = \"core\"\ncommit = \"{none}\"\n");
+        let text = settings.to_string() + &repos.iter().map(entry).collect::<String>();
+        self.write("ws/workspace.toml", &text);
     }
 
     pub fn script(&self, path: &str, text: &str) {
@@ -72,6 +75,7 @@ impl Bench {
             .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
             .env("SILICA_TOOLS", self.at("ws/os/tools"))
+            .env("SILICA_WS", self.at("ws"))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(input)
             .output()
@@ -116,12 +120,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim_end().to_string()
-}
-
-pub fn rust_homes() -> Vec<(String, String)> {
-    let home = std::env::var("HOME").unwrap();
-    let place = |key: &str, dir: &str| (key.to_string(), std::env::var(key).unwrap_or(format!("{home}/{dir}")));
-    vec![place("CARGO_HOME", ".cargo"), place("RUSTUP_HOME", ".rustup")]
 }
 
 pub fn sum(bytes: &[u8]) -> String {

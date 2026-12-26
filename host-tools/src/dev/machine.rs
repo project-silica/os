@@ -1,4 +1,4 @@
-use crate::{Stop, stop};
+use devtools::{Stop, stop};
 use std::env;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};

@@ -10,7 +10,7 @@ find_ws() {
   if [ -n "${SILICA_WS:-}" ]; then (cd "$SILICA_WS" && pwd -P); return; fi
   local d=$TOOLS
   while [ "$d" != / ]; do
-    if [ -f "$d/bootstrap.pins" ]; then echo "$d"; return; fi
+    if [ -f "$d/workspace.toml" ]; then echo "$d"; return; fi
     d=$(dirname "$d")
   done
   return 1
@@ -39,7 +39,7 @@ backend_arch() {
   esac
 }
 QEMU_AMD64="qemu-system-$(backend_arch amd64)"
-MANIFEST=$TOOLS/../manifest.toml
+MANIFEST=$WS/workspace.toml
 realdir() { (cd "$1" 2>/dev/null && pwd -P); }
 serial_has() { local text; [ -e "$1" ] || return 1; text=$(tr -d '\r\0' <"$1"); shift; grep -aq "$@" <<<"$text"; }
 
@@ -64,20 +64,24 @@ build_jobs() {
 
 export RUSTC_WRAPPER=
 
-manifest_repos() {
-  sed -n 's/^\[repos\.\("\{0,1\}\)\([^]"]*\)\1\]$/\2/p' "$MANIFEST"
+all_repos() {
+  awk '/^\[repos\./ { name = $0; gsub(/^\[repos\.|"|\]$/, "", name); next }
+    $1 == "group" && $3 == "\"core\"" { print name }' "$MANIFEST"
 }
 manifest_get() {
   awk -v r="$1" -v k="$2" '
     /^\[/ { s = $0; gsub(/^\[repos\.|"|\]$/, "", s); cur = s; next }
     cur == r && $1 == k { v = $0; sub(/^[^=]*= *"?/, "", v); sub(/"? *(#.*)?$/, "", v); print v; exit }' "$MANIFEST"
 }
-all_repos() { manifest_repos; echo os; }
+url_of() { local url; url=$(manifest_get "$1" url); echo "${url:-https://github.com/project-silica/$1}"; }
 nightly() { sed -n 's/^nightly *= *"\([^"]*\)".*/\1/p' "$MANIFEST"; }
 milestone() { if [ -n "${SILICA_MILESTONE:-}" ]; then echo "$SILICA_MILESTONE"; elif [ -f "$WS/MILESTONE" ]; then cat "$WS/MILESTONE"; else echo 0; fi; }
 
-declare -A SRC=()
-checkout_of() { echo "${SRC[$1]:-$WS/$1}"; }
+declare -A SRC=() CLONED_AT=()
+while read -r _repo _path; do CLONED_AT[$_repo]=$_path; done < <(
+  awk '/^\[repos\./ { name = $0; gsub(/^\[repos\.|"|\]$/, "", name) }
+    $1 == "path" { gsub(/"/, "", $3); print name, $3 }' "$MANIFEST")
+checkout_of() { echo "${SRC[$1]:-$WS/${CLONED_AT[$1]:-$1}}"; }
 
 OUTBASE=$WS/target
 if [ ! -w "$OUTBASE" ] && { [ -e "$OUTBASE" ] || [ ! -w "$WS" ]; }; then
@@ -146,8 +150,8 @@ merged_vendor() (
 patch_config() {
   local f=$1 r d url
   : >"$f"
-  for r in $(manifest_repos); do
-    d=$(checkout_of "$r"); url=$(manifest_get "$r" url)
+  for r in $(all_repos); do
+    d=$(checkout_of "$r"); url=$(url_of "$r")
     [ -f "$d/Cargo.toml" ] || continue
     local pk
     pk=$(cd "$d" && cargo metadata --no-deps --format-version 1 --offline 2>/dev/null |

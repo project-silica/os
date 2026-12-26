@@ -11,6 +11,7 @@ fake_build() {
   n=$(grep -c "^$stage " "$FX/calls"); n=$((n + 1))
   echo "$stage $n $(checkout_of kernel) $(checkout_of os) $(cache_of kernel) $LC_ALL ${CARGO_ENV[*]:-none} ${UNIT_DIR:-none}" >>"$FX/calls"
   { cat "$main" "$tool"; ls -A "$(checkout_of kernel)" "$(checkout_of kernel)/kernel/src"; } >>"$FX/seen"
+  ls -A "$(dirname "$(checkout_of kernel)")" >"$FX/beside"
   echo "fake $stage log" >"$log"
   case " ${FAKE_FAIL:-} " in *" $stage:$n "*) printf 'warning: x\nerror: fake %s failure in build %s\nerror: more\n' "$stage" "$n" >"$log"; return 1 ;; esac
   case " ${FAKE_DEAD:-} " in *" $stage:$n "*) printf 'warning: x\nkilled\n' >"$log"; return 1 ;; esac
@@ -59,6 +60,23 @@ impl Shop {
             ("UNIT_DIR".into(), b.path("unit")),
         ];
         b.build_lib(BUILD);
+        let mut listed = fs::read_to_string(b.at("ws/workspace.toml")).unwrap();
+        for (repo, needs) in [
+            ("kernel", ""),
+            ("os", ""),
+            ("idl", ""),
+            ("system", ""),
+            ("below", ""),
+            (".github", "\"os\""),
+        ] {
+            if !listed.contains(&format!("[repos.\"{repo}\"]")) {
+                let none = "0".repeat(40);
+                listed.push_str(&format!(
+                    "\n[repos.\"{repo}\"]\ngroup = \"core\"\ncommit = \"{none}\"\nneeds = [{needs}]\n"
+                ));
+            }
+        }
+        b.write("ws/workspace.toml", &listed);
         for (file, text) in [
             ("kernel/kernel/src/main.rs", "fn main() {}\n"),
             ("kernel/.gitignore", "target/\n"),
@@ -66,10 +84,12 @@ impl Shop {
             ("os/tool.rs", "fn tool() {}\n"),
             ("idl/input", "protocol\n"),
             ("system/input", "service\n"),
+            ("below/input", "a repository os came to need\n"),
+            (".github/input", "one that needs os\n"),
         ] {
             b.write(&format!("ws/{file}"), text);
         }
-        for repo in ["kernel", "os", "idl", "system"] {
+        for repo in ["kernel", "os", "idl", "system", "below", ".github"] {
             let dir = b.at("ws").join(repo);
             git(&dir, &["init", "-q"]);
             git(&dir, &["add", "-A"]);
@@ -389,4 +409,18 @@ fn a_loader_is_built_without_a_time_or_a_path_in_it() {
         let dir = of("ENV CARGO_TARGET_DIR=");
         assert!(dir.len() == 1 && dir[0].ends_with(target), "{mode}: {said}");
     }
+}
+
+#[test]
+fn a_build_has_every_repository_beside_it_that_does_not_need_os() {
+    let shop = Shop::new("repro-beside");
+    let ran = shop.run(&[]);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    let beside = fs::read_to_string(shop.b.at("beside")).unwrap();
+    let has = |repo: &str| beside.lines().any(|l| l == repo);
+    let copied = ["kernel", "os", "idl", "system", "below"]
+        .into_iter()
+        .filter(|r| !has(r));
+    assert_eq!(copied.collect::<Vec<_>>(), [""; 0], "not beside the build: {beside}");
+    assert!(!has(".github"), "{beside}");
 }

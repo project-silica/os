@@ -341,6 +341,8 @@ fn a_workshop_below_a_directory_called_tests_is_no_test() {
     let mut b = Bench::new("size-below-tests");
     b.env.push(("SILICA_WS".into(), b.path("tests/ws")));
     let file = "tests/ws/kernel/kernel/src/main.rs";
+    fs::create_dir_all(b.at("tests/ws")).unwrap();
+    fs::copy(b.at("ws/workspace.toml"), b.at("tests/ws/workspace.toml")).unwrap();
     b.write(file, "extern crate alloc;\n");
     let ran = b.run(&["size"]);
     let want = format!("allocation in kernel source: {} (ceiling 0)\n", b.path(file));

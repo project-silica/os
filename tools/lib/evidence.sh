@@ -70,7 +70,7 @@ repo_deps() {
     for o in $(all_repos); do
       case "$seen" in *" $o "*) continue ;; esac
       [ -d "$(checkout_of "$o")" ] || continue
-      url=$(manifest_get "$o" url)
+      url=$(url_of "$o")
       if grep -rqsE --include=Cargo.toml --exclude-dir=vendor --exclude-dir=target "\"(\.\./)+${o//./\\.}/${url:+|\"$url\"}" "$d" 2>/dev/null; then
         seen="$seen$o "; todo="$todo $o"; todo=${todo# }; out="$out $o"
       fi
@@ -159,7 +159,6 @@ fn_hashes() {
         delete seen; seen[n] = 1; m = 1; todo[1] = n
         while (m > 0) { cur = todo[m--]; for (o in names) if (((cur, o) in calls) && !(o in seen)) { seen[o] = 1; todo[++m] = o } }
         k = 0; for (o in seen) list[++k] = o
-        # A fixed order, so the same closure hashes the same.
         for (i = 2; i <= k; i++) { v = list[i]; for (j = i - 1; j >= 1 && list[j] > v; j--) list[j + 1] = list[j]; list[j + 1] = v }
         f = dir "/" n; for (i = 1; i <= k; i++) printf "%s ()\n%s", list[i], body[list[i]] >f; close(f)
       }
@@ -172,7 +171,7 @@ ev_resolve() {
   local t=$1 v r o rest
   if [ -n "${EV_MEMO[$t]+x}" ]; then EV_VAL=${EV_MEMO[$t]}; return; fi
   case "$t" in
-    repo:*) v=${TREE[${t#repo:}]:-absent} ;;
+    repo:*) r=${t#repo:}; v=${TREE[$r]:-$(plain_hash "$(checkout_of "$r")")} ;;
     repo+:*) r=${t#repo+:}; v=${TREE[$r]:-absent}; for o in $(repo_deps "$r"); do v="$v+${TREE[$o]:-absent}"; done ;;
     crate:*:*) rest=${t#crate:}; v=$(crate_hash "${rest%%:*}" "${rest#*:}") ;;
     path:*:*) rest=${t#path:}; v=$(path_hash "${rest%%:*}" "${rest#*:}") ;;

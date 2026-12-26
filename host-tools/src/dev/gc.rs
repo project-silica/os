@@ -1,7 +1,7 @@
-use crate::files::{entries, name};
 use crate::runs::in_use;
 use crate::workshop::Workshop;
-use crate::{Done, stop};
+use devtools::files::{entries, name};
+use devtools::{Done, stop};
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

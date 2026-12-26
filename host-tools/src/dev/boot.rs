@@ -1,8 +1,10 @@
 use crate::builds::{Builds, machine_key};
-use crate::files::{entries, name};
 use crate::qemu::on_path;
-use crate::workshop::{Out, Workshop};
-use crate::{Done, Stop, runs, sha256, shell, stop};
+use crate::workshop::Workshop;
+use crate::{runs, shell};
+use devtools::files::{entries, name};
+use devtools::workspace::Out;
+use devtools::{Done, Stop, sha256, stop};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
