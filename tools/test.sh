@@ -542,7 +542,7 @@ suite_miri() {
     sed -n 's/^ *Executable \(.*\) (\(.*\))$/\1\t\2/p' "$log.build" | while IFS=$'\t' read -r kind exe; do
       env CARGO_HOME="$c/cargo-home" XDG_CACHE_HOME="$c/xdg" MIRI_SYSROOT="$sys" ${tc:+RUSTUP_TOOLCHAIN="$tc"} \
         "$runner" runner "$exe" --list 2>/dev/null | sed -n 's/: test$//p' | while read -r name; do printf '%s\t%s\t%s\n' "$kind" "$exe" "$name"; done
-    done >"$dir/tests"
+    done | awk -v k="$SHARD_K" -v n="$SHARD_N" 'NR % n == k % n' >"$dir/tests"
     local times; times=$(ev_dir kernel.miri.times)/batches; mkdir -p "$(dirname "$times")"; [ -f "$times" ] || : >"$times"
     awk -F'\t' -v jobs="$jobs" -v map="$dir/map" '
       FILENAME == ARGV[1] { took[$1] = $2; next }
@@ -944,7 +944,7 @@ else
   PHASE=rest
   if [ "$tier" != fast ] || explicit_only; then
     if in_scope kernel; then
-      want_axis miri && held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS -- suite_miri
+      want_axis miri && held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS "shard:$SHARD_K/$SHARD_N" -- suite_miri
       want_axis loom && held_bg kernel.loom repo+:kernel "${LIB[@]}" "ms:$ms" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
     fi
     want_axis tools && in_scope os && suite_tools

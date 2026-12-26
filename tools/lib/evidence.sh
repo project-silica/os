@@ -218,6 +218,7 @@ fi
 in_shard() {
   [ "$SHARD_N" = 1 ] && return 0
   case "$1" in
+    kernel.miri) return 0 ;;
     inos.*/manifest) [ "$SHARD_K" = 1 ] ;;
     inos.*/* | system.*/* | systest.*/* | entry.*/*)
       SHARD_SEEN=$((SHARD_SEEN + 1))
