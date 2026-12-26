@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 const BASE: &str = "SILICA_CHANGED_BASE";
 const EVERY_GUEST: [&str; 4] = ["kernel", "boot-uefi", "silica-image", "silica-host"];
 const EVERY_SYSTEM: [&str; 3] = ["devmgr", "logd", "virtio-blk"];
+const ON_THE_BOARD: &str = "ahci";
 
 pub enum Chosen {
     Every(String),
@@ -58,6 +59,23 @@ pub fn reached<'a>(packages: &'a [Package], test: &Test) -> BTreeSet<&'a Path> {
         open.extend(packages.iter().filter(|p| package.uses.contains(&p.dir)));
     }
     seen
+}
+
+pub fn unnamed(packages: &[Package], test: &Test, serial: &[String]) -> Vec<String> {
+    let reach = reached(packages, test);
+    let started = |line: &String| {
+        let said = line.strip_prefix("devmgr: ")?;
+        let device = said.contains(" class ") || said.starts_with("the TPM at ");
+        device.then(|| said.rsplit(": ").next().unwrap_or(said).to_string())
+    };
+    let drivers: BTreeSet<String> = serial.iter().filter_map(started).collect();
+    let missed = |driver: &String| {
+        let mut of = packages.iter().filter(|p| has(p, driver));
+        driver != ON_THE_BOARD && of.any(|p| !reach.contains(p.dir.as_path()))
+    };
+    let says =
+        |d: String| format!("the driver {d} runs, and a change of it would not choose this test: also_for = [{d:?}]");
+    drivers.into_iter().filter(missed).map(says).collect()
 }
 
 pub fn lost(packages: &[Package]) -> Option<&'static str> {
@@ -113,7 +131,7 @@ pub fn changed(workshop: &Workshop, repo: Option<&str>) -> Result<Vec<PathBuf>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Chosen, EVERY_GUEST, EVERY_SYSTEM, choose, lost, reached};
+    use super::{Chosen, EVERY_GUEST, EVERY_SYSTEM, choose, lost, reached, unnamed};
     use devtools::guests::{Boot, INIT, Package, Service, Test};
     use std::path::{Path, PathBuf};
 
@@ -256,6 +274,27 @@ mod tests {
         tests[1].also_for.push("unused".into());
         let choice = choose(&system(), &tests, &[at("system/unused/src/lib.rs")]);
         assert!(matches!(choice, Chosen::These(names) if names.iter().eq(["net"])));
+    }
+
+    #[test]
+    fn a_driver_that_runs_is_one_that_chooses_the_test() {
+        let serial = [
+            "devmgr: 00:01.0 1af4:1042 class 01.00.00, 3 interrupts: virtio-blk",
+            "devmgr: 00:02.0 1b36:0010 class 01.08.02, 65 interrupts: nvme",
+            "devmgr: 00:1f.2 8086:2922 class 01.06.01, 1 interrupts: ahci",
+            "devmgr: 00:1f.3 8086:2930 class 0c.05.00, 0 interrupts: no driver",
+            "devmgr: restarting nvme for 00:02.0, as asked",
+        ];
+        let serial = serial.map(String::from);
+        let mut all = system();
+        all.push(package("system/ahci", &[], None));
+        let [mut fs, _, nvme] = tests();
+        assert_eq!(unnamed(&all, &nvme, &serial), [""; 0]);
+        let why = "the driver nvme runs, and a change of it would not choose this test: also_for = [\"nvme\"]";
+        assert_eq!(unnamed(&all, &fs, &serial), [why]);
+        fs.also_for.push("nvme".into());
+        assert_eq!(unnamed(&all, &fs, &serial), [""; 0]);
+        assert_eq!(unnamed(&all, &tests()[0], &serial[4..]), [""; 0]);
     }
 
     #[test]

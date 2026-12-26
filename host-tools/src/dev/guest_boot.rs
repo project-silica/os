@@ -1,5 +1,5 @@
 use crate::gc::older;
-use crate::guest_choice::passes;
+use crate::guest_choice::{passes, unnamed};
 use crate::guest_judge::{Heard, judge, misplaced};
 use crate::workshop::Workshop;
 use crate::{qemu, shell};
@@ -330,7 +330,9 @@ impl Place<'_> {
                 .beside
                 .extend(spoken(&symbols).0.iter().map(|l| format!("symbolized: {l}")));
         }
-        Ok(judge(boot, &passes(self.packages, &boot.checks), &heard, held))
+        let mut bad = judge(boot, &passes(self.packages, &boot.checks), &heard, held);
+        bad.extend(unnamed(self.packages, test, &heard.serial));
+        Ok(bad)
     }
 
     pub fn boot(&self, test: &Test, boot: &Boot, part: &str, log: &Path, with: Held) -> Verdict {
