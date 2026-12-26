@@ -5,7 +5,7 @@
 . "$TOOLS/lib/tests.sh" || die "cannot load the guest tests"
 
 unset SILICA_RELEASE
-tier=fast arch_scope="" repo="" guests=() only=()
+tier=fast arch_scope="" repo="" smoke="" guests=() only=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --fresh) FRESH=1; shift ;;
     --plan) PLAN=1; shift ;;
+    --smoke) smoke=1; shift ;;
     --guest) [ $# -ge 2 ] || die "--guest needs a test name"; guests+=("$2"); shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -62,7 +63,11 @@ SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue n
   dhcp_e1000e dhcp_e1000e_slow_start http_e1000e net_recovery net_recovery_e1000e hotplug hotplug_cycle partitions_delegator partitions_backup_gpt partitions_small_transfer
   recovery_nvme nvme_one_vector nvme_4k nvme_namespaces nvme_unservable nvme_admin_missed hostile_clients unstartable_driver entropy_broken_device hotplug_nvme_one_vector hotplug_nvme_4k hotplug_nvme_namespaces fs tpm volumes pkg installed installed_rollback system_update install hosted toolchain wasi xhci hda virtio_gpu virtio_gpu_venus gpu_e2e gpu_software virtio_sound input_pointer desktop udp_dns offline_loopback)
 QUIET_SYSTEM=" recovery recovery_nvme net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart fs "
-if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
+SMOKE_TESTS=(system server_image recovery net_recovery rogue hostile_clients)
+if [ -n "$smoke" ]; then
+  [ "$tier" = fast ] || die "--smoke is for the fast tier"
+  SYSTEM_TESTS=("${SMOKE_TESTS[@]}")
+elif [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast ] && [ "${#guests[@]}" -eq 0 ]; then
   _sdir=$(checkout_of system)
   if git -C "$_sdir" cat-file -e "$SILICA_CHANGED_BASE" 2>/dev/null; then
     _scoped=() _all=0
@@ -99,7 +104,7 @@ if [ -n "${SILICA_CHANGED_BASE:-}" ] && [ "$repo" = system ] && [ "$tier" = fast
         entropy/*|drivers/virtio-rng/*|checks/entropycheck/*) _scoped+=(entropy entropy_broken_device) ;;
         *) _all=1; break ;;
       esac
-    done < <(git -C "$_sdir" diff --name-only "$SILICA_CHANGED_BASE" HEAD)
+    done < <(git -C "$_sdir" diff --name-only --no-renames "$SILICA_CHANGED_BASE" HEAD)
     if [ "$_all" = 0 ] && [ "${#_scoped[@]}" -gt 0 ]; then
       mapfile -t SYSTEM_TESTS < <(printf '%s\n' "${_scoped[@]}" | awk '!seen[$0]++')
       echo "test: impact-scoped PR guests (${#SYSTEM_TESTS[@]}): ${SYSTEM_TESTS[*]}"
