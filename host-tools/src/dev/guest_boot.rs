@@ -181,6 +181,12 @@ impl Place<'_> {
         ];
         let bare = |p: &&Package| p.repo == "kernel" && p.programs.contains(&boot.root);
         let bare = self.packages.iter().any(|p| bare(&p));
+        if bare && settings[..4].iter().chain([&settings[5]]).any(|s| !s.is_empty()) {
+            let root = &boot.root;
+            return Err(format!(
+                "the image of {root} holds nothing beside it: no files, drivers, services, packages or profile"
+            ));
+        }
         let mut call = self.call(if bare { "build_image" } else { "build_system_image" });
         call.args([self.arch.as_ref(), log.as_os_str()])
             .arg(cmdline)

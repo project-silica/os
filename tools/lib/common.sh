@@ -97,7 +97,6 @@ new_run() {
       chmod -R u+rwx "$r" 2>/dev/null; rm -rf "$r"
     done' sh {} + 2>/dev/null
   find "$TMPDIR" -maxdepth 1 -name 'silica-patch.*.toml' -mmin +60 -delete 2>/dev/null || true
-  find /dev/shm -maxdepth 1 -name 'silica-recovery.*' -mmin +60 -delete 2>/dev/null || true
   RUN=$(mktemp -d "$OUTBASE/runs/$TOOL_NAME.$(date +%Y%m%dT%H%M%S).XXXX") || die "cannot create a run under $OUTBASE/runs"
   exec {RUN_HELD}>"$RUN/in-use" && flock "$RUN_HELD" || die "cannot hold $RUN"
   case "$TOOL_NAME" in

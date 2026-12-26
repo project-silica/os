@@ -70,6 +70,8 @@ want "4/5 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 6/7 declared
 want "1/1 --into RUN --fresh --plan --arch amd64 --repo system" "$(SILICA_CHANGED_BASE=$first asked plan 1/1 declared --repo system)"
 want "1/1 --into RUN --fresh --plan partitions" "$(asked plan 1/1 declared --guest partitions --guest unconfined)"
 [ "$(cat "$fx/declared")" = system.amd64/unconfined ] || { echo "ERROR: a test that is named beside a declared one does not run"; exit 1; }
+want "" "$(asked plan 1/1 declared --guest rogue --old)"
+[ "$(cat "$fx/declared")" = system.amd64/rogue ] || { echo "ERROR: --old does not run the test of this driver"; exit 1; }
 plan 1/1 whole
 for i in 1 2 3 4 5 6 7; do plan "$i/7" "whole$i"; done
 LC_ALL=C sort "$fx"/whole[1-7] | diff -u "$fx/whole" -

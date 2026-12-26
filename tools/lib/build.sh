@@ -492,7 +492,8 @@ build_image() {
     extra=("SILICA/CMDLINE.TXT=$(dirname "$out")/CMDLINE.TXT")
   fi
   [ -n "${PIECES_ONCE:-}" ] || { cp "$t" "$(dirname "$out")/silica-image" || return 1; t=$(dirname "$out")/silica-image; }
-  "$t" --out "$out" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" "$lp=$l" "SILICA/KERNEL.ELF=$k" \
+  "$t" --out "$out" --sign "$(boot_seed)" --epoch "${SILICA_BOOT_EPOCH:-0}" ${SYSTEM_IMAGE_ARGS:-} "$lp=$l" "SILICA/KERNEL.ELF=$k" \
     "${root[@]+"${root[@]}"}" "${extra[@]+"${extra[@]}"}" >"$log" 2>&1 || return 1
+  { printf '%s\n' "$l" "$k"; [ ${#root[@]} = 0 ] || printf '%s\n' "${root[1]#root=}"; } >"$out.packed" || return 1
   echo "$out"
 }

@@ -339,9 +339,7 @@ pub fn run(args: &[String]) -> Done {
     if tests.is_empty() {
         return stop("no crate declares a guest test");
     }
-    if !asked.plan {
-        shell::contain(&workshop, "guests", args)?;
-    }
+    shell::contain(&workshop, "guests", args)?;
     forget();
     let start = Instant::now();
     let units = if asked.names.is_empty() {

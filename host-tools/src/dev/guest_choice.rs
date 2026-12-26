@@ -95,7 +95,8 @@ fn since(dir: &Path, base: &str) -> Option<Vec<PathBuf>> {
 
 pub fn ours(workshop: &Workshop) -> impl Iterator<Item = (&Repo, PathBuf)> {
     let ours = |(repo, dir): &(&Repo, PathBuf)| repo.upstream.is_none() && dir.join("Cargo.toml").is_file();
-    workshop.cloned().filter(ours)
+    let real = |(repo, dir): (_, PathBuf)| (repo, dir.canonicalize().unwrap_or(dir));
+    workshop.cloned().filter(ours).map(real)
 }
 
 pub fn changed(workshop: &Workshop, repo: Option<&str>) -> Result<Vec<PathBuf>, String> {

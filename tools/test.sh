@@ -5,7 +5,7 @@
 . "$TOOLS/lib/tests.sh" || die "cannot load the guest tests"
 
 unset SILICA_RELEASE
-tier=fast arch_scope="" repo="" smoke="" guests=() only=()
+tier=fast arch_scope="" repo="" smoke="" old="" guests=() only=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --fresh) FRESH=1; shift ;;
     --plan) PLAN=1; shift ;;
     --smoke) smoke=1; shift ;;
+    --old) old=1; shift ;;
     --guest) [ $# -ge 2 ] || die "--guest needs a test name"; guests+=("$2"); shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
@@ -68,6 +69,7 @@ SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue n
 QUIET_SYSTEM=" net_recovery net_recovery_e1000e remote hotplug_cycle svcload http_load http_load_e1000e http_restart "
 SMOKE_TESTS=(system server_image recovery net_recovery rogue hostile_clients)
 DECLARED=$("$TOOLS/guests.sh" --names) || die "the guest tests cannot be read: $(grep -m1 '^ERROR' <<<"$DECLARED")"
+[ -z "$old" ] || { [ "${#guests[@]}" -gt 0 ] || die "--old goes with --guest"; DECLARED=""; }
 is_declared() { [ -n "$1" ] && grep -qxF -- "$1" <<<"$DECLARED"; }
 if [ -n "$smoke" ]; then
   [ "$tier" = fast ] || die "--smoke is for the fast tier"
