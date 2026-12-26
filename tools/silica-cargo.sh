@@ -55,11 +55,13 @@ esac
 for d in "${inputs[@]}"; do
   [ -d "$d" ] || { echo "error: $d is missing: run os/tools/toolchain.sh" >&2; exit 1; }
 done
-channel=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' "$WS/system/rust-toolchain.toml")
-: "${channel:?missing workspace Cargo version}"
 export RUSTC=$prefix/bin/rustc
 case "${RUSTC_WRAPPER:-}" in */tools/lib/rustc.sh) ;; *) export RUSTC_WRAPPER="" ;; esac
-export SILICA_PATHS="${SILICA_PATHS:-}"$'\n'"$(realpath "$prefix")=/silica/toolchain"$'\n'"$prefix=/silica/toolchain"
+commit=$("$RUSTC" -vV | sed -n 's/^commit-hash: //p')
+for d in "$(realpath "$prefix")" "$prefix"; do
+  SILICA_PATHS=${SILICA_PATHS:-}$'\n'$d=/silica/toolchain$'\n'$d/lib/rustlib/src/rust=/rustc/$commit
+done
+export SILICA_PATHS
 if [ "$kind" = hosted ]; then
   cflags=(--target="$target" --sysroot="$sysroot")
   case "$target" in
@@ -95,8 +97,7 @@ if [ "$(cat "$built/.built-with" 2>/dev/null)" != "$id" ]; then
   echo "$id" >"$built/.built-with"
 fi
 if [ "${args[0]}" = clippy ]; then
-  CARGO=$(rustup which --toolchain "$channel" cargo)
-  export CARGO
+  export CARGO=$prefix/bin/cargo
   exec "$prefix/bin/cargo-clippy" "${args[@]}"
 fi
-exec cargo "+$channel" "${args[@]}"
+exec "$prefix/bin/cargo" "${args[@]}"

@@ -33,5 +33,16 @@ symbols() { strings "$fx/$1/out/probe-x.o" | grep '5probe5place' | sort -u; }
 [ -n "$(symbols a)" ] || bad "no symbol to compare"
 [ "$(symbols a)" != "$(symbols c)" ] || bad "a crate with another feature has the same symbols"
 
+if prefix=$(rustc +silica-native --print sysroot 2>/dev/null) && [ -d "$prefix/lib/rustlib/src/rust" ]; then
+  cat >"$fx/sum.rs" <<'RS'
+#![no_std]
+#[inline(never)]
+pub fn sum(of: &[u8]) -> u8 { of.iter().copied().sum() }
+RS
+  "$prefix/bin/rustc" --crate-type rlib --edition 2024 -C overflow-checks=on -O "$fx/sum.rs" --emit obj -o "$fx/sum.o"
+  names=$(strings "$fx/sum.o" | grep '/library/core/') || bad "no name of the library's in this object: the test shows nothing"
+  ! grep -v '^/rustc/' <<<"$names" || bad "a program names where Rust's sources lie: $names"
+fi
+
 [ "$("$tools/lib/rustc.sh" rustc -vV)" = "$(rustc -vV)" ] || bad "changed the answer to -vV"
 echo 'rustc paths: ok'

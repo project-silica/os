@@ -771,7 +771,7 @@ run_hosted() {
   "$gptdisk" "$disk" data 64 || { record fail "$suite" hosted "gptdisk failed"; return 1; }
   port=$(host_ports 1) || { record fail "$suite" hosted "no free host port below the ephemeral range"; return 1; }
   serial=$(logfile "$suite" hosted)
-  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 \
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --disk "$disk" --vars "$dir/vars.fd" --smp 2 --mem 512 \
     --net "user:$port-7" --nic virtio --timeout "${SILICA_QEMU_TIMEOUT:-180}" --until '^hostedcheck: done$' >"$serial.qemu" 2>&1 &
   qemu=$!
   for i in $(seq 600); do
@@ -790,7 +790,7 @@ run_hosted() {
   text=$(tr -d '\r\0' <"$serial")
   if [ "$reply" = "HELLO FROM THE HOST" ]; then record pass "$suite" hosted_std_net
   else record fail "$suite" hosted_std_net "the host sent a line to port 7 and got back '${reply}': $(grep -m1 -aE "^(ERROR|PANIC|hosted-std: (FAILED|listening))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
-  for name in std c net fault.declined fault.inherited fault.breakpoint; do
+  for name in std c net growth fault.declined fault.inherited fault.breakpoint; do
     if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
     else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
   done
