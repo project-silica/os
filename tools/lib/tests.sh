@@ -794,6 +794,7 @@ run_hosted() {
     if grep -qx "TEST hosted.$name PASS" <<<"$text"; then record pass "$suite" "hosted_$name"
     else record fail "$suite" "hosted_$name" "$(grep -m1 -aE "^(ERROR|PANIC|hosted-$name: (FAILED|it returned))" <<<"$text" | cut -c1-200) (serial: $serial)"; fi
   done
+  if text=$(grep -m1 "^ERROR: hostedcheck: " <<<"$text"); then record fail "$suite" hosted "${text#ERROR: } (serial: $serial)"; fi
   rm -rf "$dir"
 }
 
@@ -921,7 +922,7 @@ EOF
     "$tsrc/libplugin.cpp" -o "$dir/libplugin.so" >>"$log" 2>&1 || b_ok=0
   "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -shared -fPIC \
     "$tsrc/libdirplugin.c" -o "$dir/libdirplugin.so" >>"$log" 2>&1 || b_ok=0
-  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 \
+  "$cxx" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c++20 -O2 -pie \
     "$tsrc/test_cxx20.cpp" -o "$dir/test-cxx-dyn" >>"$log" 2>&1 || b_ok=0
   "$cc" --target="$arch-projectsilica-silica" --sysroot="$sysroot" -std=c11 -O2 -static-pie \
     "$tsrc/test_c11.c" -o "$dir/test-c-static-pie" >>"$log" 2>&1 || b_ok=0
@@ -1317,6 +1318,122 @@ run_remote_install() {
   fi
   if [ -z "$why" ] && ! grep -aqs '^ERROR' "$first" "$first.second"; then record pass "$suite" remote_install; rm -rf "$dir"
   else record fail "$suite" remote_install "${why:-$(grep -ahs -m1 '^ERROR' "$first" "$first.second" | cut -c1-140)} (serial: $first)"; fi
+}
+
+host_sdk_projects() {
+  local tool=$1 sdk=$2 target=$3 root=$4 out=$5 prefix
+  prefix=$(rustc +silica-native --print sysroot) || return 1
+  mkdir -p "$root/work/out" && ln -s "$sdk" "$root/sdk" || return 1
+  ( unset SILICA_ROOT
+    export SILICA_SDK=$root/sdk RUSTC=$prefix/bin/rustc RUSTC_WRAPPER="" CARGO_TARGET_DIR=$root/work/target
+    cd "$root/work/out" && "$tool" new window window && "$tool" sources silica \
+      && (cd window && "$prefix/bin/cargo" build --release --offline) \
+      && (cd silica && "$prefix/bin/cargo" build --release --offline --manifest-path system/Cargo.toml --locked \
+            -p virtio-rng --config "profile.release.strip='symbols'") ) \
+    && cp "$root/work/target/$target/release/"{window,virtio-rng} "$out/"
+}
+
+cargosource() {
+  (cd "$WS/toolchain" && CARGO_TARGET_DIR=$WS/target/cargosource cargo run --quiet --locked --offline --bin cargosource -- "$@")
+}
+
+host_cargo() {
+  local arch=$1 tree=$2 out=$3 prefix llvm sysroot made target=$1-projectsilica-silica cargo=$WS/rust/src/tools/cargo
+  prefix=$(realpath -e "$(rustc +silica-native --print sysroot)") \
+    && llvm=$(realpath -e "${SILICA_LLVM_PREFIX:-$WS/target/llvm-silica}") \
+    && sysroot=$(realpath -e "$WS/target/sysroot-$target") \
+    && "$TOOLS/patched-crates.sh" "$cargo/silica/Cargo.lock" "$tree/crates" \
+    && cargosource gather "$cargo" "$WS/mlibc/crates/libc" "$tree" \
+    && made=$(cargosource build "$tree" "$prefix" "$llvm" "$sysroot" "$target" "$WS/target/cargo-by-host/$arch") \
+    && cp "$made" "$out/cargo"
+}
+
+run_native_sdk() {
+  local arch=$1 suite=$2 limit=900 log img rmt pkgmake gptdisk sdktool dir serial port qemu machine="" failed="" name text out i src
+  local sdk=$WS/target/native-sdk/$arch target=$1-projectsilica-silica
+  if [ "$arch" != amd64 ]; then limit=10800; fi
+  if [ ! -x "$sdk/bin/rustc" ]; then
+    record skip "$suite" native_sdk "no compilers that run on $arch here (run ./tools/native-sdk.sh --arch $arch)"
+    return 0
+  fi
+  log=$(logfile "$suite" build.native_sdk)
+  rmt=$(host_tool silica-remote "$log") && pkgmake=$(host_tool pkgmake "$log") && gptdisk=$(host_tool gptdisk "$log") \
+    || { record fail "$suite" native_sdk "the host's tools did not build: $(first_error "$log") (log: $log)"; return 1; }
+  dir=${UNIT_DIR:-$RUN}/native_sdk; rm -rf "$dir"; mkdir -p "$dir/sdk" "$dir/source/files/"{kernel,built} "$dir/cargo"
+  src=$(checkout_of kernel)
+  local cargo=$WS/rust/src/tools/cargo/silica/tests kernel
+  kernel=$(kernel_target "$arch")
+  local rustc=(rustc +silica-native --target "$target" --edition 2024 -O -Cstrip=debuginfo)
+  head -c 32 /dev/urandom >"$dir/seed"
+  { ln -s "$sdk" "$dir/sdk/files" \
+    && git -C "$src" ls-files -z --cached --others --exclude-standard | tar -C "$src" --null -T - -cf - | tar -C "$dir/source/files/kernel" -xf - \
+    && (cd "$dir/source/files/kernel" && RUSTC_WRAPPER="" CARGO_TARGET_DIR=$dir/kernel "$TOOLS/silica-cargo.sh" --kernel \
+         build --release --locked --offline -p kernel --target "$kernel" --config "profile.release.strip='symbols'") \
+    && cp "$dir/kernel/$kernel/release/kernel" "$dir/source/files/built/kernel" \
+    && sdktool=$(host_tool silica-sdk "$log.sdk") \
+    && host_sdk_projects "$sdktool" "$sdk" "$target" "$dir/root" "$dir/source/files/built" \
+    && host_cargo "$arch" "$dir/cargo/files" "$dir/source/files/built" \
+    && "$pkgmake" keys "$dir/seed" "$dir/pkg.keys" \
+    && "$pkgmake" bundle "$dir/seed" silica-sdk "$sdk" "$dir/sdk/manifest" "$dir/sdk/sig" \
+    && "$pkgmake" bundle "$dir/seed" kernel-source "$dir/source/files" "$dir/source/manifest" "$dir/source/sig" \
+    && "$pkgmake" bundle "$dir/seed" cargo-source "$dir/cargo/files" "$dir/cargo/manifest" "$dir/cargo/sig" \
+    && "${rustc[@]}" "$(checkout_of system)/hosted/programs/hosted-sdk/main.rs" -o "$dir/hosted-sdk.elf" \
+    && "${rustc[@]}" "$cargo/hostile.rs" -o "$dir/hostile.elf" \
+    && HOSTILE_ELF=$dir/hostile.elf "${rustc[@]}" "$cargo/check.rs" -o "$dir/cargo-check.elf" \
+    && out=$("$rmt" keygen "$dir/packager.key") && echo "$out packager observe+packages" >"$dir/owners" \
+    && "$gptdisk" "$dir/data.img" data 4096; } >>"$log" 2>&1 \
+    || { record fail "$suite" native_sdk "the bundles or the program were not made: $(first_error "$log") (log: $log)"; return 1; }
+  img=$(SYSTEM_SERVICES_EXTRA="sdkcheck program=sdkcheck cpu=all memory=33 needs=silica.fs.Directory:read+write+create+delete,silica.pkg.Store:read start=check:sdk files=hosted-sdk,cargo-check" \
+        SYSTEM_FILES="remote.owners=$dir/owners pkg.keys=$dir/pkg.keys hosted-sdk=$dir/hosted-sdk.elf cargo-check=$dir/cargo-check.elf" \
+        build_system_image "$arch" "$log" "checks=sdk") \
+    || { record fail "$suite" native_sdk "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  port=$(host_ports 1) || { record fail "$suite" native_sdk "no free host port"; return 1; }
+  serial=$(logfile "$suite" native_sdk)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "${SILICA_SDK_SMP:-8}" --mem 13312 \
+    --disk "$dir/data.img" --vars "$dir/vars.fd" --net "user:$port-22" --nic virtio \
+    --until '^(SDKCHECK OK|ERROR: sdkcheck: .*)$' --timeout "${SILICA_QEMU_TIMEOUT:-$limit}" >"$serial.qemu" 2>&1 &
+  qemu=$!
+  for i in $(seq $((limit * 10))); do
+    machine=$([ -f "$serial" ] && tr -d '\r' <"$serial" | sed -n 's/^remote: listening on port 22 .*this machine.s key is \([0-9a-f]\{64\}\)$/\1/p' | head -n 1)
+    if [ -n "$machine" ] || ! kill -0 $qemu 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  for name in sdk source cargo; do
+    if ! out=$("$rmt" -i "$dir/packager.key" -m "${machine:-0}" "127.0.0.1:$port" install "$dir/$name" 2>&1); then
+      kill $qemu 2>/dev/null; wait $qemu
+      record fail "$suite" native_sdk "the $name bundle was not installed: $out (serial: $serial)"; return 1
+    fi
+  done
+  wait $qemu
+  text=$(tr -d '\r\0' <"$serial")
+  for name in sdk.{c,c_runs,c_typed,c_typed_runs,cxx,cxx_runs,rustc,rustc_finds_its_libraries,rust,rust_runs} \
+              sdk.{macros,macros_used,macros_expand,macros_only_read,macro_panics,macro_exits,kernel,kernel_is_the_hosts,kernel_is_fresh} \
+              sdk.{new_app,app,app_is_the_hosts,sources,driver,driver_is_the_hosts,cargo_unpacks,cargo_itself,cargo_is_the_hosts,cargo_it_made_works} \
+              cargo.{version,build,test,run,fresh,new,subcommand}; do
+    if grep -qx "TEST $name PASS" <<<"$text"; then record pass "$suite" "native_sdk_${name/./_}"
+    else record fail "$suite" "native_sdk_${name/./_}" "no PASS line: $(grep -m1 -aE "^(ERROR|PANIC|error)" <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  if grep -qx 'SDKCHECK OK' <<<"$text" && ! grep -q '^ERROR' <<<"$text"; then record pass "$suite" native_sdk
+  else record fail "$suite" native_sdk "$(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; failed=1; fi
+  workbench "$arch" "$suite" "$dir" || failed=1
+  [ -z "$failed" ] && rm -rf "$dir"
+}
+
+workbench() {
+  local arch=$1 suite=$2 dir=$3 log img serial text name
+  log=$(logfile "$suite" build.workbench)
+  img=$(SYSTEM_FILES="pkg.keys=$dir/pkg.keys" build_system_image "$arch" "$log" "checks=workbench desktop=1 off=console,shell") \
+    || { record fail "$suite" workbench "image build failed: $(first_error "$log") (log: $log)"; return 1; }
+  serial=$(logfile "$suite" workbench)
+  "$TOOLS/qemu.sh" --arch "$arch" --image "$img" --serial "$serial" --smp "${SILICA_SDK_SMP:-8}" --mem 9216 \
+    --disk "$dir/data.img" --vars "$dir/vars.fd" --net user --nic virtio --vga std \
+    --until '^(WORKBENCHCHECK OK|ERROR: workbenchcheck: .*)$' --timeout "${SILICA_QEMU_TIMEOUT:-600}" >"$serial.qemu" 2>&1
+  text=$(tr -d '\r\0' <"$serial")
+  for name in opens new folder build run test app not_there downloads typed_to_a_program c stopped; do
+    if grep -qx "TEST workbench.$name PASS" <<<"$text"; then record pass "$suite" "workbench_$name"
+    else record fail "$suite" "workbench_$name" "no PASS line: $(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; fi
+  done
+  grep -qx 'WORKBENCHCHECK OK' <<<"$text"
 }
 
 run_tpm() {

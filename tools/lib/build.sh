@@ -296,9 +296,7 @@ build_system_image_locked() {
   if [ "$profile_name" = desktop ]; then
     is_desktop=1
   elif [ -z "$profile_name" ]; then
-    case " $cmdline " in
-      *" checks=desktop "*|*" checks=desktop,"*|*",desktop "*|*",desktop,"*|*" checks=browser "*|*" checks=browser,"*|*",browser "*|*",browser,"*) is_desktop=1 ;;
-    esac
+    [[ " $cmdline " =~ [\ ,]"checks="([^\ ]*,)?(desktop|browser|workbench)[\ ,] ]] && is_desktop=1
   fi
   for f in "$sys"/*.elf; do
     n=$(basename "$f" .elf)
@@ -306,7 +304,7 @@ build_system_image_locked() {
     [ -f "$(checkout_of system)/desktop/apps/$n/silica-app.toml" ] && continue
     if [ -z "$profile_name" ]; then
       case "$n" in
-        compositor|sessiond|shelld|audiod|desktopcheck|browsercheck)
+        compositor|sessiond|shelld|audiod|desktopcheck|browsercheck|workbenchcheck)
           [ "$is_desktop" = 1 ] || continue ;;
       esac
     fi

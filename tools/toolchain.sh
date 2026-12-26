@@ -45,7 +45,7 @@ HOST=$(rustc -vV | sed -n "s/^host: //p")
 [ -n "$HOST" ] || die "cannot determine bootstrap host"
 STAGE1="$RUST_BUILD/$HOST/stage1"
 export SILICA_RUSTC="$STAGE1/bin/rustc"
-JOBS=$(build_jobs 1024)
+JOBS=$(build_jobs 2048)
 
 mkdir -p "$WS/target"
 exec 8>>"$WS/target/toolchain.lock"

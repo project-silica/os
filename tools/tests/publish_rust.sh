@@ -20,6 +20,8 @@ ln -s "$tmp/source" "$stage/lib/rustlib/rustc-src/rust"
 echo first >"$stage/$lib/libstd-test.rlib"
 echo runtime >"$stage/$lib/self-contained/libc.a"
 publish() { "$src/lib/publish-rust.sh" "$stage" "$tmp/llvm" "$tmp/installed" host amd64; }
+mkdir "$tmp/real"
+ln -s real "$tmp/installed"
 publish
 first=$(readlink -f "$tmp/installed/current")
 for destination in "$tmp/source" ../absent ../../outside; do

@@ -7,6 +7,7 @@ stage=${1:?stage1} llvm=${2:?LLVM prefix} root=${3:?installation directory} host
 shift 4
 [ "$#" -gt 0 ] || exit 2
 mkdir -p "$root"
+root=$(cd "$root" && pwd -P)
 work=$(mktemp -d "$root/.candidate.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 candidate=$work/image
