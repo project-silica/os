@@ -24,8 +24,12 @@ pub fn contain(workshop: &Workshop, tool: &str, args: &[String]) -> Result<(), S
     Err(format!("cannot run bash: {failed}"))
 }
 
+pub fn with(workshop: &Workshop, tool: &str, script: &str) -> Command {
+    bash(workshop, tool, &format!("{LIB}; {script}"))
+}
+
 pub fn call(workshop: &Workshop, tool: &str, first: &str) -> Command {
-    bash(workshop, tool, &format!("{LIB}; {first} \"$@\""))
+    with(workshop, tool, &format!("{first} \"$@\""))
 }
 
 pub fn first_error(log: &Path, longest: usize) -> String {

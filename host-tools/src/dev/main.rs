@@ -6,6 +6,11 @@ mod elf;
 mod fuzz;
 mod gc;
 mod golden;
+mod guest_boot;
+mod guest_choice;
+mod guest_judge;
+mod guest_kept;
+mod guests;
 mod init;
 mod machine;
 mod monitor;
@@ -35,6 +40,9 @@ fn main() -> ExitCode {
         "fuzz" => fuzz::run(&args),
         "gc" => gc::run(&args),
         "golden" => golden::run(&args),
+        "guest-boot" => guests::boot(&args),
+        "guest-pieces" => guests::pieces(&args),
+        "guests" => guests::run(&args),
         "init" => init::run(&args),
         "patched-crates" => patched_crates::run(&args),
         "profile" => profile::profile(&args),

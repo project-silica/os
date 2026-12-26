@@ -33,10 +33,12 @@ for i in 2 3 4; do
   [ -s "$fx/$i" ] && ! grep -qv '^system\.amd64/' "$fx/$i" ||
     { echo "ERROR: expected guest checks alone on shard $i"; exit 1; }
 done
+echo recovery >"$ws/os/tools/declared"
 plan 1/1 smoke --repo system --smoke
+rm "$ws/os/tools/declared"
 [ "$(grep -c '^system\.amd64/' "$fx/smoke")" -lt 10 ] && [ -z "$(comm -13 "$fx/all" "$fx/smoke")" ] ||
   { echo "ERROR: the small set is not a small part of all"; exit 1; }
-for unit in system.host size system.amd64/system system.amd64/recovery system.amd64/rogue; do
+for unit in system.host size system.amd64/system system.amd64/net_recovery system.amd64/rogue; do
   grep -Fxq "$unit" "$fx/smoke" || { echo "ERROR: no $unit in the small set"; exit 1; }
 done
 git -C "$ws/system" init -q
@@ -49,6 +51,25 @@ echo b >"$ws/system/desktop/b.rs"; save desktop
 [ "$(of desktop)" = 1 ] || { echo "ERROR: a change to the desktop runs more than its guest"; exit 1; }
 git -C "$ws/system" mv rt/a.rs desktop/a.rs; save moved
 [ "$(of moved)" = "$(grep -c '^system\.amd64/' "$fx/all")" ] || { echo "ERROR: code moved out of rt runs only the desktop's guest"; exit 1; }
+asked() {
+  cp "$fx/names" "$ws/os/tools/declared"
+  rm -rf "$ws/os/tools/asked" "$fx/declared.run"
+  "$@"
+  sed -E 's/--into [^ ]*/--into RUN/' "$ws/os/tools/asked" 2>/dev/null || :
+  rm "$ws/os/tools/declared"
+}
+printf 'rogue\nrecovery\npartitions\n' >"$fx/names"
+want() { [ "$1" = "$2" ] || { echo "ERROR: the declared tests were asked for with '$2', not '$1'"; exit 1; }; }
+want "1/1 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 1/1 declared --repo system)"
+grep -Fxq system.amd64/unconfined "$fx/declared" || { echo "ERROR: a declared test left out the others"; exit 1; }
+! grep -Fxq system.amd64/rogue "$fx/declared" || { echo "ERROR: a declared test runs twice"; exit 1; }
+want "1/1 --into RUN --fresh --plan --arch amd64 recovery rogue" "$(asked plan 1/1 declared --repo system --smoke)"
+want "" "$(asked plan 1/4 declared --repo system)"
+want "2/3 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 3/4 declared --repo system)"
+want "4/5 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 6/7 declared)"
+want "1/1 --into RUN --fresh --plan --arch amd64 --repo system" "$(SILICA_CHANGED_BASE=$first asked plan 1/1 declared --repo system)"
+want "1/1 --into RUN --fresh --plan partitions" "$(asked plan 1/1 declared --guest partitions --guest unconfined)"
+[ "$(cat "$fx/declared")" = system.amd64/unconfined ] || { echo "ERROR: a test that is named beside a declared one does not run"; exit 1; }
 plan 1/1 whole
 for i in 1 2 3 4 5 6 7; do plan "$i/7" "whole$i"; done
 LC_ALL=C sort "$fx"/whole[1-7] | diff -u "$fx/whole" -
