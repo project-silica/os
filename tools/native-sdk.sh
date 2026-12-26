@@ -4,12 +4,13 @@ set -euo pipefail
 TOOLS=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 source "$TOOLS/lib/common.sh"
 
-arch=amd64 stop=
+arch=amd64 stop= skip=
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch=${2:-}; shift 2 || die "--arch takes amd64 or aarch64" ;;
     --stop-after) stop=${2:-}; shift 2 || die "--stop-after takes llvm" ;;
-    -h|--help) echo "usage: $0 [--arch amd64|aarch64] [--stop-after llvm]"; exit 0 ;;
+    --skip-llvm) skip=1; shift ;;
+    -h|--help) echo "usage: $0 [--arch amd64|aarch64] [--stop-after llvm | --skip-llvm]"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -38,11 +39,11 @@ work=$WS/target/native-sdk-build/$arch
 mkdir -p "$work"
 export RUSTC_WRAPPER=
 
-echo "[native-sdk] 1/5 Clang, LLD and LLVM's libraries for $target"
-cmake_flags="-fPIC -ffile-prefix-map=$WS=/silica"
-tblgen=()
-if [ -x "$WS/target/llvm-build/bin/clang-tblgen" ]; then tblgen=(-DLLVM_NATIVE_TOOL_DIR="$WS/target/llvm-build/bin"); fi
-cmake -G Ninja -S "$WS/llvm-project/llvm" -B "$work/llvm" \
+build_llvm() {
+  local cmake_flags tblgen=() tool
+  cmake_flags="-fPIC -ffile-prefix-map=$WS=/silica"
+  if [ -x "$WS/target/llvm-build/bin/clang-tblgen" ]; then tblgen=(-DLLVM_NATIVE_TOOL_DIR="$WS/target/llvm-build/bin"); fi
+  cmake -G Ninja -S "$WS/llvm-project/llvm" -B "$work/llvm" \
   -DCMAKE_TOOLCHAIN_FILE="$WS/llvm-project/silica/cmake/silica-$arch.cmake" \
   -DSILICA_LLVM_BIN="$llvm/bin" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/llvm-prefix" \
@@ -55,9 +56,22 @@ cmake -G Ninja -S "$WS/llvm-project/llvm" -B "$work/llvm" \
   -DLLVM_PARALLEL_LINK_JOBS=2 \
   -DLLVM_ENABLE_{ZLIB,ZSTD,LIBXML2,LIBEDIT,LIBPFM,CURL,HTTPLIB}=OFF >"$work/llvm.cmake.log" 2>&1 ||
   { tail -n 20 "$work/llvm.cmake.log"; die "cannot configure LLVM (log: $work/llvm.cmake.log)"; }
-ninja -C "$work/llvm" -j"$cxx_jobs" clang lld llvm-ar install-llvm-libraries install-llvm-headers
-mkdir -p "$work/llvm-prefix/bin"
-cp --reflink=auto "$llvm/bin/llvm-config" "$work/llvm-prefix/bin/"
+  ninja -C "$work/llvm" -j"$cxx_jobs" clang lld llvm-ar install-llvm-libraries install-llvm-headers
+  mkdir -p "$work/llvm-prefix/bin"
+  cp --reflink=auto "$llvm/bin/llvm-config" "$work/llvm-prefix/bin/"
+  for tool in clang lld llvm-ar; do
+    "$llvm/bin/llvm-strip" --strip-debug -o "$work/llvm-prefix/bin/$tool" "$(realpath -e "$work/llvm/bin/$tool")"
+  done
+}
+
+if [ -n "$skip" ]; then
+  [ -z "$stop" ] || die "--skip-llvm leaves nothing for --stop-after"
+  [ -x "$work/llvm-prefix/bin/clang" ] || die "--skip-llvm: no LLVM in $work/llvm-prefix"
+  echo "[native-sdk] 1/5 Clang, LLD and LLVM's libraries for $target are there"
+else
+  echo "[native-sdk] 1/5 Clang, LLD and LLVM's libraries for $target"
+  build_llvm
+fi
 [ -z "$stop" ] || exit 0
 
 echo "[native-sdk] 2/5 rustc for $target"
@@ -139,8 +153,11 @@ CARGO_TARGET_DIR=$work/cargo "$WS/rust/src/tools/cargo/silica/build.sh" "$arch"
 
 echo "[native-sdk] 4/5 the Workbench and silica-sdk for $target"
 program() {
-  local paths="$work/programs=/silica/cache/programs" repo
-  for repo in kernel idl system os; do paths+=$'\n'"$(realpath "$(checkout_of "$repo")")=/silica/$repo"; done
+  local paths="$work/programs=/silica/cache/programs" repo dir
+  for repo in kernel idl system os; do
+    dir=$(checkout_of "$repo")
+    paths+=$'\n'"$dir=/silica/$repo"$'\n'"$(realpath "$dir")=/silica/$repo"
+  done
   (cd "$1" && CARGO_TARGET_DIR=$work/programs RUSTC_WRAPPER=$TOOLS/lib/rustc.sh SILICA_PATHS=$paths \
     "$TOOLS/silica-cargo.sh" build --release --locked --offline --target "$target" --bin "$2")
 }
@@ -156,9 +173,9 @@ mkdir -p "$sdk/bin" "$lib/bin" "$lib/lib/self-contained" "$sdk/lib/clang" "$sdk/
 strip() { "$llvm/bin/llvm-strip" --strip-debug -o "$2" "$1"; }
 strip "$work/rust/$target/stage1/bin/rustc" "$sdk/bin/rustc"
 strip "$work/cargo/$target/release/cargo" "$sdk/bin/cargo"
-strip "$(realpath -e "$work/llvm/bin/clang")" "$sdk/bin/clang"
-strip "$work/llvm/bin/lld" "$sdk/bin/ld.lld"
-strip "$work/llvm/bin/llvm-ar" "$sdk/bin/llvm-ar"
+cp --reflink=auto "$work/llvm-prefix/bin/clang" "$sdk/bin/clang"
+cp --reflink=auto "$work/llvm-prefix/bin/lld" "$sdk/bin/ld.lld"
+cp --reflink=auto "$work/llvm-prefix/bin/llvm-ar" "$sdk/bin/llvm-ar"
 for program in workbench silica-sdk; do strip "$work/programs/$target/release/$program" "$sdk/bin/$program"; done
 cp "$(checkout_of system)/hosted/programs/workbench/silica-app.toml" "$sdk/"
 cp --reflink=auto "$sdk/bin/clang" "$sdk/bin/clang++"
