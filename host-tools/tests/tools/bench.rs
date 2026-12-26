@@ -122,12 +122,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_string()
 }
 
-pub fn rust_homes() -> Vec<(String, String)> {
-    let home = std::env::var("HOME").unwrap();
-    let place = |key: &str, dir: &str| (key.to_string(), std::env::var(key).unwrap_or(format!("{home}/{dir}")));
-    vec![place("CARGO_HOME", ".cargo"), place("RUSTUP_HOME", ".rustup")]
-}
-
 pub fn sum(bytes: &[u8]) -> String {
     let mut sum = Command::new("sha256sum");
     sum.stdin(Stdio::piped()).stdout(Stdio::piped());

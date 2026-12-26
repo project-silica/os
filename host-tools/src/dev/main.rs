@@ -1,6 +1,5 @@
 mod boot;
 mod builds;
-mod check_protocols;
 mod check_target_purity;
 mod ci;
 mod elf;
@@ -31,7 +30,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = args.collect();
     let done = Some(match name.as_str() {
         "boot" => boot::boot(&args),
-        "check-protocols" => check_protocols::run(&args),
         "check-target-purity" => check_target_purity::run(&args),
         "ci" => ci::run(&args),
         "fuzz" => fuzz::run(&args),

@@ -1,6 +1,5 @@
 mod bench;
 mod boot;
-mod check_protocols;
 mod ci;
 mod fuzz;
 mod gc;
