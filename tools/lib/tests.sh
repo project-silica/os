@@ -1429,7 +1429,7 @@ workbench() {
     --disk "$dir/data.img" --vars "$dir/vars.fd" --net user --nic virtio --vga std \
     --until '^(WORKBENCHCHECK OK|ERROR: workbenchcheck: .*)$' --timeout "${SILICA_QEMU_TIMEOUT:-600}" >"$serial.qemu" 2>&1
   text=$(tr -d '\r\0' <"$serial")
-  for name in opens new folder build run test app not_there typed_to_a_program c stopped; do
+  for name in opens new folder build run test app not_there downloads typed_to_a_program c stopped; do
     if grep -qx "TEST workbench.$name PASS" <<<"$text"; then record pass "$suite" "workbench_$name"
     else record fail "$suite" "workbench_$name" "no PASS line: $(grep -m1 -aE '^(ERROR|PANIC)' <<<"$text" | cut -c1-160) (serial: $serial)"; fi
   done
