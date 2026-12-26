@@ -14,8 +14,7 @@ RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-/root}/.rustup}
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel; CALLS=$FX/calls.log
 mkdir -p "$FX/bin" "$OS/tools" "$K/kernel-core/src" "$K/kernel-core/tests" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/qemu.sh" "$OS/tools/"
 fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
@@ -177,15 +176,10 @@ has '^ERROR: kernel\.miri::[^ ]+: miri: ended with exit 137 in: test ' || bad "m
 
 write_lib; rm -f "$K/kernel-core/tests/loom_models.rs"
 run --full --repo kernel
-[ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "no models: exit $RC, $(errs) ERROR: $OUT"
-has '^kernel\.loom' && bad "no models before M2: no kernel.loom line is expected: $OUT"
+[ "$RC" != 0 ] && [ "$(errs)" = 1 ] || bad "no models: want one ERROR and a failure, got $(errs) (exit $RC): $OUT"
+has '^ERROR: kernel\.loom::models: no loom models' || bad "no models: want an ERROR naming the missing models: $OUT"
 has '^kernel\.miri: pass=1 fail=0 skipped=0$' || bad "no models: Miri must still run: $OUT"
 shape no-models
-echo 2 >"$WS/MILESTONE"
-run --full --repo kernel
-rm -f "$WS/MILESTONE"
-[ "$RC" != 0 ] || bad "no models at M2: must fail: $OUT"
-has '^ERROR: kernel\.loom::models: no loom models \(required from M2\)' || bad "no models at M2: want an ERROR naming the missing models: $OUT"
 
 write_lib model; write_models 'fn broken() { let x: u32 = "no"; }'
 run --full --repo kernel

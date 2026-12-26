@@ -32,13 +32,12 @@ fn enum_of(name: &str, count: usize) -> String {
 }
 
 impl Shop {
-    fn new(name: &str, milestone: u32) -> Shop {
+    fn bare(name: &str) -> Shop {
         let b = Bench::new(name);
         b.write("kernel", &b.path("ws/kernel"));
         let kernel = fs::read(b.at("kernel")).unwrap();
         let art = format!("ws/target/cache/kernel-{}/artifacts/amd64", &sum(&kernel)[..16]);
         let shop = Shop { b, art };
-        shop.milestone(milestone);
         for file in ["kernel-core/src/lib.rs", "kernel/src/main.rs", "kernel/arch/amd64/a.rs"] {
             shop.b.write(&format!("ws/kernel/{file}"), "let x = 1;\n");
         }
@@ -47,14 +46,13 @@ impl Shop {
         shop
     }
 
-    fn good(name: &str, milestone: u32) -> Shop {
-        let shop = Shop::new(name, milestone);
+    fn good(name: &str) -> Shop {
+        let shop = Shop::bare(name);
         shop.elf(100_000, 100_000, 20_000);
+        for image in ["core-text.bin", "server.img", "desktop.img"] {
+            shop.image(image, 1000);
+        }
         shop
-    }
-
-    fn milestone(&self, milestone: u32) {
-        self.b.write("ws/MILESTONE", &format!("{milestone}\n"));
     }
 
     fn made(&self, file: &str) -> String {
@@ -132,31 +130,28 @@ impl Shop {
 const FAST: &str = ".text.fast";
 
 #[test]
-fn what_is_not_built_yet_is_skipped_until_its_milestone() {
-    let shop = Shop::new("size-nothing", 0);
+fn what_is_not_built_is_refused() {
+    let shop = Shop::bare("size-nothing");
     let ran = shop.run();
-    let want = "SKIP: size: kernel image (amd64): not built yet (required from M1)
-SKIP: size: kernel + core servers resident text: not built yet (required from M5)
-SKIP: size: minimal server image: not built yet (required from M4)
-SKIP: size: desktop image: not built yet (required from M6)
+    let want = "ERROR: size: kernel image (amd64): artifact missing
+ERROR: size: kernel + core servers resident text: artifact missing
+ERROR: size: minimal server image: artifact missing
+ERROR: size: desktop image: artifact missing
 size: syscalls: 10/32
 size: kernel object types: 5/10
 size: kernel heap allocations: 0/0
-SIZE: PASS
+SIZE: FAIL
 ";
-    assert_eq!((ran.code, ran.out.as_str()), (0, want));
-    shop.milestone(1);
-    shop.wrong(&["ERROR: size: kernel image (amd64): artifact missing (required from M1)"]);
+    assert_eq!((ran.code, ran.out.as_str()), (1, want));
+    let shop = Shop::good("size-no-fast-path");
     shop.elf(100_000, 100_000, 0);
-    shop.right(&["SKIP: size: IPC fast path section .text.fast: not built yet (required from M2)"]);
-    shop.milestone(2);
-    shop.wrong(&["ERROR: size: IPC fast path section .text.fast: artifact missing (required from M2)"]);
+    shop.wrong(&["ERROR: size: IPC fast path section .text.fast: artifact missing"]);
 }
 
 #[test]
-fn the_kernel_fits_or_is_refused_at_any_milestone() {
-    let shop = Shop::new("size-kernel", 1);
-    shop.elf(131_072, 131_072, 0);
+fn the_kernel_fits_or_is_refused() {
+    let shop = Shop::good("size-kernel");
+    shop.elf(130_072, 131_072, 1000);
     shop.right(&[
         "size: kernel text+rodata (amd64): 262144/262144 bytes",
         "size: kernel data+bss (amd64): 0/1048576 bytes",
@@ -164,9 +159,7 @@ fn the_kernel_fits_or_is_refused_at_any_milestone() {
     shop.section(".rodata", 131_073, "readonly,data");
     let over = "ERROR: size: kernel text+rodata (amd64): 262145 over budget 262144 bytes";
     shop.wrong(&[over]);
-    shop.milestone(0);
-    shop.wrong(&[over]);
-    shop.elf(262_144, 0, 0);
+    shop.elf(261_144, 0, 1000);
     shop.section(".data", 100_000, "data");
     shop.right(&["size: kernel data+bss (amd64): 100000/1048576 bytes"]);
     shop.section(".data", 1_048_577, "data");
@@ -175,7 +168,7 @@ fn the_kernel_fits_or_is_refused_at_any_milestone() {
 
 #[test]
 fn the_production_kernel_and_every_other_architecture_are_measured() {
-    let shop = Shop::good("size-kernels", 1);
+    let shop = Shop::good("size-kernels");
     let other = shop.b.at(&shop.art.replace("/amd64", "/aarch64"));
     fs::create_dir_all(&other).unwrap();
     fs::copy(shop.b.at(&shop.made(ELF)), other.join(ELF)).unwrap();
@@ -183,38 +176,36 @@ fn the_production_kernel_and_every_other_architecture_are_measured() {
     let production = shop.b.at(&shop.made("production"));
     fs::create_dir_all(&production).unwrap();
     fs::rename(shop.b.at(&shop.made(ELF)), production.join(ELF)).unwrap();
-    shop.elf(300_000, 0, 0);
+    shop.elf(299_000, 0, 1000);
     shop.right(&["size: kernel text+rodata (amd64): 220000/262144 bytes"]);
     fs::copy(shop.b.at(&shop.made(ELF)), other.join(ELF)).unwrap();
     shop.wrong(&["ERROR: size: kernel text+rodata (aarch64): 300000 over budget 262144 bytes"]);
 }
 
 #[test]
-fn the_fast_path_fits_or_is_refused_at_any_milestone() {
-    let shop = Shop::new("size-fast", 2);
+fn the_fast_path_fits_or_is_refused() {
+    let shop = Shop::good("size-fast");
     shop.elf(1000, 1000, 32_768);
     shop.right(&["size: IPC fast path + context switch + syscall entry: 32768/32768 bytes"]);
     shop.section(FAST, 32_769, "readonly,code");
     let over = "ERROR: size: IPC fast path + context switch + syscall entry: 32769 over budget 32768 bytes";
     shop.wrong(&[over]);
-    shop.milestone(1);
-    shop.wrong(&[over]);
 }
 
 #[test]
 fn a_kernel_with_an_allocator_is_refused() {
-    let shop = Shop::good("size-allocator", 1);
+    let shop = Shop::good("size-allocator");
     for symbol in [
         "__rust_alloc",
         "_RNvCs1_7___rustc12___rust_realloc",
         "__rg_alloc_zeroed",
     ] {
-        shop.elf(1000, 1000, 0);
+        shop.elf(1000, 1000, 1000);
         let add = format!("{symbol}=.text:0,global,function");
         shop.objcopy(&["--add-symbol", &add], &shop.made(ELF));
         shop.wrong(&["ERROR: size: kernel heap: the amd64 kernel links an allocator (ceiling 0)"]);
     }
-    shop.elf(1000, 1000, 0);
+    shop.elf(1000, 1000, 1000);
     let add = "__rust_alloc_error_handler=.text:0,global,function";
     shop.objcopy(&["--add-symbol", add], &shop.made(ELF));
     shop.right(&[]);
@@ -222,7 +213,7 @@ fn a_kernel_with_an_allocator_is_refused() {
 
 #[test]
 fn a_kernel_that_cannot_be_measured_is_refused() {
-    let shop = Shop::good("size-unread", 1);
+    let shop = Shop::good("size-unread");
     let elf = shop.b.at(&shop.made(ELF));
     let whole = fs::read(&elf).unwrap();
     let cannot = format!("ERROR: size: kernel image (amd64): cannot read {}", elf.display());
@@ -236,42 +227,28 @@ fn a_kernel_that_cannot_be_measured_is_refused() {
 }
 
 #[test]
-fn an_image_is_skipped_required_and_held_to_its_size() {
-    let shop = Shop::good("size-images", 1);
+fn an_image_is_required_and_held_to_its_size() {
+    let shop = Shop::good("size-images");
     let images = [
-        (
-            "core-text.bin",
-            2_097_152,
-            5,
-            ["kernel + core servers resident text"; 2],
-        ),
+        ("core-text.bin", 2_097_152, ["kernel + core servers resident text"; 2]),
         (
             "server.img",
             16_777_216,
-            4,
             ["minimal server image", "minimal server image (its files)"],
         ),
-        ("desktop.img", 134_217_728, 6, ["desktop image"; 2]),
+        ("desktop.img", 134_217_728, ["desktop image"; 2]),
     ];
-    for (file, limit, from, [name, measured]) in images {
+    for (file, limit, [name, measured]) in images {
         images.iter().for_each(|(other, ..)| shop.image(other, 1000));
         shop.no_image(file);
-        shop.milestone(from - 1);
-        shop.right(&[&format!("SKIP: size: {name}: not built yet (required from M{from})")]);
-        shop.milestone(from);
-        shop.wrong(&[&format!(
-            "ERROR: size: {name}: artifact missing (required from M{from})"
-        )]);
+        shop.wrong(&[&format!("ERROR: size: {name}: artifact missing")]);
         shop.image(file, limit);
         shop.right(&[&format!("size: {measured}: {limit}/{limit} bytes")]);
         shop.image(file, limit + 1);
         let over = format!("ERROR: size: {measured}: {} over budget {limit} bytes", limit + 1);
         shop.wrong(&[&over]);
-        shop.milestone(from - 1);
-        shop.wrong(&[&over]);
     }
     images.iter().for_each(|(file, limit, ..)| shop.image(file, *limit));
-    shop.milestone(9);
     shop.right(&[]);
     assert!(!shop.run().out.contains("SKIP"));
     let files = shop.made("server.img.files");
@@ -284,7 +261,7 @@ fn an_image_is_skipped_required_and_held_to_its_size() {
 
 #[test]
 fn the_interface_stays_within_its_ceilings() {
-    let shop = Shop::good("size-interface", 1);
+    let shop = Shop::good("size-interface");
     let cases = [
         (SYSCALLS, "Syscall", "syscalls", 32),
         (OBJECTS, "ObjectType", "kernel object types", 10),
@@ -302,7 +279,7 @@ fn the_interface_stays_within_its_ceilings() {
 
 #[test]
 fn the_kernel_source_allocates_nowhere_but_in_its_tests() {
-    let shop = Shop::good("size-heap", 1);
+    let shop = Shop::good("size-heap");
     let files = [
         "abi/src/a.rs",
         "formats/src/a.rs",
@@ -351,7 +328,7 @@ fn a_workshop_below_a_directory_called_tests_is_no_test() {
 
 #[test]
 fn a_kernel_without_sources_has_nothing_to_count() {
-    let shop = Shop::good("size-no-source", 1);
+    let shop = Shop::good("size-no-source");
     fs::remove_dir_all(shop.b.at("ws/kernel")).unwrap();
     assert!(!shop.run().out.contains("syscalls"));
     fs::create_dir_all(shop.b.at("ws/kernel/kernel")).unwrap();
@@ -361,8 +338,8 @@ fn a_kernel_without_sources_has_nothing_to_count() {
 
 #[test]
 fn everything_wrong_is_said_at_once() {
-    let shop = Shop::new("size-several", 1);
-    shop.elf(200_000, 100_000, 0);
+    let shop = Shop::good("size-several");
+    shop.elf(199_000, 100_000, 1000);
     let add = "__rust_alloc=.text:0,global,function";
     shop.objcopy(&["--add-symbol", add], &shop.made(ELF));
     shop.b.write(SYSCALLS, &enum_of("Syscall", 40));
@@ -375,7 +352,7 @@ fn everything_wrong_is_said_at_once() {
 
 #[test]
 fn it_changes_nothing_and_takes_no_arguments() {
-    let shop = Shop::good("size-again", 1);
+    let shop = Shop::good("size-again");
     let first = shop.run().out;
     let files = || {
         let mut list = Command::new("find");
@@ -391,37 +368,48 @@ fn it_changes_nothing_and_takes_no_arguments() {
 }
 
 fn with_a_build(name: &str, build: &str) -> Shop {
-    let shop = Shop::good(name, 1);
+    let shop = Shop::good(name);
     shop.b.build_lib(build);
     shop.b.write("ws/system/Cargo.toml", "");
     shop
 }
 
 #[test]
-fn the_server_image_is_built_before_it_is_measured() {
+fn the_images_are_built_before_they_are_measured() {
     let build = r#"build_server_image() {
   echo "$TOOL_NAME: $*" >"$2"; echo not for people
   [ ! -e "$WS/broken" ] || return 1
   echo 4242 >"$(cache_of kernel)/artifacts/$1/server.img.files"
 }
+build_desktop_image() {
+  echo "$TOOL_NAME: $*" >"$2"; echo not for people
+  [ ! -e "$WS/broken" ] || return 1
+  echo 42 >"$(cache_of kernel)/artifacts/$1/desktop.img"
+}
 "#;
     let mut shop = with_a_build("size-build", build);
     shop.b.env.push(("SILICA_CONTAINED".into(), "1".into()));
-    shop.right(&["size: minimal server image (its files): 4242/16777216 bytes"]);
+    shop.right(&[
+        "size: minimal server image (its files): 4242/16777216 bytes",
+        "size: desktop image: 3/134217728 bytes",
+    ]);
     assert!(!shop.run().out.contains("not for people"));
-    let log = "ws/target/size.server-image.log";
-    let said = fs::read_to_string(shop.b.at(log)).unwrap();
-    assert_eq!(said, format!("size: amd64 {}\n", shop.b.path(log)));
+    let log = |kind: &str| shop.b.path(&format!("ws/target/size.{kind}-image.log"));
+    for kind in ["server", "desktop"] {
+        let said = fs::read_to_string(log(kind)).unwrap();
+        assert_eq!(said, format!("size: amd64 {}\n", log(kind)));
+    }
     shop.b.write("ws/broken", "");
-    shop.wrong(&[&format!(
-        "ERROR: size: minimal server image: the build failed (log: {})",
-        shop.b.path(log)
-    )]);
+    let failed = |kind: &str| format!("ERROR: size: {kind} image: the build failed (log: {})", log(kind));
+    shop.wrong(&[&failed("server"), &failed("desktop")]);
 }
 
 #[test]
 fn it_builds_in_a_memory_scope_of_its_own() {
-    let mut shop = with_a_build("size-scope", "build_server_image() { :; }\n");
+    let mut shop = with_a_build(
+        "size-scope",
+        "build_server_image() { :; }\nbuild_desktop_image() { :; }\n",
+    );
     let path = format!("{}:{}", shop.b.path("bin"), std::env::var("PATH").unwrap());
     shop.b.env.push(("PATH".into(), path));
     shop.b.script("bin/systemctl", "");

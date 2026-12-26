@@ -14,4 +14,6 @@ fake_dev() {
   cp -r "$REAL_DEVTOOLS/src" "$ws/devtools/"
   cp -r "$SRC/../host-tools/src/dev" "$ws/os/host-tools/src/"
   cp "$SRC/dev" "$ws/os/tools/"
+  printf "#!/bin/sh\n" >"$ws/os/tools/size.sh"
+  chmod +x "$ws/os/tools/size.sh"
 }

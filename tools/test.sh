@@ -4,12 +4,14 @@
 . "$TOOLS/lib/evidence.sh"
 . "$TOOLS/lib/tests.sh" || die "cannot load the guest tests"
 
+unset SILICA_RELEASE
 tier=fast arch_scope="" repo="" guests=() only=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) tier=fast; shift ;;
     --full) tier=full; shift ;;
     --deep) tier=deep; shift ;;
+    --release) tier=deep FRESH=1; export SILICA_RELEASE=1; shift ;;
     --arch)
       [ $# -ge 2 ] || die "--arch needs amd64 or all"
       case "$2" in amd64|all) arch_scope=$2 ;; *) die "unknown --arch $2 (expected amd64 or all)" ;; esac
@@ -50,10 +52,9 @@ if [ "$repo" = system ] && [ "$tier" = fast ] && [ "$SHARD_N" -ge 3 ] && [ "${#g
 fi
 new_run
 RES=$RUN/results.tsv; : >"$RES"
-ms=$(milestone)
 PIECES_ONCE=1
 evidence_init
-[ "${#guests[@]}" -gt 0 ] && { FRESH=1; export SILICA_EXPLICIT_GUEST=1; }
+[ "${#guests[@]}" = 0 ] || FRESH=1
 [ "$PLAN" = 1 ] || { patch_config "${TMPDIR:-/tmp}/silica-patch.$$.toml"; PATCH_DONE=1; }
 
 SYSTEM_TESTS=(remote remote_install boot_secret rogue_service_end remote_rogue ntp rogue_end secrets net_unplug_e1000e ntp_e1000e power console partitions_peers partitions_full_table rogue_tcg rogue_amd rogue_amd_msi partitions http
@@ -439,19 +440,14 @@ suite_arch_entry() {
 
 suite_required_arch() {
   local a=$1
-  case "$a" in
-    aarch64) [ "$ms" -ge 2 ] || return 0 ;;
-    *) return 0 ;;
-  esac
-  if [ "$a" = aarch64 ] && [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ]; then return 0; fi
+  [ ! -d "$(checkout_of kernel)/kernel/arch/$a" ] || return 0
   suite_inos "$a"
 }
 
 suite_kani() {
   local s=kernel.kani log dir; dir=$(checkout_of kernel); log=$(logfile "$s" kani)
   if ! command -v cargo-kani >/dev/null 2>&1; then
-    if [ "$ms" -ge 2 ]; then record fail "$s" kani "Kani is not installed (cargo install --locked kani-verifier && cargo kani setup)"
-    else record skip "$s" kani "Kani is not installed"; fi
+    record fail "$s" kani "Kani is not installed (cargo install --locked kani-verifier && cargo kani setup)"
     return 0
   fi
   (cd "$dir" && timeout 1800 cargo kani -p kernel-core --output-format terse) >"$log" 2>&1
@@ -464,8 +460,7 @@ suite_kani() {
 suite_kani_build() {
   local s=kernel.kani log dir; dir=$(checkout_of kernel); log=$(logfile "$s" build)
   if ! command -v cargo-kani >/dev/null 2>&1; then
-    if [ "$ms" -ge 2 ]; then record fail "$s" build "Kani is not installed (cargo install --locked kani-verifier && cargo kani setup)"
-    else record skip "$s" build "Kani is not installed"; fi
+    record fail "$s" build "Kani is not installed (cargo install --locked kani-verifier && cargo kani setup)"
     return 0
   fi
   if (cd "$dir" && timeout 600 cargo kani -p kernel-core --only-codegen) >"$log" 2>&1; then record pass "$s" build
@@ -494,7 +489,7 @@ suite_tools() {
     held_bg "$s/$(basename "$t")" "${in[@]}" -- tool_test "$(basename "$t")"
   done
 }
-tool_test() { (unset SILICA_MILESTONE SILICA_EVIDENCE SILICA_FRESH; run_named os "tools/tests/$1" os.tools >/dev/null); }
+tool_test() { (unset SILICA_RELEASE SILICA_EVIDENCE SILICA_FRESH; run_named os "tools/tests/$1" os.tools >/dev/null); }
 
 miri_error() {
   local l; l=$(grep -m1 -E "Undefined Behavior|memory leaked|unsupported operation|panicked|^miri: ended" "$1" | cut -c1-160)
@@ -635,8 +630,8 @@ suite_loom() {
     done <<<"$withloom"
     TEST_ARGS=(); CARGO_ENV=()
   done < <(packages kernel)
-  if [ "$models" = 0 ] && [ "$ms" -ge 2 ] && ! grep -q "^fail"$'\t'"$s"$'\t' "$RES"; then
-    record fail "$s" models "no loom models (required from M2)"
+  if [ "$models" = 0 ] && ! grep -q "^fail"$'\t'"$s"$'\t' "$RES"; then
+    record fail "$s" models "no loom models"
   fi
 }
 
@@ -704,8 +699,8 @@ suite_bench() {
       [ "$(loginctl show-session "$_s" -p Active --value 2>/dev/null)" = yes ] || continue
       case "$(loginctl show-session "$_s" -p Type --value 2>/dev/null)" in
         wayland|x11)
-          if [ -n "${SILICA_MILESTONE:-}" ]; then
-            record fail "$s" timed "refusing to downgrade --deep benchmarks to --only insns while declaring M$ms on an active desktop session; run on a headless host or with SILICA_BENCH_TIMED=1"
+          if [ -n "${SILICA_RELEASE:-}" ]; then
+            record fail "$s" timed "refusing to downgrade --deep benchmarks to --only insns while declaring a release on an active desktop session; run on a headless host or with SILICA_BENCH_TIMED=1"
             return 1
           fi
           args+=(--only insns); break ;;
@@ -768,7 +763,7 @@ repo_units() {
 have_kernel=""; [ -d "$(checkout_of kernel)/kernel/arch/amd64" ] && have_kernel=1
 have_system=""; [ -f "$(checkout_of system)/Cargo.toml" ] && have_system=1
 have_aarch64=""; [ -d "$(checkout_of kernel)/kernel/arch/aarch64" ] && have_aarch64=1
-have_riscv64=""; [ -d "$(checkout_of kernel)/kernel/arch/riscv64" ] && { command -v qemu-system-riscv64 >/dev/null || [ "$ms" -ge 8 ]; } && have_riscv64=1
+have_riscv64=""; [ -d "$(checkout_of kernel)/kernel/arch/riscv64" ] && have_riscv64=1
 guests() {
   local t
   if want_axis guests; then
@@ -825,7 +820,8 @@ guests() {
       unit any inos.riscv64/panic_backtrace_secondary "${GIN[@]}" -- run_panic riscv64 inos.riscv64 secondary
       unit any inos.riscv64/null_object_faults "${GIN[@]}" -- run_panic riscv64 inos.riscv64 null
       suite_inos riscv64
-    elif [ "$PHASE" = rest ]; then record skip inos.riscv64 boot_ok "qemu-system-riscv64 is not installed"; fi
+    fi
+    suite_required_arch riscv64
   fi
 }
 
@@ -926,7 +922,7 @@ else
   if [ "$tier" != fast ] || explicit_only; then
     if in_scope kernel; then
       want_axis miri && held_bg kernel.miri crate:kernel:kernel-core "${LIB[@]}" env:SILICA_MIRI_RUNNER env:SILICA_MIRI_JOBS "shard:$SHARD_K/$SHARD_N" -- suite_miri
-      want_axis loom && held_bg kernel.loom repo+:kernel "${LIB[@]}" "ms:$ms" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
+      want_axis loom && held_bg kernel.loom repo+:kernel "${LIB[@]}" env:LOOM_MAX_PREEMPTIONS env:LOOM_MAX_BRANCHES -- suite_loom
     fi
     want_axis tools && in_scope os && suite_tools
   fi
@@ -974,20 +970,20 @@ else
       done
     fi
     if [ "$tier" = fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md "ms:$ms" -- suite_size
+      held_bg size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md -- suite_size
     fi
   fi
   if { ! explicit_only || want_axis kani; } && { in_scope kernel || in_scope os; } && [ -n "$have_kernel" ]; then
-    in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani_build
+    in_scope kernel && held_bg kernel.kani/build crate:kernel:kernel-core host:kani -- suite_kani_build
   fi
   wait
   if want_axis guests && [ "$tier" != fast ] && { in_scope kernel || in_scope os || in_scope system; }; then
-    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md "ms:$ms" -- suite_size
+    held size repo+:kernel repo+:system crate:os:silica-image "${LIB[@]}" "${NATIVE[@]}" host:silica-amd64 path:os:tools/dev path:os:host-tools/src/dev repo:devtools ws:spec/SPEC.md -- suite_size
   fi
   if [ "$tier" = deep ] || explicit_only; then
     want_axis fuzz && schedule_fuzz
     if want_axis kani && { [ "$tier" = deep ] || explicit_only; }; then
-      in_scope kernel && held_bg kernel.kani/proofs crate:kernel:kernel-core host:kani "ms:$ms" -- suite_kani
+      in_scope kernel && held_bg kernel.kani/proofs crate:kernel:kernel-core host:kani -- suite_kani
     fi
     wait
     if want_axis bench && { [ "$tier" = deep ] || explicit_only; }; then
@@ -1013,8 +1009,8 @@ units_summary
 if [ "$F" = 0 ] && [ -z "${SILICA_KEEP_RUN:-}" ]; then
   find "$RUN" -type f \( -name '*.img' -o -name '*.vars' -o -name '*.fd' -o -name '*.disk' -o -name '*.bin' \) -delete 2>/dev/null || true
 fi
-if [ -n "${SILICA_MILESTONE:-}" ] && [ "$K" != 0 ]; then
-  echo "ERROR: test::milestone: cannot declare M$ms with $K skipped check(s) (spec/SPEC.md section 7)"
+if [ -n "${SILICA_RELEASE:-}" ] && [ "$K" != 0 ]; then
+  echo "ERROR: test::release: cannot declare a release with $K skipped check(s) (spec/SPEC.md section 6.5)"
 fi
 echo "RESULT: pass=$P fail=$F skipped=$K time=$(($(date +%s) - start))"
-[ "$F" = 0 ] && { [ -z "${SILICA_MILESTONE:-}" ] || [ "$K" = 0 ]; }
+[ "$F" = 0 ] && { [ -z "${SILICA_RELEASE:-}" ] || [ "$K" = 0 ]; }

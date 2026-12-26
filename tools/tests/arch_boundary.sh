@@ -15,8 +15,7 @@ mkdir -p "$OS/tools/tests" "$WS/spec" \
   "$WS/system/drivers/framework/src" "$WS/system/services/foo/src"
 
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/qemu.sh" "$OS/tools/"
 fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
 cp "$SRC/../rust-toolchain.toml" "$OS/"

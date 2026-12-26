@@ -13,8 +13,7 @@ OS=$WS/os
 mkdir -p "$FX/bin" "$OS/tools/tests"
 
 mkdir -p "$WS/spec" && printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/test.sh" "$SRC/qemu.sh" "$OS/tools/"
 fake_dev "$WS"
 echo /target/ >"$OS/.gitignore"
 cp "$SRC/../rust-toolchain.toml" "$OS/"
@@ -150,6 +149,16 @@ run --deep --only bench --fresh --plan
 rm -f "$FX/bench-ran"
 run --deep --only bench --fresh
 [ "$RC" = 0 ] && [ -e "$FX/bench-ran" ] && has '^bench: pass=1 ' || bad "benchmark driver did not run: $OUT"
+
+rm -f "$FX/bench-ran" "$OS/tools/bench.sh"
+
+run --release --repo os
+[ "$RC" = 0 ] && [ "$(errs)" = 0 ] || bad "release: exit $RC with nothing skipped: $OUT"
+echo 'run_named() { record skip "$3" "$2" "not here"; }' >>"$OS/tools/lib/tests.sh"
+run --deep --repo os
+[ "$RC" = 0 ] && has '^RESULT: .* skipped=2 ' || bad "deep: two skipped checks must be counted and allowed: $OUT"
+run --release --repo os
+[ "$RC" != 0 ] && has '^ERROR: test::release: cannot declare a release with 2 skipped check' || bad "release: a skipped check must refuse it: $OUT"
 
 [ $fails = 0 ] && echo "test-output-test: ok"
 exit $((fails > 0))

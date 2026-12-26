@@ -2960,12 +2960,8 @@ run_virtio_sound() {
 run_virtio_gpu() {
   local arch=$1 suite=$2
   if ! "$QEMU_AMD64" -device help 2>&1 | grep -q 'name "virtio-gpu-pci"'; then
-    if [ -n "${CI:-}" ] || [ "$(milestone)" -ge 6 ] || [ -n "${SILICA_EXPLICIT_GUEST:-}" ]; then
-      record fail "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
-      return 1
-    fi
-    record skip "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
-    return 0
+    record fail "$suite" virtio_gpu "QEMU lacks virtio-gpu-pci (install qemu-system-gui)"
+    return 1
   fi
   _run_devcheck "$arch" "$suite" virtio_gpu "outputs present restart" -- \
     --device virtio-gpu-pci,max_outputs=2,disable-legacy=on,iommu_platform=on

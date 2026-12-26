@@ -52,7 +52,7 @@ mod tests {
     #[test]
     fn a_setting_is_read_without_its_quotes_or_what_follows_them() {
         assert_eq!(setting("commit = \"abc\"  # old"), Some(("commit", "abc")));
-        assert_eq!(setting("milestone = 1 # soon"), Some(("milestone", "1")));
+        assert_eq!(setting("level = 1 # soon"), Some(("level", "1")));
         let url = Some(("url", "https://x.invalid/#a=b"));
         assert_eq!(setting("url=\"https://x.invalid/#a=b\""), url);
         assert_eq!(setting("no value"), None);

@@ -12,8 +12,7 @@ bad() { echo "ERROR: fuzz-test: $1"; fails=$((fails + 1)); }
 WS=$FX/ws; OS=$WS/os; K=$WS/kernel; BIN=$FX/bin; RUNS=$FX/runs.log
 mkdir -p "$BIN" "$OS/tools" "$K" "$WS/spec"
 printf '| Repo | Path | Why |\n| --- | --- | --- |\n' >"$WS/spec/UNSAFE_MODULES.md"
-echo 0 >"$WS/MILESTONE"
-cp -r "$SRC/lib" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/size.sh" "$SRC/qemu.sh" "$OS/tools/"
+cp -r "$SRC/lib" "$SRC/fuzz.sh" "$SRC/test.sh" "$SRC/qemu.sh" "$OS/tools/"
 fake_dev "$WS"
 fake_workspace "$WS" kernel os
 rustc --edition 2024 --crate-type rlib --crate-name devtools -o "$FX/libdevtools.rlib" "$WS/devtools/src/lib.rs" &&
