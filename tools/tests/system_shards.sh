@@ -33,7 +33,7 @@ for i in 2 3 4; do
   [ -s "$fx/$i" ] && ! grep -qv '^system\.amd64/' "$fx/$i" ||
     { echo "ERROR: expected guest checks alone on shard $i"; exit 1; }
 done
-echo recovery >"$ws/os/tools/declared"
+echo "recovery amd64" >"$ws/os/tools/declared"
 plan 1/1 smoke --repo system --smoke
 rm "$ws/os/tools/declared"
 [ "$(grep -c '^system\.amd64/' "$fx/smoke")" -lt 10 ] && [ -z "$(comm -13 "$fx/all" "$fx/smoke")" ] ||
@@ -58,18 +58,23 @@ asked() {
   sed -E 's/--into [^ ]*/--into RUN/' "$ws/os/tools/asked" 2>/dev/null || :
   rm "$ws/os/tools/declared"
 }
-printf 'rogue\nrecovery\npartitions\n' >"$fx/names"
+printf 'rogue amd64\nrecovery amd64\npartitions amd64\nhosted amd64\nrogue_smmuv3 aarch64\n' >"$fx/names"
 want() { [ "$1" = "$2" ] || { echo "ERROR: the declared tests were asked for with '$2', not '$1'"; exit 1; }; }
-want "1/1 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 1/1 declared --repo system)"
+want "1/1 --into RUN --fresh --plan --arch amd64 --repo system all" "$(asked plan 1/1 declared --repo system)"
 grep -Fxq system.amd64/unconfined "$fx/declared" || { echo "ERROR: a declared test left out the others"; exit 1; }
 ! grep -Fxq system.amd64/rogue "$fx/declared" || { echo "ERROR: a declared test runs twice"; exit 1; }
-want "1/1 --into RUN --fresh --plan --arch amd64 recovery rogue" "$(asked plan 1/1 declared --repo system --smoke)"
+! grep -Fxq system.amd64/hosted "$fx/declared" || { echo "ERROR: a declared amd64 test ran in the shell too"; exit 1; }
+want "1/1 --into RUN --fresh --plan --arch amd64 --repo system recovery rogue" "$(asked plan 1/1 declared --repo system --smoke)"
 want "" "$(asked plan 1/4 declared --repo system)"
-want "2/3 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 3/4 declared --repo system)"
+want "2/3 --into RUN --fresh --plan --arch amd64 --repo system all" "$(asked plan 3/4 declared --repo system)"
 want "4/5 --into RUN --fresh --plan --arch amd64 all" "$(asked plan 6/7 declared)"
 want "1/1 --into RUN --fresh --plan --arch amd64 --repo system" "$(SILICA_CHANGED_BASE=$first asked plan 1/1 declared --repo system)"
 want "1/1 --into RUN --fresh --plan partitions" "$(asked plan 1/1 declared --guest partitions --guest unconfined)"
 [ "$(cat "$fx/declared")" = system.amd64/unconfined ] || { echo "ERROR: a test that is named beside a declared one does not run"; exit 1; }
+want "1/1 --into RUN --fresh --plan hosted --arch all" "$(asked plan 1/1 declared --arch all --guest hosted)"
+[ "$(cat "$fx/declared")" = system.aarch64/hosted ] || { echo "ERROR: a test declared for amd64 alone dropped its aarch64 shell run"; exit 1; }
+want "1/1 --into RUN --fresh --plan rogue_smmuv3" "$(asked plan 1/1 declared --guest rogue_smmuv3)"
+[ ! -s "$fx/declared" ] || { echo "ERROR: an aarch64 test ran twice: $(cat "$fx/declared")"; exit 1; }
 want "" "$(asked plan 1/1 declared --guest rogue --old)"
 [ "$(cat "$fx/declared")" = system.amd64/rogue ] || { echo "ERROR: --old does not run the test of this driver"; exit 1; }
 plan 1/1 whole

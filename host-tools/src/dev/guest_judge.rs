@@ -6,8 +6,22 @@ pub const REFUSED: &str = "guest exit code 17 via debug-exit";
 pub const STOPPED: i32 = 143;
 pub const LATE: i32 = 124;
 const UP: &str = "BOOT OK";
-const STARTED: &str = "kernel: boot: ";
+pub const STARTED: &str = "kernel: boot: ";
 const SHUT: &str = "init: shutting down";
+pub const MONITOR: &str = "monitor: ";
+pub const TROUBLE: [(&str, &str); 11] = [
+    ("AUDIT: ", "init crash service="),
+    ("init: ", " did not end in order"),
+    ("init: ", " did not end within "),
+    ("init: ", "cannot ask "),
+    ("init: ", " ended asking to be started again"),
+    ("devmgr: ", " started again"),
+    ("devmgr: ", " did not end in order"),
+    ("devmgr: ", " did not end within "),
+    ("devmgr: ", "cannot ask "),
+    ("volumes: ", "'s process faulted"),
+    ("kernel: device ", " was refused "),
+];
 
 #[derive(Default)]
 pub struct Heard {
@@ -28,11 +42,13 @@ pub fn misplaced(boot: &Boot) -> Option<String> {
 }
 
 fn alarm(line: &str) -> bool {
-    line.starts_with("ERROR")
-        || line.starts_with("PANIC")
-        || line.starts_with("AUDIT: init crash ")
-        || line.starts_with("kernel: device ") && line.contains(" was refused ")
-        || line.starts_with("devmgr: restarting ") && !line.ends_with(", as asked")
+    let said = line.strip_prefix("port: ").unwrap_or(line);
+    let failed = said.strip_prefix("TEST ").and_then(|l| l.split_once(' '));
+    ["ERROR", "PANIC", MONITOR].iter().any(|start| said.starts_with(start))
+        || failed.is_some_and(|(_, how)| how.starts_with("FAIL"))
+        || TROUBLE
+            .iter()
+            .any(|(who, what)| said.starts_with(who) && said.contains(what))
 }
 
 fn many(times: usize) -> String {
@@ -107,7 +123,7 @@ fn tests(lines: &[&String], boot: &Boot, held: &mut Held, bad: &mut Vec<String>)
         let time = how.strip_prefix("PASS (").and_then(|h| h.strip_suffix(" ms)"));
         if how == "PASS" || time.is_some_and(|t| t.parse::<u64>().is_ok()) {
             *passed.entry(name).or_default() += 1;
-        } else {
+        } else if !alarm(line) {
             bad.push(line.to_string());
         }
     }
@@ -139,10 +155,18 @@ fn tests(lines: &[&String], boot: &Boot, held: &mut Held, bad: &mut Vec<String>)
 }
 
 fn found(say: &Say, lines: &[&String], held: &mut Held, bad: &mut Vec<String>) -> Vec<usize> {
+    let before = held.clone();
+    let alike = lines.iter().filter(|l| say.line.fits(l, &mut before.clone())).count();
     let at = lines.iter().enumerate().filter(|(_, l)| say.line.fits(l, held));
     let at: Vec<usize> = at.map(|(n, _)| n).collect();
     if !(say.least..=say.most).contains(&at.len()) {
         bad.push(format!("{}: {}", many(at.len()), say.line.said));
+    } else if alike != at.len() {
+        bad.push(format!(
+            "{}, and not with the same text: {}",
+            many(alike),
+            say.line.said
+        ));
     }
     at
 }
@@ -165,12 +189,13 @@ pub fn judge(boot: &Boot, passes: &[String], heard: &Heard, held: &mut Held) -> 
     for say in &boot.lines {
         found(say, &lines, held, &mut bad);
     }
-    let mut last = None;
+    let (mut first, mut last) = (None, None);
     for say in &boot.order {
         let at = found(say, &lines, held, &mut bad);
-        if at.first().is_some_and(|first| last > Some(*first)) {
+        if at.first().is_some_and(|at| last > Some(*at) || first == Some(*at)) {
             bad.push(format!("came too early: {}", say.line.said));
         }
+        first = at.first().copied().or(first);
         last = at.last().copied().or(last);
     }
     let said = |line: &Line| every().find(|l| line.is(l));
@@ -302,7 +327,16 @@ BOOT OK
             "PANIC: kernel: out of memory",
             "AUDIT: init crash service=disk code=1",
             "kernel: device 00:04.0 was refused a read at 0x1000 (IOMMU fault reason 2)",
-            "devmgr: restarting virtio-blk for 00:01.0",
+            "devmgr: virtio-blk for 00:01.0 started again",
+            "devmgr: virtio-blk for 00:01.0 has failed 3 times in a row; started again in 400 ms",
+            "devmgr: virtio-blk for 00:01.0 did not end in order (status 1)",
+            "devmgr: virtio-blk did not end within 2000 ms; ended where it stood",
+            "devmgr: cannot ask virtio-blk to end: Gone",
+            "init: logd did not end in order",
+            "init: logd did not end within 10 s; it is ended where it stands",
+            "init: cannot ask logd to end; it is ended where it stands",
+            "init: fsd ended asking to be started again, which only a driver's device needs: a failure",
+            "volumes: partition 0x1005: its volume's process faulted (address 0x7f00, instruction 0x41e6da); the volume is closed",
             "TEST disk.other PASS",
             "TEST disk.read FAIL",
             "TEST disk.read PASS or so",
@@ -525,5 +559,71 @@ BOOT OK
         assert_eq!(boot(&["devmgr: restarting {} for {}, as asked"], &[], &[]), None);
         let other = "alarms: \"WARNING: {}\" is no alarm: it belongs in lines";
         assert_eq!(boot(&[], &[], &["WARNING: {}"]), Some(other.into()));
+    }
+    #[test]
+    fn a_failure_after_the_line_that_cut_the_run_is_one_too() {
+        let cut = Boot {
+            ends: Ends::Until(line("TEST disk.write PASS")),
+            ..boot()
+        };
+        let said = GOOD.replace(" (14 ms)", "");
+        assert_eq!(judged(&cut, &heard(0, "", &said)), [""; 0]);
+        faulty(
+            &cut,
+            &heard(0, "", &format!("{said}TEST disk.more FAIL it lost\n")),
+            "TEST disk.more FAIL",
+        );
+    }
+
+    #[test]
+    fn what_goes_wrong_on_the_second_console_goes_wrong() {
+        for said in [
+            "port: ERROR: shell: no such disk",
+            "port: PANIC: x",
+            "monitor: Error: no device is named hot",
+        ] {
+            let mut heard = heard(0, "", GOOD);
+            heard.beside.push(said.into());
+            faulty(&boot(), &heard, said);
+            let named = Boot {
+                alarms: vec![say(said, 1, 1)],
+                ..boot()
+            };
+            assert_eq!(judged(&named, &heard), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn one_line_is_not_two_of_an_order() {
+        let order = Boot {
+            order: vec![say("diskcheck: {}", 1, 9), say("diskcheck: {#} blocks read", 1, 1)],
+            ..boot()
+        };
+        faulty(
+            &order,
+            &heard(0, "", GOOD),
+            "came too early: diskcheck: {#} blocks read",
+        );
+        assert_eq!(
+            judged(&order, &heard(0, "", &format!("diskcheck: begins\n{GOOD}"))),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_line_that_came_again_with_another_text_in_its_place_came_twice() {
+        let again = GOOD.replace("diskcheck: 32", "diskcheck: 31 blocks read\ndiskcheck: 32");
+        faulty(&boot(), &heard(0, "", &again), "diskcheck: {n} blocks read");
+        let bound = Boot {
+            lines: vec![
+                say("diskcheck: read {n} times", 1, 1),
+                say("diskcheck: {n} blocks read", 1, 1),
+            ],
+            ..boot()
+        };
+        assert_eq!(
+            judged(&bound, &heard(0, "", &format!("diskcheck: read 32 times\n{again}"))),
+            [""; 0]
+        );
     }
 }

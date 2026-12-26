@@ -1,12 +1,13 @@
 use crate::guest_boot::{Place, fault, forget, settle};
-use crate::guest_choice::{Chosen, changed, choose, lost, ours};
+use crate::guest_choice::{Chosen, astray, changed, choose, in_guests, lost, ours, reached};
 use crate::guest_judge;
-use crate::guest_kept::Kept;
+use crate::guest_kept::{Keeping, Kept};
+use crate::init;
 use crate::workshop::Workshop;
 use crate::{qemu, runs, shell};
 use devtools::files::{entries, name};
 use devtools::guest::{self, Verdict, beside};
-use devtools::guests::{ARCHES, Package, Test, declared};
+use devtools::guests::{ARCHES, Package, Test, declared, unheard_words, unread};
 use devtools::lines::Held;
 use devtools::{Done, Stop, stop};
 use std::collections::BTreeMap;
@@ -24,6 +25,8 @@ const USAGE: &str = "usage: dev test --guest [NAME...|all] [--arch amd64|aarch64
                      [--nightly] [--fresh] [--plan] [--names] [--into RUN]";
 const PIECES: &str = "SILICA_GUEST_PIECES";
 const TOLD: usize = 4;
+const KVM: &str = "kvm";
+const LENT: [&str; 3] = [KVM, "3d", "sudo"];
 const HOST: &str = "case $1 in kvm) have_kvm || echo \"no KVM here\" ;; 3d) host_3d ;; \
                     sudo) sudo -n true 2>/dev/null || echo \"sudo asks for a password\" ;; \
                     *) command -v -- \"$1\" >/dev/null || echo \"$1 is not installed\" ;; esac; :";
@@ -73,20 +76,36 @@ fn read(workshop: &Workshop) -> Result<(Vec<Package>, Vec<Test>), Stop> {
     for (repo, dir) in ours(workshop) {
         packages.extend(Package::all(&repo.name, &dir)?);
     }
-    let mut faults = Vec::new();
+    let inside = in_guests(workshop, &workshop.os)?;
+    let apart = inside.iter().flat_map(|(r, dir)| unread(&r.name, dir, &packages));
+    let mut faults: Vec<String> = apart.collect();
     let tests = declared(&packages).unwrap_or_else(|all| {
-        faults = all;
+        faults.extend(all);
         Vec::new()
     });
+    faults.extend(unheard_words(&tests, &packages));
+    let roots: Vec<PathBuf> = inside.into_iter().map(|(_, dir)| dir).collect();
     for test in &tests {
         let boots = test.boots.iter().filter_map(fault);
-        faults.extend(boots.map(|why| format!("{}: {}: {why}", test.package, test.name)));
+        let whole = astray(test, &roots).into_iter().chain(unknown_need(test));
+        let about = |why| format!("{}: {}: {why}", test.package, test.name);
+        faults.extend(boots.chain(whole).map(about));
     }
     if faults.is_empty() {
         return Ok((packages, tests));
     }
     faults.iter().for_each(|f| println!("ERROR: guests: {f}"));
     stop("nothing was run: a declaration has a mistake")
+}
+
+fn unknown_need(test: &Test) -> Option<String> {
+    let known = |what: &&String| !LENT.contains(&what.as_str()) && !init::installs(what);
+    let what = test.needs_host.iter().find(known)?;
+    Some(format!(
+        "needs_host: {what:?} is neither {} nor a program that tools/init.sh asks for, so the test would be \
+         skipped for ever",
+        LENT.join(", ")
+    ))
 }
 
 type Unit<'a> = (&'a Test, String);
@@ -110,12 +129,18 @@ fn units<'a>(asked: &Asked, tests: &'a [Test], chosen: Option<&dyn Fn(&str) -> b
     let mut units = Vec::new();
     for test in tests {
         let by_name = named(&test);
-        let chosen = chosen.is_some_and(|c| c(&test.name)) || everything;
+        let chosen = match chosen {
+            Some(c) => c(&test.name),
+            None => everything,
+        };
         if !by_name && (!chosen || test.nightly && !asked.nightly) {
             continue;
         }
         let mut on: Vec<&String> = test.arch.iter().filter(|a| arches.contains(a)).collect();
-        if by_name && asked.arches.is_empty() && on.is_empty() {
+        if by_name && on.is_empty() {
+            if !asked.arches.is_empty() {
+                return Err(format!("{} runs on {} alone", test.name, test.arch.join(" and ")));
+            }
             on = test.arch.iter().collect();
         }
         units.extend(on.into_iter().map(|arch| (test, arch.clone())));
@@ -218,7 +243,9 @@ impl Guests<'_> {
 
     fn one(&self, test: &Test, arch: &str) -> (&'static str, String) {
         if let Some(why) = self.lacks(test) {
-            return ("skip", why);
+            let must = env::var_os("SILICA_REQUIRE_KVM").is_some_and(|v| !v.is_empty());
+            let must = must && test.needs_host.iter().any(|w| w == KVM) && !init::kvm();
+            return (if must { "fail" } else { "skip" }, why);
         }
         let stem = self.stem(test, arch);
         let dir = self.run.join(format!("guest.{arch}.{}", test.name));
@@ -255,20 +282,13 @@ impl Guests<'_> {
         )
     }
 
-    fn all(
-        &self,
-        units: &[Unit],
-        jobs: usize,
-        kept: &BTreeMap<String, Kept>,
-        fresh: bool,
-        tell: &(dyn Fn(&Row) + Sync),
-    ) -> Vec<Row> {
+    fn all(&self, units: &[Unit], jobs: usize, kept: &Keeping, fresh: bool, tell: &(dyn Fn(&Row) + Sync)) -> Vec<Row> {
         let alone = units.iter().take_while(|(test, _)| test.alone).count();
         let rows = Mutex::new(Vec::new());
         let work = |(test, arch): &Unit| {
             let unit = format!("guest.{arch}/{}", test.name);
             let start = Instant::now();
-            let held = !fresh && kept.get(arch).is_some_and(|k| k.holds(&unit));
+            let held = !fresh && kept.holds(arch, &unit);
             let (how, why) = if held {
                 ("pass", String::new())
             } else {
@@ -282,8 +302,8 @@ impl Guests<'_> {
                 seconds: start.elapsed().as_secs(),
                 held,
             };
-            if let Some(kept) = kept.get(arch).filter(|_| how == "pass" && !held) {
-                kept.keep(&unit, &line(&row), &name(self.run), row.seconds);
+            if how == "pass" && !held {
+                kept.passed(arch, &unit, &line(&row), row.seconds);
             }
             tell(&row);
             rows.lock().unwrap_or_else(|e| e.into_inner()).push(row);
@@ -314,8 +334,16 @@ fn append(file: &Path, lines: &[String]) -> Result<(), String> {
     written.map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
+fn uses_repo(packages: &[Package], test: &Test, repo: &str) -> bool {
+    let reach = reached(packages, test);
+    test.repo == repo
+        || packages
+            .iter()
+            .any(|p| p.repo == repo && reach.contains(p.dir.as_path()))
+}
+
 fn differs(workshop: &Workshop, asked: &Asked, packages: &[Package], tests: &[Test]) -> Chosen {
-    match changed(workshop, asked.repo.as_deref()) {
+    match changed(workshop, &workshop.os, asked.repo.as_deref()) {
         Ok(files) => choose(packages, tests, &files),
         Err(why) => Chosen::Every(why),
     }
@@ -332,7 +360,7 @@ pub fn run(args: &[String]) -> Done {
     }
     let (packages, tests) = read(&workshop)?;
     if asked.list {
-        tests.iter().for_each(|t| println!("{}", t.name));
+        tests.iter().for_each(|t| println!("{} {}", t.name, t.arch.join(" ")));
         return Ok(());
     }
     if let Some(name) = lost(&packages) {
@@ -346,19 +374,33 @@ pub fn run(args: &[String]) -> Done {
     shell::contain(&workshop, "guests", args)?;
     forget();
     let start = Instant::now();
+    let in_repo = |name: &str| {
+        asked.repo.as_ref().is_none_or(|repo| {
+            tests
+                .iter()
+                .find(|t| t.name == name)
+                .is_some_and(|t| uses_repo(&packages, t, repo))
+        })
+    };
     let units = if asked.names.is_empty() {
         match differs(&workshop, &asked, &packages, &tests) {
             Chosen::Every(why) => {
                 println!("guests: {why}: everything runs");
-                units(&asked, &tests, Some(&|_| true))?
+                units(&asked, &tests, Some(&in_repo))?
             }
             Chosen::These(names) => {
                 println!("guests: what differs is about {} of {} tests", names.len(), tests.len());
-                units(&asked, &tests, Some(&|n| names.contains(n)))?
+                units(&asked, &tests, Some(&|n| names.contains(n) && in_repo(n)))?
             }
         }
     } else {
-        units(&asked, &tests, None)?
+        let all = asked.names.iter().any(|n| n == "all");
+        let filter = asked
+            .repo
+            .as_ref()
+            .filter(|_| all)
+            .map(|_| &in_repo as &dyn Fn(&str) -> bool);
+        units(&asked, &tests, filter)?
     };
     let out = workshop.out()?.dir;
     let mut own = None;
@@ -375,13 +417,15 @@ pub fn run(args: &[String]) -> Done {
             kept.insert(arch.clone(), store);
         }
     }
+    let key = |arch: &str| Kept::open(&workshop, &run, arch).ok().map(|(kept, _)| kept.key());
+    let kept = Keeping::new(kept, name(&run), &key);
     let units = share(units, mine.0, mine.1);
     let by_name = asked.names.iter().any(|n| n != "all");
     let fresh = asked.fresh || by_name || env::var("SILICA_FRESH").is_ok_and(|v| v == "1");
     if asked.plan {
         for (test, arch) in &units {
             let unit = format!("guest.{arch}/{}", test.name);
-            let held = !fresh && kept.get(arch).is_some_and(|k| k.holds(&unit));
+            let held = !fresh && kept.holds(arch, &unit);
             println!(
                 "plan: guest.{arch}::{}: {}",
                 test.name,
@@ -397,11 +441,16 @@ pub fn run(args: &[String]) -> Done {
         logs: out.join("logs").join(name(&run)),
     };
     let quiet = asked.into.is_some();
+    let ended = |moved: usize| match moved {
+        0 => (),
+        n => println!("guests: {n} results are not kept: a source or a tool changed while the guests ran"),
+    };
     let rows = guests.all(&units, jobs, &kept, fresh, &|row| {
         if !quiet && row.how == "pass" && !row.held {
             println!("guest.{}::{}: ok ({} s)", row.arch, row.name, row.seconds);
         }
     });
+    ended(kept.end());
     if quiet {
         append(&run.join("results.tsv"), &rows.iter().map(line).collect::<Vec<_>>())?;
         let unit = |row: &Row| match row.held {
@@ -493,7 +542,7 @@ pub fn pieces(args: &[String]) -> Done {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, clip, options, share, units};
+    use super::{Asked, clip, options, share, units, unknown_need};
     use devtools::guests::Test;
     use std::path::Path;
 
@@ -547,7 +596,6 @@ mod tests {
             (&["up"][..], &["up amd64"][..]),
             (&["slow"], &["slow amd64"]),
             (&["smmu"], &["smmu aarch64"]),
-            (&["smmu", "--arch", "amd64"], &[]),
             (&["all"], &["timed amd64", "up amd64"]),
             (&["all", "--nightly"], &["timed amd64", "up amd64", "slow amd64"]),
             (
@@ -559,12 +607,29 @@ mod tests {
             assert_eq!(chosen(args, None).unwrap(), runs, "{args:?}");
         }
         assert_eq!(chosen(&["up", "dwon"], None), Err("no guest test is named dwon".into()));
+        for args in [["smmu", "--arch", "amd64"], ["smmu", "--arch", "riscv64"]] {
+            assert_eq!(chosen(&args, None), Err("smmu runs on aarch64 alone".into()));
+        }
         let about = |name: &str| ["up", "slow"].contains(&name);
         assert_eq!(chosen(&[], Some(&about)).unwrap(), ["up amd64"]);
         assert_eq!(
             chosen(&["--nightly"], Some(&about)).unwrap(),
             ["up amd64", "slow amd64"]
         );
+    }
+
+    #[test]
+    fn a_need_that_no_machine_can_meet_is_a_fault_and_not_a_skip() {
+        let needs = |what: &str| Test {
+            needs_host: vec![what.into()],
+            ..Test::default()
+        };
+        for known in ["kvm", "3d", "sudo", "swtpm", "mkfs.fat"] {
+            assert_eq!(unknown_need(&needs(known)), None);
+        }
+        for wrong in ["KVM", "swptm", "sh", ""] {
+            assert!(unknown_need(&needs(wrong)).is_some(), "{wrong}");
+        }
     }
 
     #[test]

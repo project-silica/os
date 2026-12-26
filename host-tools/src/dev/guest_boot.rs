@@ -1,8 +1,8 @@
 use crate::gc::older;
 use crate::guest_choice::{passes, unnamed};
-use crate::guest_judge::{Heard, judge, misplaced};
+use crate::guest_judge::{Heard, MONITOR, STARTED, TROUBLE, judge, misplaced};
 use crate::workshop::Workshop;
-use crate::{qemu, shell};
+use crate::{monitor, qemu, shell};
 use devtools::files::{entries, name};
 use devtools::guest::{Verdict, beside};
 use devtools::guests::{Boot, Content, Disk, Ends, INIT, Package, Test, fill};
@@ -22,6 +22,8 @@ const HELD: &str = "silica-guest.";
 const LEFT: u64 = 60 * 60;
 const LONGEST: usize = 200;
 const PORT: &str = "console-port";
+const PROMPTS: [&str; 4] = ["(qemu)", ">>> ", "QEMU ", "OK"];
+const KERNEL: &str = "kernel.stripped";
 const RESERVED: [&str; 11] = [
     "arch",
     "image",
@@ -37,6 +39,7 @@ const RESERVED: [&str; 11] = [
 ];
 const EXAMPLE: &str = "example() { cargo_run \"$1\" \"$4\" build --release -q -p \"$2\" --example \"$3\" && \
                        echo \"$(cache_of \"$1\")/target/release/examples/$3\"; }; example";
+const FOR_ONE: &str = "SILICA_LEASE_CHECK";
 const SETTINGS: [&str; 8] = [
     "SYSTEM_FILES",
     "SYSTEM_DRIVERS",
@@ -74,7 +77,38 @@ pub fn fault(boot: &Boot) -> Option<String> {
             _ => None,
         }
     });
-    machine.or_else(|| misplaced(boot))
+    let mut typed = boot.typed.iter();
+    let silent = |text: &str| monitor::keys(text).len() != text.replace("\\n", "\n").chars().count();
+    let silent = typed.find(|(_, text)| silent(text));
+    let silent = silent.map(|(_, text)| format!("type: the keyboard has no key for a letter of {text:?}"));
+    let again = boot.machine.iter().any(|said| said == "reboot");
+    let counted = boot.lines.iter().any(|say| say.line.said.starts_with(STARTED));
+    let again = (again && !counted)
+        .then(|| format!("machine: reboot starts the kernel again: say in lines how many times {STARTED:?} must come"));
+    machine.or(silent).or(again).or_else(|| misplaced(boot))
+}
+
+fn answers(file: &Path) -> Vec<String> {
+    let said = |line: String| line.replace("\x1b[K", "").replace("\x1b[D", "");
+    let mut lines: Vec<String> = said_in(file, "").into_iter().map(said).collect();
+    lines.retain(|l| !l.trim().is_empty() && !PROMPTS.iter().any(|p| l.starts_with(p)));
+    lines.iter().map(|l| format!("{MONITOR}{}", l.trim())).collect()
+}
+
+fn unheard(program: &str, bytes: &[u8]) -> Option<String> {
+    let of = |who: &str| match who {
+        "AUDIT: " => "init.elf".to_string(),
+        "kernel: device " => KERNEL.to_string(),
+        who => format!("{}.elf", who.trim_end_matches(": ")),
+    };
+    let mut all = TROUBLE.iter().filter(|(who, _)| of(who) == program);
+    let lost = all.find(|(_, what)| !holds(bytes, what.as_bytes()));
+    lost.map(|(who, what)| {
+        format!(
+            "no {program} says \"{who}...{what}\" any more, and its new words would pass for no trouble: \
+             tell TROUBLE in os/host-tools/src/dev/guest_judge.rs"
+        )
+    })
 }
 
 fn pattern_rules(
@@ -98,7 +132,7 @@ impl Place<'_> {
         let mut call = shell::call(self.workshop, "guests", function);
         call.env("PIECES_ONCE", "1").env("PIECES_DIR", self.pieces);
         call.env("RUN", self.pieces).env("SILICA_RUN", self.pieces);
-        for name in SETTINGS {
+        for name in SETTINGS.iter().chain([&FOR_ONE]) {
             call.env_remove(name);
         }
         call.stdin(Stdio::null()).stderr(Stdio::null());
@@ -205,8 +239,7 @@ impl Place<'_> {
         let wrong = |e: std::io::Error| format!("cannot make the disk {}: {e}", path.display());
         let _ = fs::remove_file(&path);
         if disk.in_memory {
-            let name = format!("{HELD}{}.{}", std::process::id(), disk.name);
-            let real = Path::new(MEMORY).join(name);
+            let real = in_memory(self.dir, &disk.name);
             File::create(&real).and_then(|_| symlink(&real, &path)).map_err(wrong)?;
         }
         let tool = |args: &[&str]| -> Result<(), String> {
@@ -235,21 +268,21 @@ impl Place<'_> {
     }
 
     fn unsayable(&self, boot: &Boot, image: &Path) -> Result<Option<String>, String> {
-        if boot.never.is_empty() {
+        if boot.never.is_empty() && boot.root != INIT {
             return Ok(None);
         }
         let packed = fs::read_to_string(format!("{}.packed", image.display()));
-        let packed =
-            packed.map_err(|e| format!("what the image holds is not known, so never cannot be judged: {e}"))?;
-        let held: Vec<Vec<u8>> = packed.lines().filter_map(|f| fs::read(f).ok()).collect();
-        let sayable = |line: &&Line| !held.iter().any(|bytes| holds(bytes, line.longest().as_bytes()));
-        let lost = boot.never.iter().find(sayable);
-        Ok(lost.map(|l| {
+        let packed = packed.map_err(|e| format!("what the image holds is not known, so it cannot be judged: {e}"))?;
+        let packed = packed.lines().map(Path::new);
+        let held: Vec<(String, Vec<u8>)> = packed.filter_map(|f| Some((name(f), fs::read(f).ok()?))).collect();
+        let unsaid = |line: &&Line| !held.iter().any(|(_, bytes)| holds(bytes, line.longest().as_bytes()));
+        let lost = boot.never.iter().find(unsaid).map(|l| {
             format!(
                 "never: no program of the image can say {:?}, so it proves nothing",
                 l.said
             )
-        }))
+        });
+        Ok(lost.or_else(|| held.iter().find_map(|(program, bytes)| unheard(program, bytes))))
     }
 
     fn run(&self, test: &Test, boot: &Boot, part: &str, log: &Path, held: &mut Held) -> Result<Vec<String>, String> {
@@ -317,10 +350,11 @@ impl Place<'_> {
         let mut heard = Heard {
             code,
             told: fs::read_to_string(&told).unwrap_or_default(),
-            serial: said(&serial, ""),
-            beside: said(&port, "port: "),
+            serial: said_in(&serial, ""),
+            beside: said_in(&port, "port: "),
         };
-        heard.beside.extend(said(&beside(&serial, "trace"), "trace: "));
+        heard.beside.extend(said_in(&beside(&serial, "trace"), "trace: "));
+        heard.beside.extend(answers(&beside(&serial, "on")));
         if heard.serial.iter().any(|l| l.starts_with("PANIC")) {
             let symbols = self.workshop.os.join("tools/symbolize.sh");
             let symbols = Command::new(symbols).args(["--arch", self.arch]).arg(&serial).output();
@@ -330,7 +364,7 @@ impl Place<'_> {
                 .beside
                 .extend(spoken(&symbols).0.iter().map(|l| format!("symbolized: {l}")));
         }
-        let mut bad = judge(boot, &passes(self.packages, &boot.checks), &heard, held);
+        let mut bad = judge(boot, &passes(self.packages, boot), &heard, held);
         bad.extend(unnamed(self.packages, test, &heard.serial));
         Ok(bad)
     }
@@ -360,7 +394,12 @@ fn holds(bytes: &[u8], text: &[u8]) -> bool {
     false
 }
 
-fn said(file: &Path, prefix: &str) -> Vec<String> {
+fn in_memory(dir: &Path, disk: &str) -> PathBuf {
+    let name = format!("{HELD}{}.{}.{disk}", std::process::id(), name(dir));
+    Path::new(MEMORY).join(name)
+}
+
+fn said_in(file: &Path, prefix: &str) -> Vec<String> {
     let (mut lines, last) = spoken(&fs::read(file).unwrap_or_default());
     lines.extend(Some(last).filter(|l| !l.is_empty()));
     lines.iter().map(|l| format!("{prefix}{l}")).collect()
@@ -398,5 +437,88 @@ pub fn forget() {
     let ours = |f: &PathBuf| name(f).starts_with(HELD) && older(f, LEFT);
     for left in entries(Path::new(MEMORY)).into_iter().filter(ours) {
         let _ = fs::remove_file(left);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{answers, fault, in_memory, unheard};
+    use crate::guest_judge::TROUBLE;
+    use devtools::files::Scratch;
+    use devtools::guests::{Boot, Say};
+    use devtools::lines::Line;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn what_the_monitor_answers_is_heard_and_what_was_typed_there_is_not() {
+        let scratch = Scratch::new(&std::env::temp_dir(), "answers").unwrap();
+        let file = scratch.0.join("up.log.on");
+        let typed = "(qemu) d\x1b[K\x1b[Dde\x1b[K\x1b[D\x1b[Ddevice_add x\x1b[K\r\n";
+        let hello = "QEMU 10.2.1 monitor - type 'help' for more information\r\n";
+        let good =
+            format!(">>> drive_add 0 if=none\n{hello}{typed}OK\r\n(qemu) >>> device_del x\n{hello}{typed}(qemu) ");
+        fs::write(&file, &good).unwrap();
+        assert_eq!(answers(&file), [""; 0]);
+        let refused = "Error: Bus 'hotdisk' does not support hotplugging";
+        fs::write(
+            &file,
+            format!("{good}>>> device_add x\n{hello}{typed}{refused}\r\n(qemu) "),
+        )
+        .unwrap();
+        assert_eq!(answers(&file), [format!("monitor: {refused}")]);
+        fs::write(&file, ">>> quit\nBroken pipe (os error 32)\n").unwrap();
+        assert_eq!(answers(&file), ["monitor: Broken pipe (os error 32)"]);
+        assert_eq!(answers(&scratch.0.join("none.on")), [""; 0]);
+    }
+
+    #[test]
+    fn two_tests_of_one_runner_do_not_share_a_disk_in_memory() {
+        let at = |test: &str| in_memory(&Path::new("/run").join(test), "home");
+        assert_ne!(at("guest.amd64.fs"), at("guest.amd64.partitions"));
+        assert_ne!(at("guest.amd64.fs"), at("guest.aarch64.fs"));
+        assert_eq!(at("guest.amd64.fs"), at("guest.amd64.fs"));
+    }
+
+    #[test]
+    fn a_trouble_that_is_told_in_other_words_makes_the_judge_old() {
+        let says: String = TROUBLE.iter().map(|(_, what)| format!("{what}\0")).collect();
+        for program in ["init.elf", "devmgr.elf", "volumes.elf", "kernel.stripped"] {
+            assert_eq!(unheard(program, says.as_bytes()), None, "{program}");
+            assert!(unheard(program, b"nothing").is_some(), "{program}");
+        }
+        assert_eq!(unheard("shell.elf", b"nothing"), None);
+        let old = unheard("devmgr.elf", says.replace(" started again", " came back").as_bytes());
+        assert!(old.unwrap().contains("devmgr: ... started again"));
+    }
+
+    #[test]
+    fn a_key_that_no_keyboard_has_and_a_start_nobody_counts_are_faults() {
+        let rule = |text: &str| (Line::read("it is up").unwrap(), text.to_string());
+        let typed = |text: &str| Boot {
+            typed: vec![rule(text)],
+            ..Boot::default()
+        };
+        assert_eq!(fault(&typed("disks /dev-1.a:B_@\\n")), None);
+        for text in ["a|b", "a=b", "a\\tb", "é"] {
+            assert!(
+                fault(&typed(text)).unwrap().contains("the keyboard has no key"),
+                "{text}"
+            );
+        }
+        let again = |lines: &[&str]| Boot {
+            machine: vec!["reboot".into()],
+            lines: lines
+                .iter()
+                .map(|l| Say {
+                    line: Line::read(l).unwrap(),
+                    least: 2,
+                    most: 2,
+                })
+                .collect(),
+            ..Boot::default()
+        };
+        assert!(fault(&again(&["it is up"])).unwrap().contains("reboot"));
+        assert_eq!(fault(&again(&["it is up", "kernel: boot: {}"])), None);
     }
 }
