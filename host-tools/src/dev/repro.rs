@@ -63,7 +63,7 @@ impl Repro<'_> {
     fn build(&self, n: usize, locale: &str) -> Result<(), String> {
         let place = self.run.0.join(PLACES[n - 1]);
         for repo in &self.repos {
-            let from = self.workshop.root.join(repo);
+            let from = self.workshop.at(repo);
             copy_tree(&from, &place.join(repo)).map_err(|e| format!("build {n}: cannot copy {repo}: {e}"))?;
         }
         let kept = |e| format!("build {n}: cannot keep what it makes: {e}");
@@ -184,7 +184,7 @@ pub fn run(args: &[String]) -> Done {
         .filter(|r| !needs_os(r))
         .collect();
     for repo in &repos {
-        if !workshop.root.join(repo).is_dir() {
+        if !workshop.at(repo).is_dir() {
             return stop(format!("no checkout of {repo}"));
         }
     }

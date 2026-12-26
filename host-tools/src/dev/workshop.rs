@@ -28,6 +28,11 @@ impl Workshop {
             workspace,
         })
     }
+
+    pub fn at(&self, repo: &str) -> PathBuf {
+        let listed = self.manifest.repo(repo);
+        listed.map_or_else(|| self.root.join(repo), |r| self.dir(r))
+    }
 }
 
 pub fn setting(line: &str) -> Option<(&str, &str)> {

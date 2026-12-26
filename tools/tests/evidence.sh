@@ -171,6 +171,9 @@ fresh; WSNOW=$PW drive "$U"; fresh; WSNOW=$PW drive "$U"
 [ "$(ran)" = 0 ] || bad "plain files: held on the same contents: $OUT"
 echo two >"$PW/lib/file"; fresh; WSNOW=$PW drive "$U"; [ "$(ran)" = 1 ] || bad "plain files: a changed file must run the unit"
 [ -d "$PW/target/evidence" ] || bad "a workshop that is no Git repository keeps its store in its own target/"
+mv "$PW/lib" "$PW/at"; sed -i 's/^\[repos\."lib"\]$/&\npath = "at"/' "$PW/workspace.toml"
+fresh; WSNOW=$PW drive "$U"; [ "$(ran)" = 0 ] || bad "a repository cloned at another path has the same contents: $OUT"
+echo three >"$PW/at/file"; fresh; WSNOW=$PW drive "$U"; [ "$(ran)" = 1 ] || bad "a repository is looked for at its path: a changed file must run the unit"
 
 [ $fails = 0 ] && echo "evidence-test: all checks passed"
 exit $((fails > 0))

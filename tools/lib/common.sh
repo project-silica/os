@@ -77,8 +77,11 @@ url_of() { local url; url=$(manifest_get "$1" url); echo "${url:-https://github.
 nightly() { sed -n 's/^nightly *= *"\([^"]*\)".*/\1/p' "$MANIFEST"; }
 milestone() { if [ -n "${SILICA_MILESTONE:-}" ]; then echo "$SILICA_MILESTONE"; elif [ -f "$WS/MILESTONE" ]; then cat "$WS/MILESTONE"; else echo 0; fi; }
 
-declare -A SRC=()
-checkout_of() { echo "${SRC[$1]:-$WS/$1}"; }
+declare -A SRC=() CLONED_AT=()
+while read -r _repo _path; do CLONED_AT[$_repo]=$_path; done < <(
+  awk '/^\[repos\./ { name = $0; gsub(/^\[repos\.|"|\]$/, "", name) }
+    $1 == "path" { gsub(/"/, "", $3); print name, $3 }' "$MANIFEST")
+checkout_of() { echo "${SRC[$1]:-$WS/${CLONED_AT[$1]:-$1}}"; }
 
 OUTBASE=$WS/target
 if [ ! -w "$OUTBASE" ] && { [ -e "$OUTBASE" ] || [ ! -w "$WS" ]; }; then

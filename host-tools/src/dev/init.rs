@@ -118,7 +118,7 @@ pub fn run(args: &[String]) -> Done {
         }
     }
     for repo in &workshop.repos {
-        if !workshop.root.join(repo).join(".git").exists() {
+        if !workshop.at(repo).join(".git").exists() {
             look.need(&format!("repository {repo} is not cloned"), "run tools/sync.sh");
         }
     }
